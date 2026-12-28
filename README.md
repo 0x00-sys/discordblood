@@ -130,6 +130,8 @@ Caching is off by default. Set `Options.cache_limit` to a positive record count 
 
 Use `event.previous_message()` for the value just before an edit or deletion. For bulk deletions, iterate `event.previous_messages` in event order. Each cache hit has an `id` and a `decode()` method. On member updates and removals, `event.previous_member()` includes the old user details, nickname and roles. These methods return `None` on a cache miss.
 
+For updates and deletions, use `event.previous_stage_instance()`, `event.previous_scheduled_event()` or `event.previous_soundboard_sound()` to read the cached record from just before the change.
+
 The cache includes all [record types](discordblood/cache/types.blood) by default. Set `cache_types: .Some([.Channel, .Thread, .Message])` in `Options` to keep only channels, threads and messages. An empty list keeps nothing. Selecting `.Member` alone keeps each member's user details without a separate user record. Include `.Message` for previous messages on edits and deletes.
 
 Use `event.previous_guild()` for server metadata before `GUILD_DELETE`, including outages, and `event.previous_role()` for the role before an update or deletion.
@@ -138,7 +140,7 @@ Use `bot.cached_guild(id)` for server metadata, `bot.cached_channel(id)` for a c
 
 Use `bot.cached_user(id)` for a user from Ready, a user update or a member record. Use `bot.cached_member(guild, user)` for a server membership. Each takes one slot. Enable the Guild Members intent for membership updates. A cache miss tells you nothing about whether a user belongs to a server.
 
-Use `bot.cached_voice_state(guild, user)` for a user's voice state. Enable the Guild Voice States intent for updates. Each connected user takes one `.VoiceState` slot per server. The lookup returns `None` after a disconnect or eviction.
+Use `bot.cached_voice_state(guild, user)` for a user's voice state. Enable the Guild Voice States intent for updates. Each connected user takes one `.VoiceState` slot per server. The lookup returns `None` after a disconnect or eviction. In a voice state handler, `event.previous_voice_state()` returns the cached state before the change, even on disconnect.
 
 ## Voice
 
@@ -153,6 +155,8 @@ For a send-only bot, omit the receive queue. Set `self_deaf: true` in the `Voice
 Your app must supply a DAVE implementation for key exchange and frame encryption. It must also supply a verified AEAD backend that supports XChaCha20-Poly1305 for RTP packets. `VoiceTransportSession` prefers `aead_aes256_gcm_rtpsize` when both the voice server and your backend support it. Otherwise it selects `aead_xchacha20_poly1305_rtpsize` if offered.
 
 Capture [`bot.voice_reconnect(guild)`](discordblood/voice/reconnect.blood) when the connection opens. Use that handle for retries so leaving or replacing the join cancels them. Check `recovery()` after a close. For `WaitForRetry`, check again at the monotonic deadline. Resume keeps the UDP transport. A fresh join needs new credentials and backends. Close the connection after leaving.
+
+Use `VoiceReconnect.resume_with_keepalive` to keep UDP active during replay. If `VoiceKeepalive.tick` returns `Rejoin`, call `connection.request_udp_rejoin` with the registered socket. Retry a full queue before closing the connection.
 
 See the [roadmap](ROADMAP.md) for what is still missing.
 

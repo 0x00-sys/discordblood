@@ -1,6 +1,6 @@
 namespace discordblood
 
-/// Call when tick reports Rejoin during a pending resume. Retry a full queue before closing the connection.
+/// Call when tick reports Rejoin. Retry a full queue before closing the connection.
 pub fn VoiceConnection.request_udp_rejoin<D: ?Discard, B: ?Discard + VoiceTransportBackend>(
     mut c: VoiceConnection<D, B>, b: Bot, k: VoiceKeepalive, s: VoiceKeepaliveSocket) -> bool
     needs { std.sys.Clock } fails { Error } {
@@ -8,6 +8,10 @@ pub fn VoiceConnection.request_udp_rejoin<D: ?Discard, B: ?Discard + VoiceTransp
     if k.deadline.is_some() || !same_keepalive_socket(k, s) || k.fd != c.socket.borrow().raw_fd() { return false }
     if c.gateway.failed { return false }
     match c.gateway.gateway.recovery.action {
+        .None => {
+            let .Some(ws) = c.gateway.gateway.conn else { return false }
+            if !(ws.phase() is .Open) { return false }
+        },
         .Some(.Resume) | .Some(.Rejoin) => (),
         _ => return false,
     }
@@ -17,7 +21,17 @@ pub fn VoiceConnection.request_udp_rejoin<D: ?Discard, B: ?Discard + VoiceTransp
     }
     c.gateway.gateway.recovery.action = .Some(.Rejoin)
     if c.gateway.recovery() != .Some(.Rejoin) { return false }
-    let queued = c.gateway.request_rejoin(b)?
+    let session = c.session()
+    let queued = if b.voice_reconnect(session.guild) is .Some(r) && current_udp_session(b, session) {
+        r.request_dave_rejoin(mut c.gateway)?
+    } else { false }
     if !queued { c.gateway.gateway.recovery.action = .Some(.Stop) }
     queued
+}
+
+priv fn current_udp_session(b: Bot, session: VoiceSession) -> bool {
+    b.requests.with { mut q =>
+        let .Some(join) = q.joins.get_view(session.guild) else { return false }
+        join.generation == session.generation
+    }
 }

@@ -33,14 +33,19 @@ priv struct StageChange {
     channel_id: std.FieldPatch<Id> = .Unchanged,
 }
 
-priv fn cache_stage_event(mut c: Cache, e: Event) fails { std.json.Bad } {
+priv fn cache_stage_event(mut c: Cache, mut e: Event) fails { std.json.Bad } {
     let change = std.json.decode<StageChange>(e.json)?
     let key = CacheKey.StageInstance(change.id)
-    let stage = if c.entries.get_view(key) is .Some(old) {
+    let previous = c.entries.get_view(key)
+    let stage = if previous is .Some(old) {
         if old.shard != e.shard || old.guild != .Some(change.guild_id) { return }
         if change.channel_id is .Clear { return }
         if change.channel_id is .Set(id) && old.channel != .Some(id) { return }
-        if e.name == "STAGE_INSTANCE_DELETE" { cache_remove(mut c, key); return }
+        if e.name == "STAGE_INSTANCE_DELETE" {
+            e.previous = .Some(PreviousRecord { json: old.json.clone() })
+            cache_remove(mut c, key)
+            return
+        }
         if e.name == "STAGE_INSTANCE_UPDATE" { std.json.decode<StageInstance>(merge_fields(old.json, e.json)?)? }
         else { std.json.decode<StageInstance>(e.json)? }
     } else {
@@ -54,6 +59,8 @@ priv fn cache_stage_event(mut c: Cache, e: Event) fails { std.json.Bad } {
         let .Some(old) = c.entries.get_view(.StageInstance(id)) else { return }
         if old.guild != .Some(stage.guild_id) || old.shard != e.shard { return }
         cache_remove(mut c, .StageInstance(id))
+    } else if e.name == "STAGE_INSTANCE_UPDATE" && previous is .Some(old) {
+        e.previous = .Some(PreviousRecord { json: old.json.clone() })
     }
     cache_stage(mut c, e.shard, stage)
 }
