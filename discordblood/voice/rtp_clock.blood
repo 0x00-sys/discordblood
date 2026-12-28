@@ -19,6 +19,14 @@ pub fn VoiceRtpClock.new(initial_timestamp: u32) -> VoiceRtpClock {
     VoiceRtpClock { last: start, pending: start }
 }
 
+priv fn VoiceRtpClock.duration_ns(c: VoiceRtpClock) -> u64 {
+    c.last.samples * SECOND / 48_000
+}
+
+priv fn voice_rtp_due_at(c: VoiceRtpClock) -> u64 {
+    c.last.at.saturating_add(c.duration_ns())
+}
+
 /// Pass the packet's samples per channel at 48 kHz and the send time in monotonic nanoseconds.
 pub fn VoiceRtpClock.next(mut c: VoiceRtpClock, samples: u64, now: u64) -> u32 fails { Error } {
     // Opus packets span multiples of 2.5 ms up to 120 ms.
@@ -28,8 +36,7 @@ pub fn VoiceRtpClock.next(mut c: VoiceRtpClock, samples: u64, now: u64) -> u32 f
     if now < c.last.at { fail Error { reason: "RTP clock moved backwards" } }
     let timestamp = c.last.timestamp
     if c.last.samples != 0 {
-        let duration = c.last.samples * SECOND / 48_000
-        let packets = std.num.max((now - c.last.at) / duration, 1)
+        let packets = std.num.max((now - c.last.at) / c.duration_ns(), 1)
         timestamp = timestamp.wrapping_add((packets * c.last.samples).to_u32())
     }
     c.pending = VoiceRtpStamp { timestamp, samples, at: now }

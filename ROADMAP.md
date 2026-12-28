@@ -24,7 +24,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Cancel gateway connection setup when the bot stops
 - [x] Set the initial presence in Identify
 - [x] Set the large server threshold in Identify
-- [ ] Pace Identify writes per token and bucket from the end of each write
+- [x] Pace Identify writes per token and bucket from the end of each write
 - [x] Time out silent connections waiting for READY or RESUMED, allowing long replays
 - [x] Reject dispatches before READY on a fresh login but allow replay on resume
 - [x] Reconnect after one missed heartbeat ACK even when dispatches continue while reads are active
@@ -226,8 +226,8 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
 - [x] Stop retrying 429s without a positive delay. Pause the affected scope for non-JSON replies
 - [x] Separate OAuth2 route and global limits by access token while respecting shared resource limits
-- [ ] Honor absolute rate limit resets using the server date to account for clock skew
-- [ ] Apply 429 headers, including global scope, before reading a slow or oversized body
+- [x] Honor absolute rate limit resets using the server date to account for clock skew
+- [x] Apply 429 headers, including global scope, before reading a slow or oversized body
 - [ ] Track separate rate limits for webhook execution and message edits by webhook ID
 - [ ] Share unauthenticated global limits across bots without blocking authenticated requests
 - [ ] Give interaction followups and edits short-lived limits per token without storing raw tokens
@@ -270,7 +270,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [x] Request a channel leave and cancel pending joins
 - [ ] Cancel voice reconnects when leaving the channel
 - [x] Signal speaking before audio and send five frames of silence before stopping
-- [ ] Encrypt and send Opus frames when DAVE is ready, paced by frame duration
+- [x] Encrypt and send Opus frames when DAVE is ready, paced by frame duration
 - [x] Match each audio stream to its speaker and forget it when they leave
 - [x] Receive and decrypt Opus frames for each speaker
 
