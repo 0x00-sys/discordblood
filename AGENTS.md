@@ -69,7 +69,10 @@ New logic needs a test that would fail without it. Keep protocol logic free of I
 - Tokens never appear in logs, errors or issues, and only go to Discord.
 - Never drop an event silently. When the bot is busy, reading waits.
 - Every shard and every worker keeps a thread, and Blood allows about 256. Don't add threads that wait.
-- Comments explain why, in one line.
+- No comments by default. Write one only if a careful reader would get the code wrong without it: a Discord quirk, a workaround, a limit. One line, about why.
+- Never comment what the code does, what you changed, or section headings. If code needs explaining, make it clearer first.
+- A `///` line on a public item only if its name and types leave a question open.
+- Delete comments that break these rules in code you touch.
 
 ## Writing
 
