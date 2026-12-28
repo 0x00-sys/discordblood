@@ -1,0 +1,40 @@
+namespace discordblood
+
+@derive(Copy, Eq, Hash)
+pub struct Id { pub value: u64 }
+
+pub fn Id.parse(text: str) -> Id fails { Error } {
+    if text.starts_with("+") || (text.len() > 1 && text.starts_with("0")) { fail Error { reason: "invalid Discord ID" } }
+    let value = std.num.parse_u64(text) catch { _ => fail Error { reason: "invalid Discord ID" } }
+    Id { value }
+}
+
+/// Unix time in milliseconds.
+pub fn Id.created_at_ms(id: Id) -> u64 { (id.value >> 22) + 1420070400000 }
+
+impl std.Show for Id {
+    fn show(id: Self, mut out: str) { std.text.push_u64(mut out, id.value) }
+}
+
+impl std.Json for Id {
+    fn to_json(id: Self, mut out: [u8], mut at: u64) {
+        std.json.put_str(mut out, mut at, "$id")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        if start < bytes.len() && bytes[start] == '"' {
+            let text = std.json.get_str(bytes, mut at)?
+            return Id.parse(text) catch { _ => fail std.json.Bad { at: start, expected: "Discord ID", found: .Str } }
+        }
+        Id { value: std.Json.from_json(bytes, mut at)? }
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json(bytes, mut at)?
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "Discord ID", found: .Missing }
+    }
+}

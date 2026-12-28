@@ -31,6 +31,7 @@ Dep {
 
 ## What works
 
+- IDs: `discordblood.Id.parse("155361364909621248")?` reads a snowflake. `id.created_at_ms()` gives its Unix creation time in milliseconds.
 - Gateway: login, heartbeats, resume, reconnect, sharding
 - Events: a bounded queue and a fixed number of workers
 - REST: sending messages, interaction replies, any other request by path, rate limits
