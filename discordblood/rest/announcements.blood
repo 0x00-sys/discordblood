@@ -9,10 +9,13 @@ pub struct FollowedChannel {
 @derive(Copy, std.Json)
 priv struct FollowTarget { webhook_channel_id: Id }
 
-pub fn Bot.follow_announcement_channel(b: Bot, source: Id, target: Id) -> FollowedChannel needs { Io } fails { Error } {
+pub fn Bot.follow_announcement_channel(
+    b: Bot, source: Id, target: Id, audit_reason: str = "",
+) -> FollowedChannel needs { Io } fails { Error } {
     let path = "/channels/$source/followers"
     let body = FollowTarget { webhook_channel_id: target }
-    b.request(.Post, path, "POST $path", std.json.encode(body))?.decode<FollowedChannel>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Post, path, "POST $path", std.json.encode(body), options)?.decode<FollowedChannel>()?
 }
 
 pub fn Bot.crosspost_message(b: Bot, channel: Id, message: Id) -> Message needs { Io } fails { Error } {
