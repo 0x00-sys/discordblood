@@ -1,0 +1,79 @@
+namespace discordblood
+
+test "interaction followups isolate applications and tokens and group all message IDs" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        let path = "/api/v10/webhooks/22/fake.token"
+        let reply = r#"{"id":"44","channel_id":"9"}"#
+        let headers = http.ClientHeaders.new()
+        headers.set("x-ratelimit-remaining", "0") ?? ()
+        headers.set("x-ratelimit-reset-after", "5") ?? ()
+        http.ClientStubCtrl.on_post(path, 200, reply)
+        http.ClientStubCtrl.on(.Get, .Exact { path: "$path/messages/@original" }, 200, reply)
+        http.ClientStubCtrl.on(.Patch, .Exact { path: "$path/messages/44" }, 200, reply)
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Delete, .Exact { path: "$path/messages/45" }, 204, move headers, []))
+        http.ClientStubCtrl.on_post("/api/v10/interactions/11/fake.token/callback", 204, "")
+        b.defer_reply(i, false)?
+        let _ = b.create_followup(i, MessageSend { content: "hi" })?
+        let _ = b.original_response(i)?
+        let _ = b.edit_followup(i, Id { value: 44 }, MessageEdit { content: .Some("new") })?
+        b.delete_followup(i, Id { value: 45 })?
+        let now = std.sys.Clock.now()
+        let create = interaction_route(i, .Post)
+        let edit = interaction_route(i, .Patch)
+        assert !create.contains(i.token.expose()) && edit == "$create/messages"
+        i.application_id = Id { value: 23 }
+        assert interaction_route(i, .Post) != create
+        i.application_id = Id { value: 22 }
+        i.token = std.Redacted.new("second")
+        assert interaction_route(i, .Post) != create
+        b.logins.anonymous.with_mutex { mut l =>
+            assert l.buckets.len() == 2 && l.buckets.contains(create)
+            assert l.take(edit, now) is .Wait(_)
+        }
+        assert b.limits.with({ mut l => l.buckets.is_empty() })
+        for q in http.ClientStubCtrl.requests() { assert q.headers.get("authorization").is_none() }
+    }
+}
+
+test "interaction uploads share JSON limits and leave direct callbacks untracked" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        let path = "/api/v10/webhooks/22/fake.token"
+        let reply = r#"{"id":"44","channel_id":"9"}"#
+        http.ClientStubCtrl.on_post("/api/v10/interactions/11/fake.token/callback", 204, "")
+        http.ClientStubCtrl.on_post(path, 200, reply)
+        http.ClientStubCtrl.on(.Patch, .Exact { path: "$path/messages/@original" }, 200, reply)
+        let files: Vec<Upload> = [Upload { filename: "a.txt", data: [65] }]
+        b.respond_with_files(i, MessageSend {}, files)?
+        let _ = b.create_followup_with_files(i, MessageSend {}, files)?
+        let _ = b.edit_original_response_with_files(i, MessageEdit {}, [], files)?
+        b.logins.anonymous.with_mutex { mut l =>
+            assert l.buckets.len() == 2
+            assert l.buckets.contains(interaction_route(i, .Post))
+            assert l.buckets.contains(interaction_route(i, .Patch))
+        }
+        for q in http.ClientStubCtrl.requests() { assert q.headers.get("authorization").is_none() }
+    }
+}
+
+test "interaction cleanup expires only idle buckets after twenty minutes" {
+    let l = Limits.new()
+    let minute = 60 * SECOND
+    let route = interaction_route(reply_interaction()?, .Post)
+    l.finish(route, 0, Answer {})
+    l.finish("/webhooks/22", 0, Answer {})
+    l.finish("/interactions/slow", 0, Answer { retry_after: .Some(21 * minute) })
+    assert l.take("/interactions/busy", 0) == .Go
+    assert l.take("other", 19 * minute) == .Go
+    assert l.buckets.contains(route)
+    assert l.take("/interactions/slow", 20 * minute) == .Wait(21 * minute)
+    assert !l.buckets.contains(route) && l.buckets.contains("/webhooks/22")
+    assert l.take("/interactions/busy", 20 * minute) == .Busy
+    assert l.take("other", 21 * minute) == .Busy
+    assert !l.buckets.contains("/interactions/slow")
+}
