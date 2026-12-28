@@ -53,10 +53,10 @@ pub fn VoiceGateway.recovery(g: VoiceGateway) -> Option<VoiceRecovery> needs { s
 
 /// While waiting, pass the bot's latest voice state and the new server update in either order. Identify once with the result.
 pub fn VoiceGateway.move_update(mut g: VoiceGateway, e: Event) -> Option<VoiceCredentials> needs { std.sys.Clock } {
-    voice_move_update(mut g.recovery, e, std.sys.Clock.now())
+    voice_move_update(mut g.recovery, e, std.sys.Clock.now(), g.session_id)
 }
 
-priv fn voice_move_update(mut r: VoiceRecoveryState, e: Event, now: u64) -> Option<VoiceCredentials> {
+priv fn voice_move_update(mut r: VoiceRecoveryState, e: Event, now: u64, session_id: str = "") -> Option<VoiceCredentials> {
     if !(voice_decision(r, now) is .Some(.WaitForMove { .. })) { return .None }
     if r.shard is .Some(shard) && e.shard != shard { return .None }
     match e.name {
@@ -65,9 +65,12 @@ priv fn voice_move_update(mut r: VoiceRecoveryState, e: Event, now: u64) -> Opti
             return .None
         },
         "VOICE_STATE_UPDATE" => {
-            let .Ok(state) = try std.json.decode<VoiceState>(e.json) else { return .None }
+            let .Some(state) = voice_channel_update(e.json) else { return .None }
             if state.guild_id != r.guild || state.user_id != r.user { return .None }
             if state.channel_id.is_none() {
+                if r.state is .Some(current) && !current.session_id.is_empty() {
+                    if different_voice_sessions(current.session_id, state.session_id) { return .None }
+                } else if different_voice_sessions(session_id, state.session_id) { return .None }
                 r.action = .Some(.Stop)
                 return .None
             }

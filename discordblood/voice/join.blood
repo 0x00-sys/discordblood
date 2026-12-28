@@ -35,6 +35,16 @@ priv struct VoiceState {
     self_deaf: Option<bool> = .None,
 }
 
+priv fn voice_channel_update(json: str) -> Option<VoiceState> {
+    let .Ok(state) = try std.json.decode<VoiceState>(json) else { return .None }
+    if state.channel_id.is_none() && (try std.json.Cursor.new(json).field("channel_id")).is_err() { return .None }
+    .Some(move state)
+}
+
+priv fn different_voice_sessions(a: str, b: str) -> bool {
+    !a.is_empty() && !b.is_empty() && a != b
+}
+
 @derive(std.Json)
 priv struct VoiceServerUpdate { guild_id: Id, endpoint: Option<str>, token: str = "" }
 
@@ -176,17 +186,20 @@ priv fn update_voice(mut q: GatewayRequests, e: Event, shards: u64) {
     }
     let next = q.voice_deadline
     if e.name == "VOICE_STATE_UPDATE" {
-        let .Ok(state) = try std.json.decode<VoiceState>(e.json) else { return }
+        let .Some(state) = voice_channel_update(e.json) else { return }
         if (state.guild_id.value >> 22) % shards != e.shard || q.voice_users.lookup(e.shard) != .Some(state.user_id) { return }
         let left = false
         let _ = q.joins.modify(state.guild_id) { mut join =>
             if join.expired && join.issued is .Some(old) && state.session_id == old.session_id { return }
-            if state.channel_id.is_none() && !state.session_id.is_empty() &&
-                join.state is .Some(current) && state.session_id != current.session_id { return }
-            if join.issued.is_some() && state.channel_id.is_none() {
-                if join.sequence is .Some(last) && (e.sequence ?? 0) <= last { return }
-                left = true
-                return
+            if state.channel_id.is_none() {
+                if join.state is .Some(current) {
+                    if different_voice_sessions(current.session_id, state.session_id) { return }
+                } else if join.issued is .Some(issued) && different_voice_sessions(issued.session_id, state.session_id) { return }
+                if join.issued.is_some() {
+                    if join.sequence is .Some(last) && (e.sequence ?? 0) <= last { return }
+                    left = true
+                    return
+                }
             }
             if !accept_voice_update(mut join, e) { return }
             if state.channel_id is .Some(channel) && channel.value != 0 && !state.session_id.is_empty() &&

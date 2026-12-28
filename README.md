@@ -156,6 +156,8 @@ Use `bot.cached_user(id)` for a user from Ready, a user update or a member recor
 
 Use `bot.cached_voice_state(guild, user)` for a user's voice state. Enable the Guild Voice States intent for updates. Each connected user takes one `.VoiceState` slot per server. The lookup returns `None` after a disconnect or eviction. In a voice state handler, `event.previous_voice_state()` returns the cached state before the change, even on disconnect.
 
+An omitted `channel_id` keeps the cached channel. A null `channel_id` disconnects the user unless both session IDs are known and differ.
+
 ## Voice
 
 Voice signaling and recovery have been tested with local peers and test backends. Encrypted audio has not been verified on Discord.
