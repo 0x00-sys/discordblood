@@ -4,6 +4,7 @@ namespace discordblood
 priv enum CacheKey {
     Message(Id), Guild(Id), Channel(Id), Role(Id), User(Id),
     Member { guild: Id, user: Id },
+    Presence { guild: Id, user: Id },
     ThreadMember { thread: Id, user: Id },
 }
 
@@ -32,7 +33,11 @@ priv fn uncount(mut c: Cache, guild: Id) {
 priv fn cache_remove(mut c: Cache, key: CacheKey) {
     let .Some(record) = c.entries.remove(key) else { return }
     if record.guild is .Some(id) { uncount(mut c, id) }
-    if key is .Member { user, .. } { forget_member_user(mut c, user) }
+    match key {
+        .Member { user, .. } => forget_member_user(mut c, user),
+        .Presence { user, .. } => forget_member_user(mut c, user),
+        _ => (),
+    }
 }
 
 priv fn cache_put(mut c: Cache, key: CacheKey, move record: Record) {
@@ -41,7 +46,7 @@ priv fn cache_put(mut c: Cache, key: CacheKey, move record: Record) {
     if c.entries.get_view(key) is .Some(old) {
         previous = old.guild
     } else if c.entries.len() >= c.limit {
-        let oldest = c.entries.key_at(0) catch { _ => return }
+        let oldest = c.entries.key_at(0) catch { NotFound {} => return }
         cache_remove(mut c, oldest)
     }
     if previous != record.guild {
@@ -68,10 +73,10 @@ priv fn cached<T: std.Json>(b: Bot, key: CacheKey) -> Option<T> {
 
 priv fn cache_event(b: Bot, e: Event) {
     if b.options.cache_limit == 0 { return }
-    b.cache.with { mut c => update_cache(mut c, e) catch { _ => () } }
+    b.cache.with { mut c => update_cache(mut c, e) catch { std.json.Bad { .. } => return } }
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Removed { id: Id, unavailable: bool = false }
 
 priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
@@ -82,12 +87,16 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
             c.bot_id = .Some(user.id)
             cache_user(mut c, e.shard, user)
         },
-        "USER_UPDATE" => cache_user(mut c, e.shard, std.json.decode<User>(e.json)?),
+        "USER_UPDATE" => {
+            let user = merge_user(c, std.json.Cursor.new(e.json))?
+            cache_user(mut c, e.shard, user)
+        },
         "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" | "GUILD_MEMBER_REMOVE" => cache_member_event(mut c, e)?,
         "GUILD_MEMBERS_CHUNK" => {
-            let chunk = std.json.decode<MemberChunk>(e.json)?
-            for m in chunk.members { cache_member(mut c, e.shard, chunk.guild_id, m) }
+            let chunk = std.json.decode<CacheChunk>(e.json)?
+            cache_members_and_presences(mut c, e, chunk.guild_id, chunk.members)?
         },
+        "PRESENCE_UPDATE" => cache_presence(mut c, e.shard, .None, std.json.Cursor.new(e.json)),
         "GUILD_CREATE" | "GUILD_UPDATE" => cache_guild(mut c, e)?,
         "THREAD_LIST_SYNC" => sync_threads(mut c, e)?,
         "THREAD_MEMBER_UPDATE" => cache_current_thread_member(mut c, e)?,
