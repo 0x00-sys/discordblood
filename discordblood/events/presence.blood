@@ -1,0 +1,15 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct PresenceUpdate {
+    pub guild_id: Id,
+    /// Discord may send only the user's ID.
+    pub user: User,
+    pub status: str = "",
+    pub activities: Vec<RichActivity> = [],
+    pub client_status: Map<str, str> = Map.new(),
+}
+
+pub fn Event.presence_update(e: Event) -> Option<PresenceUpdate> fails { Error } {
+    e.decode<PresenceUpdate>("PRESENCE_UPDATE")?
+}

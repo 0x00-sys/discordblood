@@ -1,0 +1,29 @@
+namespace discordblood
+
+test "webhook updates identify the guild and channel and keep unknown fields in the raw event" {
+    let json = r#"{"guild_id":"123456789012345678","channel_id":"987654321098765432","future":{"value":true}}"#
+    let event = Event { shard: 2, name: "WEBHOOKS_UPDATE", json: json.clone() }
+    let .Some(update) = event.webhooks_update()? else { assert false; return }
+    assert update.guild_id.value == 123456789012345678
+    assert update.channel_id.value == 987654321098765432
+    assert event.json == json
+}
+
+test "webhook updates skip unrelated events without parsing" {
+    let event = Event { shard: 0, name: "CHANNEL_UPDATE", json: "not JSON" }
+    assert event.webhooks_update()?.is_none()
+}
+
+test "malformed webhook updates fail without changing the raw event" {
+    for json in [
+        "not JSON",
+        r#"{"channel_id":"20"}"#,
+        r#"{"guild_id":"10"}"#,
+        r#"{"guild_id":"bad","channel_id":"20"}"#,
+        r#"{"guild_id":"10","channel_id":null}"#,
+    ] {
+        let event = Event { shard: 2, name: "WEBHOOKS_UPDATE", json: json.clone() }
+        assert (try event.webhooks_update()) is .Err(Error { reason: "unreadable event payload" })
+        assert event.json == json && event.name == "WEBHOOKS_UPDATE" && event.shard == 2
+    }
+}
