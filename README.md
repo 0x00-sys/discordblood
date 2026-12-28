@@ -169,6 +169,19 @@ Use `VoiceReconnect.resume_with_keepalive` to keep UDP active during replay. If 
 
 See the [roadmap](ROADMAP.md) for what is still missing.
 
+## Test against fake Discord
+
+The [local scenario](stress/scenario.blood) uses a fake token. It registers a command and checks ordered gateway events, cached permissions, edits, deletion and an interaction reply. The [server](stress/fake/scenario.go) checks authorization and compares both copies of a binary upload across a rate limit.
+
+With the Docker image above and Go installed, run these commands from the repository root.
+
+```sh
+(cd stress/fake && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o fake .)
+docker run --rm --platform linux/amd64 -v "$PWD:/work" \
+  -v discordblood-cache:/root/.cache/blood -e SCENARIO=1 \
+  blood-toolchain:0.0.25 sh stress/run.sh
+```
+
 ## Benchmarks
 
 We ran the same small bot with discordblood and with our Go library, a [discordgo fork](https://github.com/0x00-sys/discordgo). Both got the same simulated traffic over TLS, on the same 3 CPU cores.
