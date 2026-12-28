@@ -136,10 +136,46 @@ test "the delay doubles while connections drop early" {
     assert next_delay(500 * SECOND, 0) == 600 * SECOND && next_delay(600 * SECOND, 30 * SECOND) == 0
 }
 
-test "a backlog that delays the ACK isn't a dead connection" {
+test "dispatches can delay an ACK by one interval but cannot replace it" {
     let s = started()
     let _ = s.tick(0)
     let _ = get(mut s, "{\"op\":0,\"s\":2,\"t\":\"MESSAGE_CREATE\",\"d\":{}}", 500 * MS)
     assert s.tick(SECOND) == .Send("{\"op\":1,\"d\":2}")
+    assert get(mut s, r#"{"op":0,"s":3,"t":"MESSAGE_CREATE","d":{}}"#, 1500 * MS) is .Dispatch { .. }
+    assert s.tick(2 * SECOND - 1) == .Nothing
     assert s.tick(2 * SECOND) == .Reconnect { reason: "missed heartbeat ACK" }
+    assert s.resume is .Some(r) && r.seq == 3
+}
+
+test "an ACK behind dispatches clears the deadline and records the original send time" {
+    let s = started()
+    let _ = s.tick(0)
+    let _ = get(mut s, r#"{"op":0,"s":2,"t":"MESSAGE_CREATE","d":{}}"#, 500 * MS)
+    assert s.tick(SECOND) is .Send(_)
+    assert get(mut s, ACK, 1500 * MS) == .Nothing
+    assert s.latency == .Some(1500 * MS)
+    assert s.tick(2 * SECOND) is .Send(_)
+    assert s.tick(3 * SECOND) is .Reconnect { .. }
+}
+
+test "requested heartbeats cannot keep an unanswered heartbeat alive" {
+    let s = started()
+    let _ = s.tick(200 * MS)
+    for now in [1000 * MS, 1800 * MS] {
+        assert get(mut s, r#"{"op":1}"#, now) == .Send(r#"{"op":1,"d":1}"#)
+    }
+    let _ = get(mut s, r#"{"op":0,"s":2,"t":"MESSAGE_CREATE","d":{}}"#, 2 * SECOND)
+    assert s.wake_at() == 2200 * MS
+    assert s.tick(2200 * MS - 1) == .Nothing
+    assert s.tick(2200 * MS) == .Reconnect { reason: "missed heartbeat ACK" }
+}
+
+test "a paused reader keeps sending heartbeats and checks ACKs again after it resumes" {
+    let s = started()
+    let _ = s.tick(0)
+    for now in [SECOND, 2 * SECOND, 3 * SECOND] {
+        s.paused()
+        assert s.tick(now) is .Send(_)
+    }
+    assert s.tick(4 * SECOND) == .Reconnect { reason: "missed heartbeat ACK" }
 }
