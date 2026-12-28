@@ -25,7 +25,13 @@ pub struct Options {
     pub allow_any_server: bool = false,
 }
 
-pub struct Event { pub shard: u64, pub name: str, pub json: str }
+pub struct Event {
+    pub shard: u64,
+    pub name: str,
+    pub json: str,
+    /// The dispatch number within this shard's session.
+    pub sequence: Option<u64> = .None,
+}
 
 pub struct Error {
     pub reason: str,
