@@ -77,6 +77,7 @@ test "voice gateway orders Identify, heartbeats and media sink wants across fres
                 g.media_sink_wants(VoiceMediaSinkWants { any: 50 })?
             }
             assert g.next_message(0)?.is_none()
+            assert g.recovery().is_none()
             assert g.next_message(deadline)? == .Some(.Binary([0, 7, 25]))
             assert g.next_message(deadline)? == .Some(.Text(VOICE_HELLO))
             assert g.next_message(deadline)? == .Some(.Text(ready.clone()))
@@ -110,9 +111,32 @@ test "voice gateway orders Identify, heartbeats and media sink wants across fres
                     }
                 }
             }
-            peer.write_all(http.ws_encode_frame(true, 8, b"\x0f\xa4secret", .None), deadline)?
+            let codes: Vec<u16> = [4004, 4014, 4022]
+            let code = codes[session]
+            let payload = std.bytes.Bytes.new()
+            payload.push_u16_be(code)
+            payload.push_str("secret")
+            let batch = std.bytes.Bytes.new()
+            http.ws_encode_frame_into(mut batch, true, 1, VOICE_ACK, .None)
+            http.ws_encode_frame_into(mut batch, true, 8, payload, .None)
+            peer.write_all(batch, deadline)?
+            assert g.next_message(deadline)? == .Some(.Text(VOICE_ACK))
+            if g.conn.phase() is .Closed {
+                g.heartbeat.deadline = 0
+                g.media_sink_wants(VoiceMediaSinkWants {})?
+            }
             let .Err(err) = try g.next_message(deadline) else { assert false; return }
-            assert err.reason == "voice gateway closed with code 4004"
+            assert err.reason == "voice gateway closed with code $code" && err.code == .Some(code.to_u32())
+            let .Err(again) = try g.next_message(0) else { assert false; return }
+            assert again.code == err.code
+            if code == 4014 {
+                assert g.recovery() is .Some(.WaitForMove { .. })
+                assert g.move_update(move_state_event()).is_none()
+                let .Some(c) = g.move_update(move_server_event()) else { assert false; return }
+                assert c.guild_id.value == 123 && c.user_id.value == 456 && c.channel_id.value == 789
+                assert c.endpoint == "voice.discord.media" && c.token.expose() == "fresh" && c.session_id == "new"
+            }
+            assert g.recovery() == .Some(.Stop)
         }
     }
 }

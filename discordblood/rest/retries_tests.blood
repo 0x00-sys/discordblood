@@ -1,0 +1,39 @@
+namespace discordblood
+
+test "a zero retry limit returns the first response or transport error" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let once = RequestOptions { max_retries: 0 }
+        http.ClientStubCtrl.on_get("/api/v10/a", 503, r#"{"code":7}"#)
+        assert (try b.request(.Get, "/a", "GET /a", "", once)) is .Err(Error { status: .Some(503), code: .Some(7) })
+        assert (try b.request(.Get, "/b", "GET /b", "", once)) is .Err(Error { reason: "no answer from Discord" })
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
+
+test "opting out of 429 retries still delays later calls to the same route" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let once = RequestOptions { retry_on_rate_limit: false }
+        http.ClientStubCtrl.on_post("/api/v10/a", 429, r#"{"retry_after":2}"#)
+        let result = try b.request(.Post, "/a", "POST /a", "{}", once)
+        assert result is .Err(Error { status: .Some(429), retry_after: .Some(2000000000) })
+        assert http.ClientStubCtrl.request_count() == 1
+        let now = std.sys.Clock.now()
+        assert b.limits.with({ mut l => l.take("POST /a", now) }) is .Wait(_)
+    }
+}
+
+test "raw requests count retries after the first attempt and preserve the original bytes" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_put("/api/v10/a", 429, r#"{"retry_after":0.001}"#)
+        let result = try b.request_raw(.Put, "/a", "PUT /a", "text/csv", [49, 10], RequestOptions { max_retries: 2 })
+        assert result is .Err(Error { status: .Some(429) })
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 3 && sent[0] == sent[1] && sent[1] == sent[2]
+    }
+}

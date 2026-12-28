@@ -2,6 +2,14 @@ namespace discordblood
 
 pub struct Reply { pub status: u64, pub body: str }
 
+@derive(Copy)
+pub struct RequestOptions {
+    /// Additional attempts across all failures, including rate limits.
+    pub max_retries: u8 = 4,
+    /// When false a 429 still pauses the affected routes, but returns immediately.
+    pub retry_on_rate_limit: bool = true,
+}
+
 pub fn Reply.decode<T: std.Json>(r: Reply) -> T fails { Error } {
     std.json.decode<T>(r.body) catch { _ =>
         fail Error { reason: "unreadable Discord response (HTTP ${r.status})", status: .Some(r.status) }
@@ -43,15 +51,18 @@ pub fn Bot.reply(b: Bot, interaction: u64, token: str, text: str) -> Reply needs
 
 /// Start `path` with a slash. For `route`, use the method and path with only the channel, server or webhook ID.
 /// An empty route skips the bot's authorization header and rate limit buckets.
-pub fn Bot.request(b: Bot, method: http.Method, path: str, route: str, json: str) -> Reply needs { Io } fails { Error } {
+pub fn Bot.request(
+    b: Bot, method: http.Method, path: str, route: str, json: str, options: RequestOptions = RequestOptions {},
+) -> Reply needs { Io } fails { Error } {
     let body: http.ClientBody = if json.is_empty() { .Empty } else { .Json { data: json.clone() } }
-    request_body(b, method, path, route, move body, "")?
+    request_body(b, method, path, route, move body, "", .None, .None, options)?
 }
 
 priv fn request_body(
     b: Bot, method: http.Method, path: str, route: str, move payload: http.ClientBody, content_type: str,
     bearer: Option<std.Redacted<str>> = .None,
     locale: Option<str> = .None,
+    options: RequestOptions = RequestOptions {},
 ) -> Reply needs { Io } fails { Error } {
     if !b.options.allow_any_server && !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
     if !valid_rest_path(path) { fail Error { reason: "invalid Discord API path" } }
@@ -81,12 +92,13 @@ priv fn request_body(
         if !route.is_empty() && !b.wait_turn(route, user) { break }
         let sent = try http.Client.execute(q)
         tries += 1
+        let retry = tries <= options.max_retries.to_u64()
         let r = match move sent {
             .Ok(r) => r,
             .Err(_) => {
                 if !route.is_empty() { b.limits.with { mut l => finish_scoped(mut l, route, std.sys.Clock.now(), Answer {}, user) } }
                 // The client error can include a token in the URL.
-                if !(method is .Get) || tries >= 5 { fail Error { reason: "no answer from Discord" } }
+                if !(method is .Get) || !retry { fail Error { reason: "no answer from Discord" } }
                 let _ = b.quit.wait_timeout(tries * 500 * MS)
                 continue
             },
@@ -94,11 +106,11 @@ priv fn request_body(
         let (answer, retry_after) = answer_of(r)
         if !route.is_empty() { b.limits.with { mut l => finish_scoped(mut l, route, std.sys.Clock.now(), answer, user) } }
         let status = r.status.to_u64()
-        if status == 429 && tries < 5 && retry_after is .Some(delay) && delay > 0 {
+        if status == 429 && retry && options.retry_on_rate_limit && retry_after is .Some(delay) && delay > 0 {
             if route.is_empty() { let _ = b.quit.wait_timeout(delay) }
             continue
         }
-        if status >= 500 && method is .Get && tries < 5 {
+        if status >= 500 && method is .Get && retry {
             let _ = b.quit.wait_timeout(tries * 500 * MS)
             continue
         }
