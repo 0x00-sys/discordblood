@@ -1,0 +1,33 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct GuildIntegrationsUpdate { pub guild_id: Id }
+
+@derive(std.Json)
+pub struct IntegrationChange {
+    pub guild_id: Id,
+    @std.Json(flatten) pub integration: Integration,
+}
+
+@derive(std.Json)
+pub struct IntegrationDelete {
+    pub id: Id,
+    pub guild_id: Id,
+    pub application_id: Option<Id> = .None,
+}
+
+pub fn Event.guild_integrations_update(e: Event) -> Option<GuildIntegrationsUpdate> fails { Error } {
+    e.decode<GuildIntegrationsUpdate>("GUILD_INTEGRATIONS_UPDATE")?
+}
+
+pub fn Event.integration_create(e: Event) -> Option<IntegrationChange> fails { Error } {
+    e.decode<IntegrationChange>("INTEGRATION_CREATE")?
+}
+
+pub fn Event.integration_update(e: Event) -> Option<IntegrationChange> fails { Error } {
+    e.decode<IntegrationChange>("INTEGRATION_UPDATE")?
+}
+
+pub fn Event.integration_delete(e: Event) -> Option<IntegrationDelete> fails { Error } {
+    e.decode<IntegrationDelete>("INTEGRATION_DELETE")?
+}
