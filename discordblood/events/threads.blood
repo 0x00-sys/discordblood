@@ -1,0 +1,101 @@
+namespace discordblood
+
+pub struct ThreadListSyncEvent {
+    pub guild_id: Id,
+    /// None covers the whole server. An empty list covers no channels.
+    pub channel_ids: Option<Vec<Id>>,
+    pub threads: Vec<Channel>,
+    pub members: Vec<ThreadMember>,
+}
+
+pub struct ThreadMemberUpdate {
+    pub guild_id: Id,
+    pub thread_member: ThreadMember,
+}
+
+pub struct ThreadMembersUpdate {
+    pub id: Id,
+    pub guild_id: Id,
+    /// Discord estimates this count and caps it at 50.
+    pub member_count: u64,
+    pub added_members: Vec<AddedThreadMember>,
+    pub removed_member_ids: Vec<Id>,
+}
+
+pub struct AddedThreadMember {
+    pub thread_member: ThreadMember,
+    pub presence: Option<PresenceUpdate>,
+}
+
+priv fn event_thread_member(entry: GatewayThreadMember, guild: Id, thread: Option<Id> = .None) -> ThreadMember fails { Error } {
+    let id = thread ?? (entry.id ?? fail Error { reason: "unreadable event payload" })
+    thread_membership(entry, id, guild, .None) ?? fail Error { reason: "unreadable event payload" }
+}
+
+pub fn Event.thread_list_sync(e: Event) -> Option<ThreadListSyncEvent> fails { Error } {
+    let .Some(sync) = e.decode<ThreadListSync>("THREAD_LIST_SYNC")? else { return .None }
+    let channel_ids: Option<Vec<Id>> = match move sync.channel_ids {
+        .Unchanged => .None,
+        .Set(ids) => .Some(move ids),
+        .Clear => fail Error { reason: "unreadable event payload" },
+    }
+    for thread in mut sync.threads { thread.guild_id = .Some(sync.guild_id) }
+    let members: Vec<ThreadMember> = []
+    if sync.members is .Clear { fail Error { reason: "unreadable event payload" } }
+    if move sync.members is .Set(entries) {
+        for entry in entries { members.push(event_thread_member(entry, sync.guild_id)?) }
+    }
+    .Some(ThreadListSyncEvent { guild_id: sync.guild_id, channel_ids, threads: move sync.threads, members })
+}
+
+pub fn Event.thread_member_update(e: Event) -> Option<ThreadMemberUpdate> fails { Error } {
+    let .Some(entry) = e.decode<GatewayThreadMember>("THREAD_MEMBER_UPDATE")? else { return .None }
+    let guild_id = entry.guild_id ?? fail Error { reason: "unreadable event payload" }
+    .Some(ThreadMemberUpdate { guild_id, thread_member: event_thread_member(entry, guild_id)? })
+}
+
+@derive(std.Json)
+priv struct GatewayThreadMembersUpdate {
+    id: Id,
+    guild_id: Id,
+    member_count: u64,
+    added_members: Vec<GatewayAddedThreadMember> = [],
+    removed_member_ids: Vec<Id> = [],
+}
+
+@derive(std.Json)
+priv struct GatewayAddedThreadMember {
+    @std.Json(flatten) thread_member: GatewayThreadMember,
+    presence: Option<ThreadMemberPresence> = .None,
+}
+
+@derive(std.Json)
+priv struct ThreadMemberPresence {
+    guild_id: Option<Id> = .None,
+    user: User,
+    @std.Json(flatten) data: CachedPresence,
+}
+
+pub fn Event.thread_members_update(e: Event) -> Option<ThreadMembersUpdate> fails { Error } {
+    let .Some(change) = e.decode<GatewayThreadMembersUpdate>("THREAD_MEMBERS_UPDATE")? else { return .None }
+    let guild_id = change.guild_id
+    let added_members: Vec<AddedThreadMember> = []
+    for entry in move change.added_members {
+        let thread_member = event_thread_member(entry.thread_member, guild_id, .Some(change.id))?
+        let presence: Option<PresenceUpdate> = .None
+        if move entry.presence is .Some(p) {
+            if (p.guild_id ?? guild_id) != guild_id || p.user.id != thread_member.user_id {
+                fail Error { reason: "unreadable event payload" }
+            }
+            presence = .Some(PresenceUpdate {
+                guild_id, user: move p.user, status: move p.data.status,
+                activities: move p.data.activities, client_status: move p.data.client_status,
+            })
+        }
+        added_members.push(AddedThreadMember { thread_member, presence })
+    }
+    .Some(ThreadMembersUpdate {
+        id: change.id, guild_id, member_count: change.member_count,
+        added_members, removed_member_ids: move change.removed_member_ids,
+    })
+}
