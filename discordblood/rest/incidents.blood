@@ -1,0 +1,21 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct GuildIncidents {
+    pub invites_disabled_until: Option<str> = .None,
+    pub dms_disabled_until: Option<str> = .None,
+    pub dm_spam_detected_at: Option<str> = .None,
+    pub raid_detected_at: Option<str> = .None,
+}
+
+/// Set an ISO 8601 timestamp up to 24 hours ahead. .Clear lifts the restriction.
+@derive(std.Json)
+pub struct GuildIncidentActionsEdit {
+    @std.Json(omit_empty) pub invites_disabled_until: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub dms_disabled_until: std.FieldPatch<str> = .Unchanged,
+}
+
+pub fn Bot.edit_guild_incident_actions(b: Bot, guild: Id, edit: GuildIncidentActionsEdit) -> GuildIncidents needs { Io } fails { Error } {
+    let path = "/guilds/$guild/incident-actions"
+    b.request(.Put, path, "PUT $path", std.json.encode(edit))?.decode<GuildIncidents>()?
+}

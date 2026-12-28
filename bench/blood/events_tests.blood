@@ -1,0 +1,27 @@
+namespace bench
+
+test "typed benchmarks reject unreadable payloads for all seven counters" {
+    for n in 0..7 {
+        let e = discordblood.Event { shard: 0, name: NAMES[n].clone(), json: "{" }
+        assert (try decode_event(e, n)).is_err()
+    }
+}
+
+test "typed benchmarks read messages, partial edits and the other counted events" {
+    let payloads = [
+        r#"{"id":"7","channel_id":"2","author":{"id":"3"},"content":"hi"}"#,
+        r#"{"id":"7","channel_id":"2","content":"edited"}"#,
+        r#"{"id":"7","channel_id":"2"}"#,
+        r#"{"guild_id":"1","user":{"id":"3"},"roles":[]}"#,
+        r#"{"guild_id":"1","user_id":"3","channel_id":null,"session_id":"abc","member":{},"deaf":false,"mute":false,"self_mute":true,"self_deaf":false,"self_video":false,"suppress":false}"#,
+        r#"{"guild_id":"1","user_id":"3","channel_id":"2","message_id":"7","message_author_id":"4","member":{},"emoji":{"id":null,"name":"wave"},"burst":false,"type":0}"#,
+        r#"{"id":"8","guild_id":"1","user_id":"3","target_id":null,"action_type":25,"changes":[{"key":"roles","new_value":[]}]}"#,
+    ]
+    for n in 0..7 {
+        let e = discordblood.Event { shard: 0, name: NAMES[n].clone(), json: payloads[n].clone() }
+        let message = decode_event(e, n)?
+        if n == 0 { assert message is .Some(m) && m.content == "hi" && m.author.is_some() }
+        if n == 1 { assert message is .Some(m) && m.content == "edited" && m.author.is_none() }
+        if n > 1 { assert message.is_none() }
+    }
+}

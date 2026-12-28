@@ -99,7 +99,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Reply, defer, edit and follow up
 - [x] Autocomplete
 - [x] Buttons and select menus
-- [ ] Modals
+- [x] Modals
 - [ ] Components v2
 
 ## REST
@@ -127,7 +127,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Scheduled events
 - [x] Stages
 - [x] Auto moderation
-- [ ] Audit log
+- [x] Audit log
 - [x] Application
 - [x] Entitlements
 - [x] Subscriptions
@@ -140,12 +140,12 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 - [x] Get and list templates. Keep numeric placeholder IDs and exact permission bits in snapshots
 - [x] Create, sync, edit and delete templates
-- [ ] Read and update onboarding prompts and default channels
-- [ ] Read and edit welcome screens, including clearing fields
+- [x] Read and update onboarding prompts and default channels
+- [x] Read and edit welcome screens, including clearing fields
 - [ ] Read new member home settings and handle an empty response
 - [x] List and delete integrations
 - [x] Preview and start a member prune for 1 to 30 days
-- [ ] Set and clear incident restrictions on invites and direct messages
+- [x] Set and clear incident restrictions on invites and direct messages
 - [ ] List, filter, approve and reject join requests
 - [ ] Read public widgets and build widget image URLs
 - [ ] Read and edit widget settings
@@ -187,7 +187,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 ### Users and applications
 
-- [ ] Fetch users by ID and read the bot's own profile
+- [x] Fetch users by ID and read the bot's own profile
 - [ ] Change the bot's username and set or clear its avatar and banner
 - [ ] Fetch avatars, server icons and splashes from the CDN without credentials
 - [ ] Read the current OAuth2 authorization with a bearer token
@@ -239,6 +239,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Optional message cache, off by default, with a size limit and partial updates
 - [x] Servers, channels, threads and roles within the same cache limit
 - [x] Users, members and member chunks within the same cache limit
+- [x] Keep the latest user details on surviving memberships after eviction
 
 ## Voice
 
@@ -246,7 +247,7 @@ Discord requires XChaCha20-Poly1305 support for voice packets and end-to-end enc
 Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 
 - [x] Request a join and wait for both voice state and voice server updates, in either order
-- [ ] Time out a pending join without cancelling a newer one
+- [x] Time out a pending join without cancelling a newer one
 - [x] Connect to Voice Gateway v8 and advertise the supported DAVE version
 - [x] Send heartbeats with the last sequence number and detect missed replies
 - [x] Discover the public IP address and port over UDP
@@ -273,7 +274,7 @@ Signaling and recovery can use test backends. Secure audio needs a verified RTP 
 Keep signaling and routing in discordblood. Leave MLS and frame encryption to an app-supplied DAVE backend.
 
 - [ ] Send Media Sink Wants (op 15) only when configured. Check `any` and each SSRC (0 to 100) and resend the latest settings on fresh sessions
-- [ ] Let callers combine microphone, soundshare and priority speaking flags
+- [x] Let callers combine microphone, soundshare and priority speaking flags
 - [ ] Deliver speaking flags and speaker IDs to handlers without delaying disconnects
 - [ ] Apply voice server updates in order after joining. Disconnect on a null endpoint and wait for its replacement
 - [ ] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
@@ -301,4 +302,4 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 
 - [ ] A run against the real Discord with a test bot
 - [x] Examples for commands, components and moderation
-- [ ] New benchmarks with typed events and the cache
+- [x] New benchmarks with typed events and the cache
