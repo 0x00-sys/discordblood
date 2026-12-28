@@ -17,7 +17,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 
 - [x] Register slash commands, user commands and message commands
 - [x] Read interactions and their options
-- [ ] Reply, defer, edit and follow up
+- [x] Reply, defer, edit and follow up
 - [ ] Autocomplete
 - [ ] Buttons and select menus
 - [ ] Modals
@@ -28,7 +28,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Check API addresses and paths before sending tokens. Keep secrets out of errors.
 - [x] Decode typed REST replies and read the full gateway session limit
 - [x] Send and edit messages with embeds
-- [ ] Message history, deletion and pins
+- [x] Message history, deletion and pins
 - [x] Reactions
 - [ ] Polls
 - [ ] File uploads
@@ -36,7 +36,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [ ] Threads
 - [ ] Thread members
 - [x] Servers
-- [ ] Members
+- [x] Members
 - [x] Bans
 - [x] Roles
 - [ ] Invites
@@ -58,7 +58,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [ ] Status and activity
 - [ ] Request server members
 - [ ] Compression
-- [ ] Permission calculations
+- [x] Permission calculations
 - [ ] Optional cache, off by default, with a size limit
 
 ## Voice

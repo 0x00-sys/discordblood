@@ -1,0 +1,97 @@
+namespace discordblood
+
+pub const MESSAGE_EPHEMERAL: u64 = 1 << 6
+
+/// Set MessageSend.flags to .Some(MESSAGE_EPHEMERAL) for a private reply.
+pub fn Bot.respond(b: Bot, i: Interaction, data: MessageSend) needs { Io } fails { Error } {
+    let _ = interaction_callback(b, i.id, i.token.expose(), 4, response_message(data)?)?
+}
+
+/// Finish a deferred reply with edit_original_response. Its visibility cannot change.
+pub fn Bot.defer_reply(b: Bot, i: Interaction, ephemeral: bool) needs { Io } fails { Error } {
+    let data = if ephemeral { "{\"flags\":$MESSAGE_EPHEMERAL}" } else { "" }
+    let _ = interaction_callback(b, i.id, i.token.expose(), 5, data)?
+}
+
+/// Acknowledge a component without showing a loading message.
+pub fn Bot.defer_update(b: Bot, i: Interaction) needs { Io } fails { Error } {
+    check_update(i)?
+    let _ = interaction_callback(b, i.id, i.token.expose(), 6, "")?
+}
+
+pub fn Bot.update_component_message(b: Bot, i: Interaction, edit: MessageEdit) needs { Io } fails { Error } {
+    check_update(i)?
+    let _ = interaction_callback(b, i.id, i.token.expose(), 7, response_edit(edit)?)?
+}
+
+priv fn check_update(i: Interaction) fails { Error } {
+    if i.kind != 3 && !(i.kind == 5 && i.message.is_some()) {
+        fail Error { reason: "this interaction has no component message to update" }
+    }
+}
+
+priv fn interaction_callback(b: Bot, id: Id, token: str, kind: u64, data: str) -> Reply needs { Io } fails { Error } {
+    let body = if data.is_empty() { "{\"type\":$kind}" } else { "{\"type\":$kind,\"data\":$data}" }
+    b.request(.Post, "/interactions/$id/${interaction_token(token)}/callback", "", body)?
+}
+
+priv fn interaction_token(token: str) -> str {
+    let part = ""
+    std.url.encode_component(mut part, token)
+    part
+}
+
+priv fn response_message(data: MessageSend) -> str fails { Error } {
+    if data.nonce.is_some() || data.enforce_nonce || !data.sticker_ids.is_empty() || data.message_reference.is_some() {
+        fail Error { reason: "interaction messages cannot use nonces, stickers or message references" }
+    }
+    if data.content.is_empty() && data.embeds.is_empty() { fail Error { reason: "an interaction message needs content or an embed" } }
+    if data.embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
+    let json = "{\"allowed_mentions\":${std.json.encode(data.allowed_mentions)}"
+    if !data.content.is_empty() { json.push(",\"content\":${std.json.encode(data.content)}") }
+    if !data.embeds.is_empty() { json.push(",\"embeds\":${std.json.encode(data.embeds)}") }
+    if data.tts { json.push(",\"tts\":true") }
+    if data.flags is .Some(flags) { json.push(",\"flags\":$flags") }
+    json.push("}")
+    json
+}
+
+priv fn response_edit(edit: MessageEdit) -> str fails { Error } {
+    if edit.embeds is .Some(embeds) && embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
+    if edit.flags is .Some(flags) && (flags & MESSAGE_EPHEMERAL) != 0 {
+        fail Error { reason: "an edit cannot make a message ephemeral" }
+    }
+    std.json.encode(edit)
+}
+
+pub fn Bot.original_response(b: Bot, i: Interaction) -> Message needs { Io } fails { Error } {
+    b.request(.Get, "${interaction_webhook(i)}/messages/@original", "", "")?.decode<Message>()?
+}
+
+pub fn Bot.edit_original_response(b: Bot, i: Interaction, edit: MessageEdit) -> Message needs { Io } fails { Error } {
+    b.request(.Patch, "${interaction_webhook(i)}/messages/@original", "", response_edit(edit)?)?.decode<Message>()?
+}
+
+pub fn Bot.delete_original_response(b: Bot, i: Interaction) needs { Io } fails { Error } {
+    let _ = b.request(.Delete, "${interaction_webhook(i)}/messages/@original", "", "")?
+}
+
+pub fn Bot.create_followup(b: Bot, i: Interaction, data: MessageSend) -> Message needs { Io } fails { Error } {
+    b.request(.Post, interaction_webhook(i), "", response_message(data)?)?.decode<Message>()?
+}
+
+pub fn Bot.followup(b: Bot, i: Interaction, message: Id) -> Message needs { Io } fails { Error } {
+    b.request(.Get, "${interaction_webhook(i)}/messages/$message", "", "")?.decode<Message>()?
+}
+
+pub fn Bot.edit_followup(b: Bot, i: Interaction, message: Id, edit: MessageEdit) -> Message needs { Io } fails { Error } {
+    b.request(.Patch, "${interaction_webhook(i)}/messages/$message", "", response_edit(edit)?)?.decode<Message>()?
+}
+
+pub fn Bot.delete_followup(b: Bot, i: Interaction, message: Id) needs { Io } fails { Error } {
+    let _ = b.request(.Delete, "${interaction_webhook(i)}/messages/$message", "", "")?
+}
+
+priv fn interaction_webhook(i: Interaction) -> str {
+    "/webhooks/${i.application_id}/${interaction_token(i.token.expose())}"
+}

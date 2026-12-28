@@ -1,0 +1,228 @@
+namespace discordblood
+
+priv fn permission_guild(bits: u64) -> Guild {
+    let id = Id { value: 1 }
+    Guild { id, owner_id: .Some(Id { value: 2 }), roles: [Role { id, permissions: "$bits" }] }
+}
+
+priv fn permission_member() -> Member {
+    Member { user: .Some(User { id: Id { value: 3 } }) }
+}
+
+priv fn overwrite(id: u64, kind: u64, allow: u64, deny: u64) -> PermissionOverwrite {
+    PermissionOverwrite { id: Id { value: id }, kind, allow: "$allow", deny: "$deny" }
+}
+
+test "guild permissions combine everyone and assigned roles without losing high bits" {
+    let now = std.time.Timestamp { ns: 0 }
+    let guild = permission_guild(PERMISSION_VIEW_CHANNEL)
+    guild.roles.push(Role { id: Id { value: 4 }, permissions: "9223372036854775808" })
+    guild.roles.push(Role { id: Id { value: 5 }, permissions: "8" })
+    guild.roles.push(Role { id: Id { value: 6 }, permissions: "4503599627370496" })
+    let member = permission_member()
+    member.roles = [Id { value: 4 }, Id { value: 6 }]
+    assert guild.member_permissions(member, now)? == ((1 << 63) | PERMISSION_BYPASS_SLOWMODE | PERMISSION_VIEW_CHANNEL)
+    assert PERMISSIONS_ALL == 0x001f_7fff_ffff_ffff
+    assert PERMISSION_PIN_MESSAGES == 2_251_799_813_685_248
+}
+
+test "only the owner and guild administrators bypass overwrites and timeouts" {
+    let now = std.time.Timestamp { ns: 0 }
+    let guild = permission_guild(PERMISSION_VIEW_CHANNEL)
+    guild.owner = true
+    guild.roles.push(Role { id: Id { value: 4 }, permissions: "8" })
+    let member = permission_member()
+    member.communication_disabled_until = .Some("2026-12-01T00:00:00Z")
+    let channel = Channel { id: Id { value: 7 }, kind: 2, permission_overwrites: [overwrite(1, 0, 0, PERMISSIONS_ALL)] }
+    assert guild.channel_permissions(member, channel, now)? == 0
+    member.roles = [Id { value: 4 }]
+    assert guild.channel_permissions(member, channel, now)? == PERMISSIONS_ALL
+    member.roles = []
+    guild.owner_id = .Some(Id { value: 3 })
+    assert guild.member_permissions(member, now)? == PERMISSIONS_ALL
+    assert guild.channel_permissions(member, channel, now)? == PERMISSIONS_ALL
+}
+
+test "everyone then combined roles then member regardless of overwrite order" {
+    let now = std.time.Timestamp { ns: 0 }
+    let guild = permission_guild(PERMISSION_VIEW_CHANNEL | PERMISSION_SEND_MESSAGES)
+    guild.roles.push(Role { id: Id { value: 4 } })
+    guild.roles.push(Role { id: Id { value: 5 } })
+    let member = permission_member()
+    member.roles = [Id { value: 5 }, Id { value: 4 }]
+    let channel = Channel { id: Id { value: 7 }, kind: 0, permission_overwrites: [
+        overwrite(3, 1, PERMISSION_READ_MESSAGE_HISTORY, PERMISSION_ADD_REACTIONS),
+        overwrite(4, 0, PERMISSION_SEND_MESSAGES | PERMISSION_ADD_REACTIONS, 0),
+        overwrite(5, 0, 0, PERMISSION_SEND_MESSAGES | PERMISSION_READ_MESSAGE_HISTORY),
+        overwrite(1, 0, PERMISSION_PIN_MESSAGES, PERMISSION_SEND_MESSAGES),
+        overwrite(9, 0, 0, PERMISSION_VIEW_CHANNEL),
+        overwrite(8, 1, 0, PERMISSION_VIEW_CHANNEL),
+    ] }
+    let expected = PERMISSION_VIEW_CHANNEL | PERMISSION_SEND_MESSAGES | PERMISSION_READ_MESSAGE_HISTORY | PERMISSION_PIN_MESSAGES
+    assert guild.channel_permissions(member, channel, now)? == expected
+}
+
+test "channel overwrites cannot grant administrator or other guild powers" {
+    let guild = permission_guild(PERMISSION_VIEW_CHANNEL | PERMISSION_KICK_MEMBERS)
+    let channel = Channel { id: Id { value: 7 }, kind: 0, permission_overwrites: [
+        overwrite(3, 1, PERMISSION_ADMINISTRATOR | PERMISSION_MANAGE_GUILD, PERMISSION_KICK_MEMBERS),
+    ] }
+    assert guild.channel_permissions(permission_member(), channel, std.time.Timestamp { ns: 0 })? ==
+        (PERMISSION_VIEW_CHANNEL | PERMISSION_KICK_MEMBERS)
+}
+
+test "denying send or view removes dependent permissions after all overwrites" {
+    let now = std.time.Timestamp { ns: 0 }
+    let member = permission_member()
+    let keep = PERMISSION_MANAGE_GUILD | PERMISSION_VIEW_AUDIT_LOG | PERMISSION_MANAGE_EVENTS
+    let guild = permission_guild(keep | PERMISSION_VIEW_CHANNEL | PERMISSION_SEND_MESSAGES)
+    let channel = Channel { id: Id { value: 7 }, kind: 0, permission_overwrites: [
+        overwrite(1, 0, 0, PERMISSION_SEND_MESSAGES),
+        overwrite(3, 1, PERMISSION_ATTACH_FILES | PERMISSION_EMBED_LINKS | PERMISSION_SEND_TTS_MESSAGES | PERMISSION_MENTION_EVERYONE, 0),
+    ] }
+    assert guild.channel_permissions(member, channel, now)? == (keep | PERMISSION_VIEW_CHANNEL)
+    channel.permission_overwrites = [overwrite(1, 0, PERMISSION_READ_MESSAGE_HISTORY, PERMISSION_VIEW_CHANNEL)]
+    assert guild.channel_permissions(member, channel, now)? == keep
+}
+
+test "threads inherit the parent overwrites and use their own send bit" {
+    let now = std.time.Timestamp { ns: 0 }
+    let member = permission_member()
+    let guild = permission_guild(PERMISSION_VIEW_CHANNEL | PERMISSION_SEND_MESSAGES | PERMISSION_ATTACH_FILES)
+    let parent = Channel { id: Id { value: 7 }, kind: 0 }
+    let thread = Channel { id: Id { value: 8 }, kind: 11, parent_id: .Some(parent.id),
+        permission_overwrites: [overwrite(1, 0, 0, PERMISSION_VIEW_CHANNEL)] }
+    guild.channels = [parent.clone()]
+    assert guild.channel_permissions(member, thread, now)? == PERMISSION_VIEW_CHANNEL
+    parent.permission_overwrites = [overwrite(1, 0, PERMISSION_SEND_MESSAGES_IN_THREADS, PERMISSION_SEND_MESSAGES)]
+    let kinds: Vec<u64> = [10, 11, 12]
+    for kind in kinds {
+        thread.kind = kind
+        parent.kind = if kind == 10 { 5 } else { 0 }
+        guild.channels = [parent.clone()]
+        assert guild.channel_permissions(member, thread, now)? ==
+            (PERMISSION_VIEW_CHANNEL | PERMISSION_SEND_MESSAGES_IN_THREADS | PERMISSION_ATTACH_FILES)
+    }
+    parent.permission_overwrites = [overwrite(1, 0, 0, PERMISSION_VIEW_CHANNEL)]
+    guild.channels = [parent]
+    assert guild.channel_permissions(member, thread, now)? == 0
+}
+
+test "voice and stage need connect for speaking and channel management" {
+    let now = std.time.Timestamp { ns: 0 }
+    let member = permission_member()
+    let keep = PERMISSION_VIEW_CHANNEL | PERMISSION_SET_VOICE_CHANNEL_STATUS | PERMISSION_REQUEST_TO_SPEAK
+    let guild = permission_guild(keep | PERMISSION_SPEAK | PERMISSION_MANAGE_CHANNELS | PERMISSION_MANAGE_ROLES)
+    let kinds: Vec<u64> = [2, 13]
+    for kind in kinds {
+        let channel = Channel { id: Id { value: 7 }, kind }
+        assert guild.channel_permissions(member, channel, now)? == keep
+        channel.permission_overwrites = [overwrite(3, 1, PERMISSION_CONNECT, 0)]
+        assert guild.channel_permissions(member, channel, now)? == (guild.member_permissions(member, now)? | PERMISSION_CONNECT)
+    }
+}
+
+test "a timeout restricts existing rights until the exact expiration instant" {
+    let now = std.time.parse_rfc3339("2026-12-01T00:00:00Z")?
+    let member = permission_member()
+    let guild = permission_guild(PERMISSION_VIEW_CHANNEL | PERMISSION_MANAGE_GUILD)
+    let channel = Channel { id: Id { value: 7 }, kind: 0, permission_overwrites: [
+        overwrite(3, 1, PERMISSION_SEND_MESSAGES | PERMISSION_READ_MESSAGE_HISTORY, 0),
+    ] }
+    member.communication_disabled_until = .Some("2026-12-01T01:00:00.001+01:00")
+    assert guild.member_permissions(member, now)? == PERMISSION_VIEW_CHANNEL
+    assert guild.channel_permissions(member, channel, now)? == (PERMISSION_VIEW_CHANNEL | PERMISSION_READ_MESSAGE_HISTORY)
+    member.communication_disabled_until = .Some("2026-12-01T00:00:00Z")
+    assert (guild.channel_permissions(member, channel, now)? & PERMISSION_SEND_MESSAGES) != 0
+    member.communication_disabled_until = .Some("invalid")
+    assert (try guild.channel_permissions(member, channel, now)).is_err()
+}
+
+test "missing or mismatched guild and member data fail closed" {
+    let now = std.time.Timestamp { ns: 0 }
+    let guild = permission_guild(PERMISSION_VIEW_CHANNEL)
+    let member = permission_member()
+    assert (try guild.member_permissions(Member {}, now)).is_err()
+    member.guild_id = .Some(Id { value: 6 })
+    assert (try guild.member_permissions(member, now)).is_err()
+    member.guild_id = .None
+    member.roles = [Id { value: 4 }]
+    assert (try guild.member_permissions(member, now)).is_err()
+    member.roles = []
+    guild.unavailable = true
+    assert (try guild.member_permissions(member, now)).is_err()
+    guild.unavailable = false
+    guild.owner_id = .None
+    assert (try guild.member_permissions(member, now)).is_err()
+    guild.owner_id = .Some(Id { value: 2 })
+    guild.roles = []
+    assert (try guild.member_permissions(member, now)).is_err()
+}
+
+test "missing foreign and obfuscated thread parents cannot leak base permissions" {
+    let now = std.time.Timestamp { ns: 0 }
+    let guild = permission_guild(PERMISSION_VIEW_CHANNEL)
+    let member = permission_member()
+    let parent = Channel { id: Id { value: 7 }, kind: 0, guild_id: .Some(Id { value: 9 }) }
+    let thread = Channel { id: Id { value: 8 }, kind: 11 }
+    assert (try guild.channel_permissions(member, thread, now)).is_err()
+    thread.parent_id = .Some(parent.id)
+    assert (try guild.channel_permissions(member, thread, now)).is_err()
+    guild.channels = [parent.clone()]
+    assert (try guild.channel_permissions(member, thread, now)).is_err()
+    assert (try guild.channel_permissions(member, parent, now)).is_err()
+    parent.guild_id = .None
+    parent.flags = 1 << 17
+    guild.channels = [parent.clone()]
+    assert (try guild.channel_permissions(member, thread, now)).is_err()
+    assert (try guild.channel_permissions(member, parent, now)).is_err()
+}
+
+test "invalid permission strings never wrap or skip denies" {
+    let now = std.time.Timestamp { ns: 0 }
+    let member = permission_member()
+    for text in ["", "+8", "-1", " 8", "1.5", "1e2", "18446744073709551616", "18446744073709551624"] {
+        let guild = permission_guild(PERMISSION_VIEW_CHANNEL)
+        let channel = Channel { id: Id { value: 7 }, kind: 0, permission_overwrites: [
+            PermissionOverwrite { id: guild.id, kind: 0, allow: "0", deny: text.clone() },
+        ] }
+        assert (try guild.channel_permissions(member, channel, now)).is_err()
+        guild.roles = [Role { id: guild.id, permissions: text.clone() }]
+        assert (try guild.member_permissions(member, now)).is_err()
+    }
+}
+
+test "ambiguous overwrites and unsupported channel types fail closed" {
+    let now = std.time.Timestamp { ns: 0 }
+    let member = permission_member()
+    let guild = permission_guild(PERMISSION_VIEW_CHANNEL)
+    let channel = Channel { id: Id { value: 7 }, kind: 0 }
+    channel.permission_overwrites = [overwrite(1, 0, PERMISSION_SEND_MESSAGES, PERMISSION_SEND_MESSAGES)]
+    assert (try guild.channel_permissions(member, channel, now)).is_err()
+    channel.permission_overwrites = [overwrite(1, 0, PERMISSION_SEND_MESSAGES, 0), overwrite(1, 0, 0, PERMISSION_SEND_MESSAGES)]
+    assert (try guild.channel_permissions(member, channel, now)).is_err()
+    channel.permission_overwrites = [overwrite(3, 9, PERMISSION_SEND_MESSAGES, 0)]
+    assert (try guild.channel_permissions(member, channel, now)).is_err()
+    channel.permission_overwrites = []
+    channel.kind = 1
+    assert (try guild.channel_permissions(member, channel, now)).is_err()
+    channel.kind = 300
+    assert (try guild.channel_permissions(member, channel, now)).is_err()
+}
+
+test "wrong parent types and duplicate role or parent IDs are ambiguous" {
+    let now = std.time.Timestamp { ns: 0 }
+    let guild = permission_guild(PERMISSION_VIEW_CHANNEL)
+    let member = permission_member()
+    let parent = Channel { id: Id { value: 7 }, kind: 4 }
+    let thread = Channel { id: Id { value: 8 }, kind: 11, parent_id: .Some(parent.id) }
+    guild.channels = [parent.clone()]
+    assert (try guild.channel_permissions(member, thread, now)).is_err()
+    parent.kind = 15
+    guild.channels = [parent.clone()]
+    assert guild.channel_permissions(member, thread, now)? == PERMISSION_VIEW_CHANNEL
+    guild.channels.push(parent)
+    assert (try guild.channel_permissions(member, thread, now)).is_err()
+    guild.roles.push(Role { id: guild.id, permissions: "8" })
+    assert (try guild.member_permissions(member, now)).is_err()
+}
