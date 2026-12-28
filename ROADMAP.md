@@ -222,7 +222,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Expose HTTP status, Discord code and retry delay as typed error fields
 - [ ] Cancel individual requests during rate limit waits, retries and HTTP calls
 - [ ] Set response size limits per request and report oversized replies separately
-- [ ] Set retry limits per request and allow callers to opt out of 429 retries
+- [x] Set retry limits per request and allow callers to opt out of 429 retries
 - [ ] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
 - [x] Stop retrying 429s without a positive delay. Pause the affected scope for non-JSON replies
 - [x] Separate OAuth2 route and global limits by access token while respecting shared resource limits
