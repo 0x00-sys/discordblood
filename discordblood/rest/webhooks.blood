@@ -1,0 +1,157 @@
+namespace discordblood
+
+pub const WEBHOOK_INCOMING: u64 = 1
+pub const WEBHOOK_CHANNEL_FOLLOWER: u64 = 2
+pub const WEBHOOK_APPLICATION: u64 = 3
+
+pub struct Webhook {
+    pub id: Id,
+    pub kind: u64,
+    pub guild_id: Option<Id>,
+    pub channel_id: Option<Id>,
+    pub user: Option<User>,
+    pub name: Option<str>,
+    pub avatar: Option<str>,
+    pub token: Option<std.Redacted<str>>,
+    pub application_id: Option<Id>,
+    pub source_guild: Option<Guild>,
+    pub source_channel: Option<WebhookSourceChannel>,
+    pub url: Option<std.Redacted<str>>,
+}
+
+impl std.Show for Webhook {
+    fn show(w: Self, mut out: str) { out.push("Webhook { id: ${w.id}, type: ${w.kind} }") }
+}
+
+@derive(std.Json)
+pub struct WebhookSourceChannel { pub id: Id, pub name: Option<str> }
+
+@derive(std.Json)
+priv struct IncomingWebhook {
+    id: Id,
+    @std.Json(rename: "type") kind: u64,
+    guild_id: Option<Id>,
+    channel_id: Option<Id>,
+    user: Option<User>,
+    name: Option<str>,
+    avatar: Option<str>,
+    token: Option<str>,
+    application_id: Option<Id>,
+    source_guild: Option<Guild>,
+    source_channel: Option<WebhookSourceChannel>,
+    url: Option<str>,
+}
+
+priv fn IncomingWebhook.redact(move w: IncomingWebhook) -> Webhook {
+    let IncomingWebhook {
+        id, kind, guild_id, channel_id, user, name, avatar, token, application_id, source_guild, source_channel, url,
+    } = w
+    Webhook {
+        id, kind, guild_id, channel_id, user, name, avatar, application_id, source_guild, source_channel,
+        token: token.map { move value => std.Redacted.new(move value) },
+        url: url.map { move value => std.Redacted.new(move value) },
+    }
+}
+
+priv fn Reply.decode_webhooks(r: Reply) -> Vec<Webhook> fails { Error } {
+    let incoming = r.decode<Vec<IncomingWebhook>>()?
+    let hooks = Vec.with_capacity<Webhook>(incoming.len())
+    for w in move incoming { hooks.push(w.redact()) }
+    hooks
+}
+
+@derive(std.Json)
+pub struct WebhookCreate {
+    pub name: str,
+    @std.Json(omit_empty) pub avatar: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct WebhookEdit {
+    @std.Json(omit_empty) pub name: Option<str> = .None,
+    @std.Json(omit_empty) pub avatar: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub channel_id: Option<Id> = .None,
+}
+
+@derive(std.Json)
+pub struct WebhookTokenEdit {
+    @std.Json(omit_empty) pub name: Option<str> = .None,
+    @std.Json(omit_empty) pub avatar: std.FieldPatch<str> = .Unchanged,
+}
+
+pub fn Bot.create_webhook(b: Bot, channel: Id, data: WebhookCreate) -> Webhook needs { Io } fails { Error } {
+    b.check_webhook_api()?
+    check_webhook_name(data.name)?
+    let path = "/channels/$channel/webhooks"
+    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<IncomingWebhook>()?.redact()
+}
+
+pub fn Bot.channel_webhooks(b: Bot, channel: Id) -> Vec<Webhook> needs { Io } fails { Error } {
+    b.check_webhook_api()?
+    let path = "/channels/$channel/webhooks"
+    b.request(.Get, path, "GET $path", "")?.decode_webhooks()?
+}
+
+pub fn Bot.guild_webhooks(b: Bot, guild: Id) -> Vec<Webhook> needs { Io } fails { Error } {
+    b.check_webhook_api()?
+    let path = "/guilds/$guild/webhooks"
+    b.request(.Get, path, "GET $path", "")?.decode_webhooks()?
+}
+
+pub fn Bot.webhook(b: Bot, webhook: Id) -> Webhook needs { Io } fails { Error } {
+    b.check_webhook_api()?
+    let path = "/webhooks/$webhook"
+    b.request(.Get, path, "GET $path", "")?.decode<IncomingWebhook>()?.redact()
+}
+
+pub fn Bot.edit_webhook(b: Bot, webhook: Id, edit: WebhookEdit) -> Webhook needs { Io } fails { Error } {
+    b.check_webhook_api()?
+    if edit.name is .Some(name) { check_webhook_name(name)? }
+    let path = "/webhooks/$webhook"
+    b.request(.Patch, path, "PATCH $path", std.json.encode(edit))?.decode<IncomingWebhook>()?.redact()
+}
+
+pub fn Bot.delete_webhook(b: Bot, webhook: Id) needs { Io } fails { Error } {
+    b.check_webhook_api()?
+    let path = "/webhooks/$webhook"
+    let _ = b.request(.Delete, path, "DELETE $path", "")?
+}
+
+pub fn Bot.webhook_with_token(b: Bot, webhook: Id, token: std.Redacted<str>) -> Webhook needs { Io } fails { Error } {
+    let path = webhook_token_path(b, webhook, token)?
+    b.request(.Get, path, "", "")?.decode<IncomingWebhook>()?.redact()
+}
+
+pub fn Bot.edit_webhook_with_token(b: Bot, webhook: Id, token: std.Redacted<str>, edit: WebhookTokenEdit) -> Webhook needs { Io } fails { Error } {
+    if edit.name is .Some(name) { check_webhook_name(name)? }
+    let path = webhook_token_path(b, webhook, token)?
+    b.request(.Patch, path, "", std.json.encode(edit))?.decode<IncomingWebhook>()?.redact()
+}
+
+pub fn Bot.delete_webhook_with_token(b: Bot, webhook: Id, token: std.Redacted<str>) needs { Io } fails { Error } {
+    let path = webhook_token_path(b, webhook, token)?
+    let _ = b.request(.Delete, path, "", "")?
+}
+
+priv fn Bot.check_webhook_api(b: Bot) fails { Error } {
+    if !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
+}
+
+priv fn webhook_token_path(b: Bot, webhook: Id, token: std.Redacted<str>) -> str fails { Error } {
+    b.check_webhook_api()?
+    let part = token.expose()
+    if part.is_empty() || part.len() > 2048 || part == "." || part == ".." { fail Error { reason: "invalid webhook token" } }
+    for i in 0..part.len() {
+        let c = part.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' {
+            fail Error { reason: "invalid webhook token" }
+        }
+    }
+    "/webhooks/$webhook/$part"
+}
+
+priv fn check_webhook_name(name: str) fails { Error } {
+    if name.is_empty() || std.text.char_count(name) > 80 { fail Error { reason: "a webhook name needs 1 to 80 characters" } }
+    let lower = std.text.ascii_lower_str(name)
+    if lower.contains("clyde") || lower.contains("discord") { fail Error { reason: "reserved webhook name" } }
+}
