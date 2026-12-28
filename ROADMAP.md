@@ -35,7 +35,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Register and remove handlers during dispatch
 - [ ] Keep one-shot handlers safe under concurrent dispatch
 - [x] Decode RATE_LIMITED with the opcode, retry delay and request metadata
-- [ ] Request channel info and decode CHANNEL_INFO
+- [x] Request channel info and decode CHANNEL_INFO
 - [ ] Request soundboard sounds and decode SOUNDBOARD_SOUNDS
 
 ### Events and cache
