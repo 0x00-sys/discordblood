@@ -42,7 +42,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Invites
 - [ ] Manage webhooks
 - [ ] Webhook messages
-- [ ] Emojis
+- [x] Emojis
 - [ ] Stickers
 - [ ] Soundboard
 - [ ] Scheduled events
