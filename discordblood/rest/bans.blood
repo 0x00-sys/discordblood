@@ -39,19 +39,21 @@ pub fn Bot.ban(b: Bot, guild: Id, user: Id) -> Ban needs { Io } fails { Error } 
     b.request(.Get, "$path/$user", "GET $path/:user", "")?.decode<Ban>()?
 }
 
-pub fn Bot.create_ban(b: Bot, guild: Id, user: Id, delete_message_seconds: u64) needs { Io } fails { Error } {
+pub fn Bot.create_ban(b: Bot, guild: Id, user: Id, delete_message_seconds: u64, audit_reason: str = "") needs { Io } fails { Error } {
     check_ban_seconds(delete_message_seconds)?
     let path = "/guilds/$guild/bans"
     let body = "{\"delete_message_seconds\":$delete_message_seconds}"
-    let _ = b.request(.Put, "$path/$user", "PUT $path/:user", body)?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Put, "$path/$user", "PUT $path/:user", body, options)?
 }
 
-pub fn Bot.remove_ban(b: Bot, guild: Id, user: Id) needs { Io } fails { Error } {
+pub fn Bot.remove_ban(b: Bot, guild: Id, user: Id, audit_reason: str = "") needs { Io } fails { Error } {
     let path = "/guilds/$guild/bans"
-    let _ = b.request(.Delete, "$path/$user", "DELETE $path/:user", "")?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Delete, "$path/$user", "DELETE $path/:user", "", options)?
 }
 
-pub fn Bot.bulk_ban(b: Bot, guild: Id, ban: BulkBan) -> BulkBanResult needs { Io } fails { Error } {
+pub fn Bot.bulk_ban(b: Bot, guild: Id, ban: BulkBan, audit_reason: str = "") -> BulkBanResult needs { Io } fails { Error } {
     check_ban_seconds(ban.delete_message_seconds)?
     if ban.user_ids.is_empty() || ban.user_ids.len() > 200 { fail Error { reason: "bulk ban needs 1 to 200 users" } }
     let seen: Set<Id> = Set.new()
@@ -59,7 +61,8 @@ pub fn Bot.bulk_ban(b: Bot, guild: Id, ban: BulkBan) -> BulkBanResult needs { Io
         if !seen.insert(id) { fail Error { reason: "duplicate user in bulk ban" } }
     }
     let path = "/guilds/$guild/bulk-ban"
-    b.request(.Post, path, "POST $path", std.json.encode(ban))?.decode<BulkBanResult>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Post, path, "POST $path", std.json.encode(ban), options)?.decode<BulkBanResult>()?
 }
 
 priv fn check_ban_seconds(seconds: u64) fails { Error } {

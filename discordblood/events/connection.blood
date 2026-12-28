@@ -1,0 +1,29 @@
+namespace discordblood
+
+pub const EVENT_CONNECT: str = "__CONNECT__"
+pub const EVENT_DISCONNECT: str = "__DISCONNECT__"
+pub const EVENT_TERMINAL_DISCONNECT: str = "__TERMINAL_DISCONNECT__"
+
+@derive(std.Json)
+pub struct Connect {}
+
+@derive(std.Json)
+pub struct Disconnect { pub close_code: Option<u64> = .None }
+
+@derive(std.Json)
+pub struct TerminalDisconnect { pub close_code: u64 }
+
+/// Queued once after the first READY or RESUMED on each connection.
+pub fn Event.connect(e: Event) -> Option<Connect> fails { Error } {
+    e.decode<Connect>(EVENT_CONNECT)?
+}
+
+/// Queued when a connected shard stops, even on local shutdown.
+pub fn Event.disconnect(e: Event) -> Option<Disconnect> fails { Error } {
+    e.decode<Disconnect>(EVENT_DISCONNECT)?
+}
+
+/// A close that stops retries, even if Discord rejected the login before READY.
+pub fn Event.terminal_disconnect(e: Event) -> Option<TerminalDisconnect> fails { Error } {
+    e.decode<TerminalDisconnect>(EVENT_TERMINAL_DISCONNECT)?
+}

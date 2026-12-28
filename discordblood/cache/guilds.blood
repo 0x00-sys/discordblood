@@ -28,9 +28,11 @@ priv fn mark_unavailable(mut c: Cache, id: Id, shard: u64) fails { std.json.Bad 
 priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     let g = std.json.decode<Guild>(e.json)?
     let guild = g.id
-    if e.name == "GUILD_UPDATE" && guild_cache_shard(c, guild) is .Some(shard) && shard != e.shard { return }
+    if e.name == "GUILD_UPDATE" && scheduled_guild_shard(c, guild) is .Some(shard) && shard != e.shard { return }
     if g.unavailable { mark_unavailable(mut c, guild, e.shard)?; return }
     if !valid_stages(c, guild, g.stage_instances) { return }
+    let scheduled = std.mem.replace(mut g.guild_scheduled_events, [])
+    if !prepare_scheduled_events(c, e, guild, mut scheduled)? { return }
     let threads: Vec<ChannelChange> = []
     if e.name == "GUILD_CREATE" && !g.threads.is_empty() {
         threads = std.json.Cursor.new(e.json).field("threads")?.decode<Vec<ChannelChange>>()?
@@ -46,6 +48,9 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
         let patch = std.json.decode<Map<str, std.json.Value>>(e.json)?
         if patch.remove("stage_instances").is_some() {
             forget(mut c) { key, item => key is .StageInstance(_) && item.guild == .Some(guild) }
+        }
+        if patch.remove("guild_scheduled_events").is_some() {
+            forget(mut c) { key, item => key is .ScheduledEvent(_) && item.guild == .Some(guild) }
         }
         cache_members_and_presences(mut c, e, guild, [])?
         for field in ["channels", "roles", "threads", "members", "presences", "emojis", "stickers"] { let _ = patch.remove(field) }
@@ -71,5 +76,6 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     if !emojis.is_empty() || data.get_field("emojis")?.is_some() { cache_emojis(mut c, e.shard, guild, emojis) }
     if !stickers.is_empty() || data.get_field("stickers")?.is_some() { cache_stickers(mut c, e.shard, guild, stickers) }
     for stage in stages { cache_stage(mut c, e.shard, stage) }
+    for event in scheduled { cache_scheduled(mut c, e.shard, event) }
     cache_put(mut c, .Guild(guild), Record { shard: e.shard, guild: .Some(guild), channel: .None, json })
 }

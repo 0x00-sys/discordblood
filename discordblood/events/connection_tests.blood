@@ -1,0 +1,25 @@
+namespace discordblood
+
+test "connection decoders skip unrelated events without parsing" {
+    for name in ["CONNECT", "DISCONNECT", "TERMINAL_DISCONNECT", "FUTURE_EVENT"] {
+        let e = Event { shard: 1, name: name.clone(), json: "not JSON" }
+        assert e.connect()?.is_none()
+        assert e.disconnect()?.is_none()
+        assert e.terminal_disconnect()?.is_none()
+    }
+}
+
+test "connection decoders keep malformed payloads out of errors" {
+    for name in ["__CONNECT__", "__DISCONNECT__", "__TERMINAL_DISCONNECT__"] {
+        let e = Event { shard: 0, name: name.clone(), json: "secret" }
+        let error = match name {
+            "__CONNECT__" => (try e.connect()).err(),
+            "__DISCONNECT__" => (try e.disconnect()).err(),
+            _ => (try e.terminal_disconnect()).err(),
+        }
+        assert error is .Some(err) && err.reason == "unreadable event payload"
+        assert e.json == "secret"
+    }
+    let e = Event { shard: 0, name: "__TERMINAL_DISCONNECT__", json: "{}" }
+    assert (try e.terminal_disconnect()).is_err()
+}
