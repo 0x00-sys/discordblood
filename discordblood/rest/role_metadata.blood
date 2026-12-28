@@ -1,0 +1,66 @@
+namespace discordblood
+
+pub const ROLE_METADATA_INTEGER_LESS_THAN_OR_EQUAL: u64 = 1
+pub const ROLE_METADATA_INTEGER_GREATER_THAN_OR_EQUAL: u64 = 2
+pub const ROLE_METADATA_INTEGER_EQUAL: u64 = 3
+pub const ROLE_METADATA_INTEGER_NOT_EQUAL: u64 = 4
+pub const ROLE_METADATA_DATETIME_LESS_THAN_OR_EQUAL: u64 = 5
+pub const ROLE_METADATA_DATETIME_GREATER_THAN_OR_EQUAL: u64 = 6
+pub const ROLE_METADATA_BOOLEAN_EQUAL: u64 = 7
+pub const ROLE_METADATA_BOOLEAN_NOT_EQUAL: u64 = 8
+
+@derive(std.Json)
+pub struct ApplicationRoleConnectionMetadata {
+    @std.Json(rename: "type") pub kind: u64,
+    pub key: str,
+    pub name: str,
+    @std.Json(omit_empty) pub name_localizations: Option<Map<str, str>> = .None,
+    pub description: str,
+    @std.Json(omit_empty) pub description_localizations: Option<Map<str, str>> = .None,
+}
+
+pub fn Bot.application_role_connection_metadata(b: Bot, app: Id) -> Vec<ApplicationRoleConnectionMetadata> needs { Io } fails { Error } {
+    let reply = b.request(.Get, "/applications/$app/role-connections/metadata", "GET /applications/:app/role-connections/metadata", "")?
+    reply.decode<Option<Vec<ApplicationRoleConnectionMetadata>>>()? ?? []
+}
+
+/// Replaces all records for the application. Pass [] to clear them.
+pub fn Bot.update_application_role_connection_metadata(
+    b: Bot, app: Id, records: Vec<ApplicationRoleConnectionMetadata>,
+) -> Vec<ApplicationRoleConnectionMetadata> needs { Io } fails { Error } {
+    if records.len() > 5 { fail Error { reason: "an application allows at most 5 role connection metadata records" } }
+    for record in records { record.check()? }
+    let reply = b.request(.Put, "/applications/$app/role-connections/metadata",
+        "PUT /applications/:app/role-connections/metadata", std.json.encode(records))?
+    reply.decode<Option<Vec<ApplicationRoleConnectionMetadata>>>()? ?? []
+}
+
+priv fn ApplicationRoleConnectionMetadata.check(record: ApplicationRoleConnectionMetadata) fails { Error } {
+    if record.kind < ROLE_METADATA_INTEGER_LESS_THAN_OR_EQUAL || record.kind > ROLE_METADATA_BOOLEAN_NOT_EQUAL {
+        fail Error { reason: "invalid role connection metadata type" }
+    }
+    if record.key.is_empty() || record.key.len() > 50 {
+        fail Error { reason: "a role connection metadata key needs 1 to 50 characters" }
+    }
+    for i in 0..record.key.len() {
+        let c = record.key.byte(i)
+        if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != '_' {
+            fail Error { reason: "a role connection metadata key allows only a-z, 0-9 and _" }
+        }
+    }
+    check_role_metadata_text(record.name, record.name_localizations, "name", 100)?
+    check_role_metadata_text(record.description, record.description_localizations, "description", 200)?
+}
+
+priv fn check_role_metadata_text(text: str, translations: Option<Map<str, str>>, field: str, limit: u64) fails { Error } {
+    if text.is_empty() || text.char_count() > limit {
+        fail Error { reason: "a role connection metadata $field needs 1 to $limit characters" }
+    }
+    if translations is .Some(values) {
+        for value in values.values_view() {
+            if value.is_empty() || value.char_count() > limit {
+                fail Error { reason: "a localized role connection metadata $field needs 1 to $limit characters" }
+            }
+        }
+    }
+}
