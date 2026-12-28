@@ -60,7 +60,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Decode integration changes
 - [ ] Decode webhook update notifications
 - [x] Decode AutoMod rule changes and action executions
-- [ ] Decode new audit log entries
+- [x] Decode new audit log entries
 - [x] Decode application command permission changes
 - [ ] Decode entitlement changes
 - [ ] Decode subscription changes
