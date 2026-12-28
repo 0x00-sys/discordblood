@@ -103,7 +103,7 @@ priv fn update_voice(mut q: GatewayRequests, e: Event, shards: u64) {
             if !join.sent { return }
             if state.channel_id == .Some(join.channel_id) && !state.session_id.is_empty() {
                 join.state = .Some(state.clone())
-            } else if join.state.is_some() {
+            } else {
                 join.state = .None
                 join.server = .None
             }
