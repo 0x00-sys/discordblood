@@ -1,0 +1,31 @@
+namespace discordblood
+
+/// Each update replaces all streams. An empty update stops incoming audio.
+pub struct VoiceMediaSinkWants {
+    pub any: i64 = 0,
+    pub ssrcs: Map<u32, i64> = Map.new(),
+}
+
+pub struct VoiceSinks {
+    priv frame: Option<str> = .None,
+}
+
+/// Leave unset to receive every stream.
+pub fn VoiceSinks.new() -> VoiceSinks { VoiceSinks {} }
+
+pub fn VoiceSinks.set(mut s: VoiceSinks, wants: VoiceMediaSinkWants) fails { Error } {
+    if wants.any < 0 || wants.any > 100 {
+        fail Error { reason: "media sink wants any must be between 0 and 100" }
+    }
+    let data: Map<str, i64> = Map.new()
+    for i in 0..wants.ssrcs.len() {
+        let ssrc = wants.ssrcs.keys_view()[i]
+        let value = wants.ssrcs.values_view()[i]
+        if value < 0 || value > 100 {
+            fail Error { reason: "media sink wants for SSRC $ssrc must be between 0 and 100" }
+        }
+        data.insert("$ssrc", value)
+    }
+    data.insert("any", wants.any)
+    s.frame = .Some("{\"op\":15,\"d\":${std.json.encode(data)}}")
+}
