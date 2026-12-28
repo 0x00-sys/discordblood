@@ -19,7 +19,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Read interactions and their options
 - [x] Reply, defer, edit and follow up
 - [x] Autocomplete
-- [ ] Buttons and select menus
+- [x] Buttons and select menus
 - [ ] Modals
 - [ ] Components v2
 
