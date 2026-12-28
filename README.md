@@ -134,7 +134,7 @@ For updates and deletions, use `event.previous_stage_instance()`, `event.previou
 
 The cache includes all [record types](discordblood/cache/types.blood) by default. Set `cache_types: .Some([.Channel, .Thread, .Message])` in `Options` to keep only channels, threads and messages. An empty list keeps nothing. Selecting `.Member` alone keeps each member's user details without a separate user record. Include `.Message` for previous messages on edits and deletes.
 
-Use `event.previous_guild()` for server metadata before `GUILD_DELETE`, including outages, and `event.previous_role()` for the role before an update or deletion.
+Use `event.previous_guild()` for server metadata before `GUILD_DELETE`, including outages, and `event.previous_role()` for the role before an update or deletion. Use `event.previous_channel()` for the channel or thread before an update or deletion, including when a thread is archived.
 
 Use `bot.cached_guild(id)` for server metadata, `bot.cached_channel(id)` for a channel or thread and `bot.cached_role(id)` for a role. Collections inside a server count separately and are omitted from its snapshot. Use complete server data for permission checks.
 

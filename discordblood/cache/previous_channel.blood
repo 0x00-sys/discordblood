@@ -1,0 +1,32 @@
+namespace discordblood
+
+/// Includes the active thread before an archive update.
+pub fn Event.previous_channel(e: Event) -> Option<Channel> {
+    match e.name {
+        "CHANNEL_UPDATE" | "CHANNEL_DELETE" | "THREAD_UPDATE" | "THREAD_DELETE" => {
+            let .Some(old) = e.previous else { return .None }
+            try std.json.decode<Channel>(old.json)
+        },
+        _ => .None,
+    }
+}
+
+priv fn cache_channel_event(mut c: Cache, mut e: Event) fails { std.json.Bad } {
+    let ch = std.json.decode<Channel>(e.json)?
+    if !(cached_thread_parent(ch) is .NotThread) { return }
+    if ch.thread_metadata is .Some(meta) && meta.archived { return }
+    if e.name == "CHANNEL_UPDATE" && c.entries.get_view(.Channel(ch.id)) is .Some(old) {
+        if !(old.thread_parent is .NotThread) { return }
+        if old.shard == e.shard && old.guild == ch.guild_id {
+            if ch.guild_id.is_some() && ch.permission_overwrites.is_empty() &&
+                std.json.Cursor.new(e.json).get_field("permission_overwrites")?.is_none() {
+                let previous = std.json.decode<Channel>(old.json)?
+                if (previous.flags & CHANNEL_OBFUSCATED) == (ch.flags & CHANNEL_OBFUSCATED) {
+                    ch.permission_overwrites = move previous.permission_overwrites
+                }
+            }
+            e.previous = .Some(PreviousRecord { json: old.json.clone() })
+        }
+    }
+    cache_channel(mut c, e.shard, ch.guild_id, ch)
+}
