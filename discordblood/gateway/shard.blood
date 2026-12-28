@@ -176,8 +176,8 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
                 if awaiting_hello && s.interval != 0 { s.login_sent(std.sys.Clock.now()) }
             },
             .Identify => login_at = .Some(b.login_slot(s.shard % pace)),
-            .Dispatch { name, json } => {
-                let event = Event { shard: s.shard, name, json }
+            .Dispatch { name, json, sequence } => {
+                let event = Event { shard: s.shard, name, json, sequence }
                 voice_event(b, event, s.shards)
                 cache_event(b, event)
                 let index = event_queue(event, b.events.len_linear())

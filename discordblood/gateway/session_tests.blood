@@ -25,7 +25,8 @@ test "a new session identifies, a saved one resumes" {
     assert text == "{\"op\":6,\"d\":{\"token\":\"secret\",\"session_id\":\"abc\",\"seq\":1}}"
     let _ = get(mut s, "{\"op\":0,\"s\":7,\"t\":\"MESSAGE_CREATE\",\"d\":{}}", 6)
     assert s.resume == .Some(Resume { id: "abc", seq: 7, url: "wss://us-east.discord.gg" })
-    let _ = get(mut s, "{\"op\":0,\"s\":8,\"t\":\"RESUMED\",\"d\":{}}", 7)
+    let resumed = get(mut s, r#"{"op":0,"s":8,"t":"RESUMED","d":{}}"#, 7)
+    assert resumed is .Dispatch { name: "RESUMED", sequence: .Some(8), .. }
     assert s.ready
 }
 
@@ -43,8 +44,19 @@ test "only a resume can replay dispatches before the session is ready" {
     assert get(mut s, event, 1) is .Reconnect { .. }
     s.opened(2)
     assert get(mut s, HELLO, 2) is .Send(_)
-    assert get(mut s, event, 3) == .Dispatch { name: "FUTURE_EVENT", json: "42" }
+    assert get(mut s, event, 3) == .Dispatch { name: "FUTURE_EVENT", json: "42", sequence: .Some(2) }
     assert !s.ready && s.resume is .Some(r) && r.seq == 2
+}
+
+test "a dispatch keeps zero and never borrows a missing sequence from the session" {
+    let s = started()
+    for frame in [r#"{"op":0,"t":"NEW_EVENT","d":{}}"#, r#"{"op":0,"s":null,"t":"NEW_EVENT","d":{}}"#] {
+        assert get(mut s, frame, 1) is .Dispatch { sequence: .None, .. }
+        assert s.resume is .Some(r) && r.seq == 1
+    }
+    let zero = r#"{"op":0,"s":0,"t":"NEW_EVENT","d":{}}"#
+    assert get(mut s, zero, 2) is .Dispatch { sequence: .Some(0), .. }
+    assert s.resume is .Some(r) && r.seq == 0
 }
 
 test "the first heartbeat waits for the jitter" {
