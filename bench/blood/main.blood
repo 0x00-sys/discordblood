@@ -1,4 +1,3 @@
-/// Counts events, and answers /ping with the counts.
 namespace bench
 
 @derive(Copy, std.Json) struct Author { bot: bool = false }
@@ -7,38 +6,75 @@ namespace bench
 
 const NAMES: [str; 7] = ["MESSAGE_CREATE", "MESSAGE_UPDATE", "MESSAGE_DELETE", "GUILD_MEMBER_UPDATE", "VOICE_STATE_UPDATE", "MESSAGE_REACTION_ADD", "GUILD_AUDIT_LOG_ENTRY_CREATE"]
 
+struct Counts {
+    events: Vec<u64> = [0u64, 0, 0, 0, 0, 0, 0],
+    cached: bool = false,
+}
+
 pub fn main() -> u8 { provide { http.Client.Host } { run() } }
 
 fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
-    // Servers, members, moderation, voice states, messages, reactions and message content.
-    let intents: u64 = 1 | 2 | 4 | 128 | 512 | 1024 | 32768
-    let b = discordblood.Bot.new(std.sys.Env.var("DISCORD_TOKEN") ?? "", discordblood.Options { intents })
+    let mode = std.sys.Env.var("CACHE") ?? "none"
+    let typed = mode == "typed" || mode == "cache"
+    let cache_limit: u64 = if mode == "cache" { 10_000 } else { 0 }
+    let intents = discordblood.INTENT_GUILDS | discordblood.INTENT_GUILD_MEMBERS | discordblood.INTENT_GUILD_MODERATION |
+        discordblood.INTENT_GUILD_VOICE_STATES | discordblood.INTENT_GUILD_MESSAGES |
+        discordblood.INTENT_GUILD_MESSAGE_REACTIONS | discordblood.INTENT_MESSAGE_CONTENT
+    let b = discordblood.Bot.new(std.sys.Env.var("DISCORD_TOKEN") ?? "", discordblood.Options { intents, cache_limit })
     defer b.close()
-    let counts: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new([0u64, 0, 0, 0, 0, 0, 0])
+    let counts = std.sync.Mutex.new(Counts {})
     let characters: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
     let result = try b.run { e =>
-        let which: u64 = match e.name {
-            "MESSAGE_CREATE" => 0,
-            "MESSAGE_UPDATE" => 1,
-            "MESSAGE_DELETE" => 2,
-            "GUILD_MEMBER_UPDATE" => 3,
-            "VOICE_STATE_UPDATE" => 4,
-            "MESSAGE_REACTION_ADD" => 5,
-            "GUILD_AUDIT_LOG_ENTRY_CREATE" => 6,
-            _ => 7,
-        }
-        if which < 2 {
-            let m = std.json.decode<Message>(e.json) catch { _ => Message {} }
-            if !m.author.bot { let _ = characters.fetch_add(m.content.len(), .Relaxed) }
-        }
-        if which < 7 { counts.with { mut c => c[which] += 1 } }
-        if e.name == "INTERACTION_CREATE" {
-            let i = std.json.decode<Interaction>(e.json) catch { _ => Interaction { id: "0", token: "" } }
-            let text = counts.with { mut c => std.text.join(["${NAMES[n]}=${c[n]}" for n in 0..7], " ") }
-            if (try b.reply(std.num.parse_u64(i.id) ?? 0, i.token, text)) is .Err(why) { std.sys.Stdio.eprintln(why.reason) }
+        if (try handle(b, e, typed, cache_limit > 0, counts, characters)) is .Err(why) {
+            std.sys.Stdio.eprintln("${e.name}: ${why.reason}")
+            b.stop()
         }
     }
     let _ = std.sync.Mutex.into_inner(move counts)
     if result is .Err(why) { std.sys.Stdio.eprintln(why.reason) }
     1
+}
+
+fn handle(b: discordblood.Bot, e: discordblood.Event, typed: bool, cache: bool, counts: std.sync.Mutex<Counts>,
+          characters: std.sync.Atomic<u64>) needs { discordblood.Io } fails { discordblood.Error } {
+    let which: u64 = match e.name {
+        "MESSAGE_CREATE" => 0,
+        "MESSAGE_UPDATE" => 1,
+        "MESSAGE_DELETE" => 2,
+        "GUILD_MEMBER_UPDATE" => 3,
+        "VOICE_STATE_UPDATE" => 4,
+        "MESSAGE_REACTION_ADD" => 5,
+        "GUILD_AUDIT_LOG_ENTRY_CREATE" => 6,
+        "INTERACTION_CREATE" => {
+            let text = counts.with { mut c =>
+                let out = std.text.join(["${NAMES[n]}=${c.events[n]}" for n in 0..7], " ")
+                if typed { out.push(" typed=1") }
+                if c.cached { out.push(" cached=1") }
+                out
+            }
+            if typed {
+                if e.interaction_create()? is .Some(i) { let _ = b.reply(i.id.value, i.token.expose(), text)? }
+            } else if e.decode<Interaction>("INTERACTION_CREATE")? is .Some(i) {
+                let _ = b.reply(std.num.parse_u64(i.id) ?? 0, i.token, text)?
+            }
+            return
+        },
+        _ => return,
+    }
+    let created: Option<discordblood.Id> = .None
+    if typed {
+        if decode_event(e, which)? is .Some(m) {
+            if m.author is .Some(author) && !author.bot { let _ = characters.fetch_add(m.content.len(), .Relaxed) }
+            if which == 0 { created = .Some(m.id) }
+        }
+    } else if which < 2 {
+        let m = std.json.decode<Message>(e.json) catch { _ => Message {} }
+        if !m.author.bot { let _ = characters.fetch_add(m.content.len(), .Relaxed) }
+    }
+    counts.with { mut c =>
+        c.events[which] += 1
+        if cache && !c.cached && created is .Some(id) {
+            c.cached = b.cached_message(id) is .Some(m) && m.id == id
+        }
+    }
 }

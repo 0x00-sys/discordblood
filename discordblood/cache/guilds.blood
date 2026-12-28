@@ -35,6 +35,7 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
         let fields = std.json.encode(patch)
         if c.entries.get_view(.Guild(guild)) is .Some(old) { merge_fields(old.json, fields)? } else { fields }
     } else {
+        for member in g.members { cache_member(mut c, e.shard, guild, member) }
         for channel in g.channels { cache_channel(mut c, e.shard, .Some(guild), channel) }
         for thread in g.threads { cache_channel(mut c, e.shard, .Some(guild), thread) }
         g.channels = []

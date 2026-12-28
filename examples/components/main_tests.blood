@@ -1,0 +1,20 @@
+namespace components
+
+test "drink menu accepts its own choices and cancel button" {
+    let message = menu()
+    assert message.flags == .Some(discordblood.MESSAGE_EPHEMERAL) && message.components.len() == 2
+    let .Select(drinks) = message.components[0].components else { assert false; return }
+    let .Buttons(buttons) = message.components[1].components else { assert false; return }
+    let pick = discordblood.InteractionComponent { component_type: drinks.kind, custom_id: drinks.custom_id.clone() }
+    assert choice(pick).is_none()
+    pick.values = [drinks.options[0].value.clone()]
+    assert choice(pick) == .Some("You picked tea.")
+    pick.values = [drinks.options[1].value.clone()]
+    assert choice(pick) == .Some("You picked coffee.")
+    pick.values = ["unknown"]
+    assert choice(pick).is_none()
+    pick.custom_id = buttons[0].custom_id.clone()
+    assert choice(pick).is_none()
+    let cancel = discordblood.InteractionComponent { component_type: buttons[0].kind, custom_id: buttons[0].custom_id.clone() }
+    assert choice(cancel) == .Some("Cancelled.")
+}

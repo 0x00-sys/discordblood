@@ -1,0 +1,49 @@
+namespace discordblood
+
+pub const INTEGRATION_EXPIRE_REMOVE_ROLE: u64 = 0
+pub const INTEGRATION_EXPIRE_KICK: u64 = 1
+
+@derive(std.Json)
+pub struct Integration {
+    pub id: Id,
+    pub name: str,
+    @std.Json(rename: "type") pub kind: str,
+    pub enabled: bool,
+    pub syncing: Option<bool> = .None,
+    pub role_id: Option<Id> = .None,
+    pub enable_emoticons: Option<bool> = .None,
+    pub expire_behavior: Option<u64> = .None,
+    /// Days before a lapsed subscription expires.
+    pub expire_grace_period: Option<u64> = .None,
+    pub user: Option<User> = .None,
+    pub account: IntegrationAccount,
+    pub synced_at: Option<str> = .None,
+    pub subscriber_count: Option<u64> = .None,
+    pub revoked: Option<bool> = .None,
+    pub application: Option<IntegrationApplication> = .None,
+    pub scopes: Option<Vec<str>> = .None,
+}
+
+@derive(std.Json)
+pub struct IntegrationAccount { pub id: str, pub name: str }
+
+@derive(std.Json)
+pub struct IntegrationApplication {
+    pub id: Id,
+    pub name: str,
+    pub icon: Option<str>,
+    pub description: str,
+    pub bot: Option<User> = .None,
+}
+
+/// Discord returns at most 50 integrations and offers no further pages.
+pub fn Bot.integrations(b: Bot, guild: Id) -> Vec<Integration> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/integrations"
+    b.request(.Get, path, "GET $path", "")?.decode<Vec<Integration>>()?
+}
+
+/// Discord also deletes associated webhooks and kicks the associated bot.
+pub fn Bot.delete_integration(b: Bot, guild: Id, integration: Id) needs { Io } fails { Error } {
+    let path = "/guilds/$guild/integrations"
+    let _ = b.request(.Delete, "$path/$integration", "DELETE $path/:integration", "")?
+}
