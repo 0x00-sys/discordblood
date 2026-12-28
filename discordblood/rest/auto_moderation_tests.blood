@@ -39,10 +39,11 @@ test "auto moderation creates a member profile rule without extra metadata" {
             name: "profile", event_type: AUTO_MODERATION_EVENT_MEMBER_UPDATE, trigger_type: AUTO_MODERATION_TRIGGER_MEMBER_PROFILE,
             trigger_metadata: .Some(AutoModerationTriggerMetadata { keyword_filter: .Some(["blocked"]), regex_patterns: .Some(["^bad"]) }),
             actions: [AutoModerationAction { kind: AUTO_MODERATION_ACTION_BLOCK_MEMBER_INTERACTION }],
-        })?
+        }, "block spam")?
         assert created.id.value == 20 && created.actions[0].kind == 4 && created.actions[0].metadata.is_none()
         assert created.trigger_metadata.regex_patterns is .Some(patterns) && patterns[0] == "^bad"
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("block%20spam")
         assert seen[0].body is .Json { data } &&
             data == r#"{"name":"profile","event_type":2,"trigger_type":6,"trigger_metadata":{"keyword_filter":["blocked"],"regex_patterns":["^bad"]},"actions":[{"type":4}]}"#
     }
@@ -88,13 +89,15 @@ test "auto moderation edits clear lists and disable a rule without changing its 
         let updated = b.edit_auto_moderation_rule(guild, Id { value: 20 }, AutoModerationRuleEdit {
             trigger_metadata: .Some(AutoModerationTriggerMetadata { allow_list: .Some([]) }),
             enabled: .Some(false), exempt_roles: .Some([]), exempt_channels: .Some([]),
-        })?
+        }, "pause filter")?
         assert !updated.enabled && updated.trigger_type == AUTO_MODERATION_TRIGGER_KEYWORD
         assert updated.trigger_metadata.keyword_filter is .Some(words) && words[0] == "blocked"
         assert (try b.edit_auto_moderation_rule(guild, Id { value: 21 }, AutoModerationRuleEdit {
             trigger_metadata: .Some(AutoModerationTriggerMetadata { mention_total_limit: .Some(0), mention_raid_protection_enabled: .Some(true) }),
         })) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("pause%20filter")
+        assert seen[1].headers.get("x-audit-log-reason").is_none()
         assert seen[0].body is .Json { data } &&
             data == r#"{"trigger_metadata":{"allow_list":[]},"enabled":false,"exempt_roles":[],"exempt_channels":[]}"#
         assert seen[1].body is .Json { data } &&
@@ -110,9 +113,12 @@ test "auto moderation deletion accepts no content and keeps Discord errors priva
         let guild = Id { value: 10 }
         http.ClientStubCtrl.on_delete("/api/v10/guilds/10/auto-moderation/rules/20", 204, "")
         http.ClientStubCtrl.on_delete("/api/v10/guilds/10/auto-moderation/rules/21", 403, r#"{"code":50013,"message":"fake-token"}"#)
-        b.delete_auto_moderation_rule(guild, Id { value: 20 })?
+        b.delete_auto_moderation_rule(guild, Id { value: 20 }, "old filter")?
         assert (try b.delete_auto_moderation_rule(guild, Id { value: 21 })) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
-        for request in http.ClientStubCtrl.requests() {
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("old%20filter")
+        assert seen[1].headers.get("x-audit-log-reason").is_none()
+        for request in seen {
             assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bot test")
         }
         assert b.limits.with { mut l => l.buckets.len() == 1 && l.buckets.contains("DELETE /guilds/10/auto-moderation/rules/:rule") }

@@ -42,13 +42,16 @@ test "deletion skips empty batches, deletes one directly and posts string IDs fo
         let channel = Id { value: 7 }
         let id = Id { value: 11 }
         b.delete_messages(channel, [])?
+        assert (try b.delete_messages(channel, [id], "spam")) is .Err(Error { reason: "an audit log reason requires at least two messages" })
         assert http.ClientStubCtrl.request_count() == 0
         http.ClientStubCtrl.on_delete("/api/v10/channels/7/messages/11", 204, "")
         http.ClientStubCtrl.on_post("/api/v10/channels/7/messages/bulk-delete", 204, "")
         b.delete_messages(channel, [id])?
-        b.delete_messages(channel, [id, Id { value: std.u64.MAX }])?
+        b.delete_messages(channel, [id, Id { value: std.u64.MAX }], "spam + ads")?
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 2 && seen[0].body == .Empty
+        assert seen[0].headers.get("x-audit-log-reason").is_none()
+        assert seen[1].headers.get("x-audit-log-reason") == .Some("spam%20%2B%20ads")
         assert seen[1].body == .Json { data: r#"{"messages":["11","18446744073709551615"]}"# }
         assert b.limits.with({ mut l => l.buckets.contains("DELETE /channels/7/messages/:id") &&
             l.buckets.contains("POST /channels/7/messages/bulk-delete") })
@@ -101,11 +104,13 @@ test "pin and unpin use separate methods and accept empty responses" {
         let path = "/api/v10/channels/7/messages/pins/11"
         http.ClientStubCtrl.on_put(path, 204, "")
         http.ClientStubCtrl.on_delete(path, 204, "")
-        b.pin_message(Id { value: 7 }, Id { value: 11 })?
-        b.unpin_message(Id { value: 7 }, Id { value: 11 })?
+        b.pin_message(Id { value: 7 }, Id { value: 11 }, "new rules")?
+        b.unpin_message(Id { value: 7 }, Id { value: 11 }, "old rules")?
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 2 && seen[0].method == .Put && seen[1].method == .Delete
         assert seen[0].body == .Empty && seen[1].body == .Empty
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("new%20rules")
+        assert seen[1].headers.get("x-audit-log-reason") == .Some("old%20rules")
         assert b.limits.with({ mut l => l.buckets.contains("PUT /channels/7/messages/pins/:id") &&
             l.buckets.contains("DELETE /channels/7/messages/pins/:id") })
     }

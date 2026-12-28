@@ -10,10 +10,12 @@ test "widget settings read and edit return the server's settings" {
         http.ClientStubCtrl.on_patch(path, 200, r#"{"enabled":true,"channel_id":null}"#)
         let before = b.widget_settings(guild)?
         assert before.enabled && before.channel_id == .Some(Id { value: 41771983444115456 })
-        let after = b.edit_widget_settings(guild, WidgetSettingsEdit { channel_id: .Clear })?
+        let after = b.edit_widget_settings(guild, WidgetSettingsEdit { channel_id: .Clear }, "clear channel")?
         assert after.enabled && after.channel_id.is_none()
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 2 && seen[0].body.is_empty()
+        assert seen[0].headers.get("x-audit-log-reason").is_none()
+        assert seen[1].headers.get("x-audit-log-reason") == .Some("clear%20channel")
         assert seen[1].body is .Json { data } && data == r#"{"channel_id":null}"#
         for request in seen {
             assert request.headers.get("authorization") == .Some("Bot test")

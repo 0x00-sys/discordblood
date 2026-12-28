@@ -59,7 +59,7 @@ pub struct Bot {
     quit: std.sync.WaitFlag,
 }
 
-/// For multiple bots using one token, call [[IdentifyLimiter.bot]] on a shared limiter.
+/// For bots using one IP address or token, call [[IdentifyLimiter.bot]] on a shared limiter.
 pub fn Bot.new(token: str, options: Options) -> Bot requires options.workers > 0 && options.queue > 0 {
     let limiter = IdentifyLimiter.new()
     defer limiter.close()
@@ -76,7 +76,8 @@ pub fn IdentifyLimiter.bot(limiter: IdentifyLimiter, token: str, options: Option
     }
     Bot {
         options: options.clone(), selected: try selected_shards(options), token: std.Redacted.new(token.clone()), events,
-        limits: std.sync.Mutex.new(Limits.new()), logins: IdentifyLimiter { buckets: limiter.buckets.share() },
+        limits: std.sync.Mutex.new(Limits.new()),
+        logins: IdentifyLimiter { buckets: limiter.buckets.share(), anonymous: limiter.anonymous.share() },
         presence: std.sync.Mutex.new(GatewayPresence { shards: std.num.max(options.shards, 1) }),
         presence_version: std.sync.Atomic.new(0),
         requests: std.sync.Mutex.new(GatewayRequests {}),

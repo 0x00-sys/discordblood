@@ -9,11 +9,11 @@ priv layer RateLimitCall(limits: view std.sync.Mutex<Limits>, route: str, user: 
         let head = http.Client.open(req)?
         let retry_after: Option<u64> = if head.status == 429 { seconds(head.header("retry-after") ?? "") } else { .None }
         received.set(ResponseHead { status: .Some(head.status.to_u64()), retry_after })
-        if !route.is_empty() && retry_after is .Some(delay) && delay > 0 {
+        if retry_after is .Some(delay) && delay > 0 {
             let scope = std.text.lower(head.header("x-ratelimit-scope") ?? "")
             let global = scope == "global" || std.text.lower(head.header("x-ratelimit-global") ?? "") == "true"
             let answer = Answer { retry_after: .Some(delay), global, shared: scope == "shared" }
-            limits.with { mut l => finish_scoped(mut l, route, std.sys.Clock.now(), answer, user, true) }
+            record_limit(limits, route, user, answer, true)
         }
         move head
     }
@@ -24,5 +24,15 @@ priv layer RateLimitCall(limits: view std.sync.Mutex<Limits>, route: str, user: 
 
     fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
         http.Client.close_body(move handle)?
+    }
+}
+
+priv fn record_limit(limits: std.sync.Mutex<Limits>, route: str, user: str, answer: Answer, reading: bool)
+    needs { std.sys.Clock } {
+    if !route.is_empty() {
+        limits.with { mut l => finish_scoped(mut l, route, std.sys.Clock.now(), answer, user, reading) }
+    } else if answer.global && answer.retry_after is .Some(delay) {
+        let until = std.sys.Clock.now().saturating_add(delay)
+        limits.with { mut l => l.global_until = std.num.max(l.global_until, until) }
     }
 }

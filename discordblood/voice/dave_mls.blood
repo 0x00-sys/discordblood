@@ -1,14 +1,21 @@
 namespace discordblood
 
-priv fn mls_reply(opcode: u8, payload: [u8]) -> Option<http.WsMessage> fails { Error } {
+@derive(Eq, Show)
+priv enum DaveReply {
+    Binary(Vec<u8>),
+    Ready(u16),
+    Rejoin(u16),
+}
+
+priv fn mls_reply(opcode: u8, payload: [u8]) -> Vec<u8> fails { Error } {
     if payload.is_empty() { fail Error { reason: "empty DAVE MLS response" } }
     let frame = std.bytes.Bytes.with_capacity(1 + payload.len())
     frame.push_byte(opcode)
     frame.push_bytes(payload)
-    .Some(.Binary(std.bytes.Bytes.into_vec(move frame)))
+    std.bytes.Bytes.into_vec(move frame)
 }
 
-priv fn mls_key_package<B: ?Discard + VoiceDaveBackend>(mut backend: B, version: u16) -> Option<http.WsMessage> fails { Error } {
+priv fn mls_key_package<B: ?Discard + VoiceDaveBackend>(mut backend: B, version: u16) -> Vec<u8> fails { Error } {
     let .Some(package_bytes) = VoiceDaveBackend.key_package(mut backend, version) else {
         fail Error { reason: "DAVE key package failed" }
     }
@@ -28,14 +35,14 @@ priv fn mls_version(text: str) -> u16 fails { Error } {
 }
 
 priv fn receive_mls<B: ?Discard + VoiceDaveBackend>(mut backend: B, maximum: u16, mut t: DaveTransitions,
-    message: http.WsMessage) -> Option<http.WsMessage> fails { Error } {
+    message: http.WsMessage) -> Option<DaveReply> fails { Error } {
     match message {
         .Text(text) => {
             let op = try { std.json.Cursor.new(text).field("op")?.as_u64()? } catch {
                 std.json.Bad { .. } => fail Error { reason: "unreadable voice frame" }
             }
             if op == 4 {
-                if t.active.is_some() { fail Error { reason: "duplicate voice session description" } }
+                if dave_described(t) { fail Error { reason: "duplicate voice session description" } }
                 let version = mls_version(text)?
                 if version == 0 {
                     t.active = .Some(0)
@@ -45,7 +52,7 @@ priv fn receive_mls<B: ?Discard + VoiceDaveBackend>(mut backend: B, maximum: u16
                 let reply = mls_key_package(mut backend, version)?
                 t.active = .Some(version)
                 t.prepared = version
-                return reply
+                return .Some(.Binary(move reply))
             }
             if op < 21 || op > 31 { return .None }
             let .Some(frame) = VoiceDaveFrame.parse_text(text)? else { return .None }
@@ -57,23 +64,19 @@ priv fn receive_mls<B: ?Discard + VoiceDaveBackend>(mut backend: B, maximum: u16
             let accepted = match frame.message {
                 .ExternalSender(sender) => VoiceDaveBackend.external_sender(mut backend, sender),
                 .Proposals(data) => match VoiceDaveBackend.proposals(mut backend, data) {
-                    .CommitWelcome(payload) => return mls_reply(28, payload)?,
+                    .CommitWelcome(payload) => return .Some(.Binary(mls_reply(28, payload)?)),
                     .Nothing => true,
                     .Failed => false,
                 },
                 .AnnounceCommit { transition_id, commit } => {
                     check_dave_version(version, maximum)?
-                    if VoiceDaveBackend.announce_commit(mut backend, transition_id, commit) {
-                        return prepare_dave_transition(mut t, mut backend, transition_id, version)?
-                    }
-                    false
+                    let valid = VoiceDaveBackend.announce_commit(mut backend, transition_id, commit)
+                    return mls_transition(mut t, mut backend, transition_id, valid)?
                 },
                 .Welcome { transition_id, welcome } => {
                     check_dave_version(version, maximum)?
-                    if VoiceDaveBackend.welcome(mut backend, transition_id, welcome) {
-                        return prepare_dave_transition(mut t, mut backend, transition_id, version)?
-                    }
-                    false
+                    let valid = VoiceDaveBackend.welcome(mut backend, transition_id, welcome)
+                    return mls_transition(mut t, mut backend, transition_id, valid)?
                 },
                 _ => false,
             }

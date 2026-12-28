@@ -1,0 +1,150 @@
+namespace discordblood
+
+priv fn expired_voice() -> VoiceGateway {
+    let recovery = VoiceRecoveryState { guild: voice_request().guild_id, user: Id { value: 9 }, token: std.Redacted.new("first") }
+    let _ = voice_closed(mut recovery, .Some(4006), 0)
+    VoiceGateway { conn: .None, session_id: "abc", heartbeat: VoiceHeartbeat.new(), recovery, sinks: VoiceSinks.new() }
+}
+
+test "voice close 4006 and 4009 queue one join with current settings and require two fresh replies" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let codes: Vec<u16> = [4006, 4009]
+        for code in codes {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let guild = joined_voice(b)?
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let (conn, peer) = fake_voice_gateway(deadline, b"")?
+            defer peer.close_before(deadline)
+            let g = identify_voice(move conn, guild, Id { value: 9 }, "abc", std.Redacted.new("first"), VoiceSinks.new(), 0)?
+            defer g.close()
+            assert !g.request_rejoin(b)?
+            let channel: u64 = if code == 4006 { 7 } else { 8 }
+            let state = "{\"guild_id\":\"4194304\",\"channel_id\":\"$channel\",\"user_id\":\"9\",\"session_id\":\"abc\",\"self_mute\":false,\"self_deaf\":true}"
+            voice_event(b, Event { shard: 1, name: "VOICE_STATE_UPDATE", sequence: .Some(11), json: state.clone() }, 2)
+            let payload = std.bytes.Bytes.new()
+            payload.push_u16_be(code)
+            let frames = std.bytes.Bytes.new()
+            http.ws_encode_frame_into(mut frames, true, 8, payload, .None)
+            peer.write_all(frames, deadline)?
+            let .Err(err) = try g.next_message(deadline) else { assert false; return }
+            assert err.code == .Some(code.to_u32()) && g.recovery() == .Some(.Rejoin)
+            assert g.request_rejoin(b)?
+            assert g.recovery() == .Some(.Stop) && !g.request_rejoin(b)?
+            let duplicate = expired_voice()
+            defer duplicate.close()
+            assert !duplicate.request_rejoin(b)?
+            move_state(b, 12, channel)
+            move_server(b, 13)
+            send_voice_request(b, "{\"op\":4,\"d\":{\"guild_id\":\"4194304\",\"channel_id\":\"$channel\",\"self_mute\":false,\"self_deaf\":true}}")
+            assert !duplicate.request_rejoin(b)?
+            if code == 4006 {
+                move_server(b, 14)
+                voice_event(b, Event { shard: 1, name: "VOICE_STATE_UPDATE", sequence: .Some(15), json: state.clone() }, 2)
+                assert b.take_voice_credentials(guild).is_none()
+                move_state(b, 16, channel)
+            } else {
+                move_state(b, 14, channel)
+                server_dispatch(b, 15, r#"{"guild_id":"4194304","endpoint":"other.discord.media","token":"first"}"#)
+                assert b.take_voice_credentials(guild).is_none()
+                move_server(b, 16)
+            }
+            let .Some(c) = b.take_voice_credentials(guild) else { assert false; return }
+            assert c.guild_id == guild && c.channel_id.value == channel && c.user_id.value == 9
+            assert c.session_id == "moved" && c.token.expose() == "second" && c.endpoint == "a.discord.media"
+            assert b.take_voice_credentials(guild).is_none() && !duplicate.request_rejoin(b)?
+        }
+    }
+}
+
+test "DAVE rejoin can retry after a full queue and leaves backend teardown to the caller" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENTS_ALL, queue: 1 })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let closed = std.sync.Shared.new_mutex<Vec<u16>>([])
+        defer closed.release_mutex()
+        let g = VoiceDaveGateway { gateway: expired_voice(), backend: TestDave { version: 1, closed: closed.share() }, version: 1 }
+        errdefer g.close()
+        b.request_members(MemberRequest { guild_id: guild, filter: .All })?
+        assert (try g.request_rejoin(b)) is .Err(err) && err.reason == "voice join queue full"
+        assert g.recovery() == .Some(.Rejoin)
+        b.requests.with { mut q =>
+            let .Some(item) = next_query(q, Session.new(1, 2, 0), 0) else { assert false; return }
+            assert item.kind is .AllMembers
+            query_sent(mut q, item, 0)
+        }
+        assert g.request_rejoin(b)? && !g.request_rejoin(b)?
+        assert closed.with_mutex({ seen => seen.is_empty() })
+        g.close()
+        assert closed.with_mutex({ seen => seen.clone() }) == [1]
+        send_voice_request(b, r#"{"op":4,"d":{"guild_id":"4194304","channel_id":"7","self_mute":true,"self_deaf":false}}"#)
+        move_state(b, 11, 7)
+        move_server(b, 12)
+        assert b.take_voice_credentials(guild).is_some()
+    }
+}
+
+test "voice rejoin yields to leave, disconnect, replacement, restore and stop" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for stage in ["leave", "disconnect", "pending", "server", "closing", "replaced", "retired", "restore", "user", "session", "stop"] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let guild = joined_voice(b)?
+            let g = expired_voice()
+            defer g.close()
+            match stage {
+                "leave" => b.request_voice_leave(guild)?,
+                "disconnect" => voice_event(b, Event { shard: 1, name: "VOICE_STATE_UPDATE", sequence: .Some(11),
+                    json: r#"{"guild_id":"4194304","channel_id":null,"user_id":"9"}"# }, 2),
+                "pending" => b.request_voice_join(voice_request())?,
+                "retired" => {
+                    server_dispatch(b, 11, r#"{"guild_id":"4194304","endpoint":null}"#)
+                    assert !g.request_rejoin(b)?
+                    let .Some(id) = begin_voice_server_change(b, guild) else { assert false; return }
+                    assert finish_voice_server_change(b, guild, id).is_none()
+                },
+                "server" | "closing" | "replaced" => {
+                    move_server(b, 11)
+                    if stage != "server" {
+                        let .Some(id) = begin_voice_server_change(b, guild) else { assert false; return }
+                        if stage == "replaced" { assert finish_voice_server_change(b, guild, id).is_some() }
+                    }
+                },
+                "restore" => { let _ = voice_login(b, "fresh") },
+                "user" => g.recovery.user.value = 10,
+                "session" => g.session_id = "stale",
+                _ => b.stop(),
+            }
+            if stage == "stop" { assert (try g.request_rejoin(b)).is_err() }
+            else { assert !g.request_rejoin(b)? }
+            b.requests.with { mut q =>
+                if stage == "leave" { assert q.pending.len() == 1 && q.pending[0].kind is .VoiceLeave(_) }
+                else if stage == "pending" { assert q.pending.len() == 1 && q.pending[0].kind is .VoiceJoin(_) }
+                else { assert q.pending.is_empty() }
+            }
+        }
+    }
+}
+
+test "an expired voice session stays rejected across a shard restore" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let g = expired_voice()
+        defer g.close()
+        assert g.request_rejoin(b)?
+        let frame = r#"{"op":4,"d":{"guild_id":"4194304","channel_id":"7","self_mute":true,"self_deaf":false}}"#
+        send_voice_request(b, frame)
+        let ready = voice_login(b, "new")
+        assert b.restore_voice_connection(guild, ready)?
+        send_voice_request(b, frame)
+        move_server(b, 2)
+        voice_event(b, Event { shard: 1, name: "VOICE_STATE_UPDATE", sequence: .Some(3),
+            json: r#"{"guild_id":"4194304","channel_id":"7","user_id":"9","session_id":"abc"}"# }, 2)
+        assert b.take_voice_credentials(guild).is_none()
+        move_state(b, 4, 7)
+        assert b.take_voice_credentials(guild).is_some()
+    }
+}

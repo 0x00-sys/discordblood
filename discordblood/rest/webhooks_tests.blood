@@ -9,7 +9,7 @@ test "webhook creation protects the returned token and execution URL" {
             r#"{"id":"20","type":1,"channel_id":"10","guild_id":"30","user":{"id":"40"},"name":"news","avatar":null,"token":"fake.token","url":"https://discord.com/api/webhooks/20/fake.token"}"#)
         let hook = b.create_webhook(Id { value: 10 }, WebhookCreate {
             name: "news", avatar: .Some("data:image/png;base64,AAAA"),
-        })?
+        }, "publish news")?
         assert hook.id.value == 20 && hook.kind == WEBHOOK_INCOMING && hook.name == .Some("news")
         assert hook.channel_id == .Some(Id { value: 10 }) && hook.guild_id == .Some(Id { value: 30 })
         assert hook.user is .Some(user) && user.id.value == 40
@@ -18,6 +18,7 @@ test "webhook creation protects the returned token and execution URL" {
         assert std.text.show(hook) == "Webhook { id: 20, type: 1 }"
         let seen = http.ClientStubCtrl.requests()
         assert seen[0].headers.get("authorization") == .Some("Bot test")
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("publish%20news")
         assert seen[0].body is .Json { data } && data == r#"{"name":"news","avatar":"data:image/png;base64,AAAA"}"#
         assert b.limits.with { mut l => l.buckets.contains("POST /channels/10/webhooks") }
     }
@@ -59,12 +60,15 @@ test "bot webhook routes can move a webhook, clear its avatar and delete it" {
         let hook = b.webhook(Id { value: 20 })?
         assert hook.avatar == .Some("hash")
         let edit = WebhookEdit { name: .Some("news"), avatar: .Clear, channel_id: .Some(Id { value: 11 }) }
-        let updated = b.edit_webhook(hook.id, edit)?
+        let updated = b.edit_webhook(hook.id, edit, "move feed")?
         assert updated.channel_id == edit.channel_id && updated.avatar.is_none()
-        b.delete_webhook(hook.id)?
+        b.delete_webhook(hook.id, "retire feed")?
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 3 && seen[0].body.is_empty() && seen[2].body.is_empty()
         for request in seen { assert request.headers.get("authorization") == .Some("Bot test") }
+        assert seen[0].headers.get("x-audit-log-reason").is_none()
+        assert seen[1].headers.get("x-audit-log-reason") == .Some("move%20feed")
+        assert seen[2].headers.get("x-audit-log-reason") == .Some("retire%20feed")
         assert seen[1].body is .Json { data } && data == r#"{"name":"news","avatar":null,"channel_id":"11"}"#
         assert b.limits.with { mut l =>
             l.buckets.len() == 3 && l.buckets.contains("GET /webhooks/20") &&
@@ -91,7 +95,10 @@ test "webhook token routes omit bot authorization and rate limit keys" {
         b.delete_webhook_with_token(id, token)?
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 3 && seen[0].body.is_empty() && seen[2].body.is_empty()
-        for request in seen { assert request.headers.get("authorization").is_none() }
+        for request in seen {
+            assert request.headers.get("authorization").is_none()
+            assert request.headers.get("x-audit-log-reason").is_none()
+        }
         assert seen[1].body is .Json { data } && data == r#"{"name":"new","avatar":"data:image/png;base64,AAAA"}"#
         assert b.limits.with { mut l => l.buckets.is_empty() }
     }

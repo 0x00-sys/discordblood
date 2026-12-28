@@ -51,40 +51,46 @@ pub fn Bot.role_member_counts(b: Bot, guild: Id) -> Map<Id, u64> needs { Io } fa
     result
 }
 
-pub fn Bot.create_role(b: Bot, guild: Id, data: RoleCreate) -> Role needs { Io } fails { Error } {
+pub fn Bot.create_role(b: Bot, guild: Id, data: RoleCreate, audit_reason: str = "") -> Role needs { Io } fails { Error } {
     if data.permissions is .Some(bits) { check_role_permissions(bits)? }
     if data.color is .Some(color) { check_role_color(color)? }
     if data.colors is .Some(colors) { colors.check()? }
     let path = "/guilds/$guild/roles"
-    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<Role>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Post, path, "POST $path", std.json.encode(data), options)?.decode<Role>()?
 }
 
-pub fn Bot.edit_role(b: Bot, guild: Id, role: Id, data: RoleEdit) -> Role needs { Io } fails { Error } {
+pub fn Bot.edit_role(b: Bot, guild: Id, role: Id, data: RoleEdit, audit_reason: str = "") -> Role needs { Io } fails { Error } {
     if data.permissions is .Set(bits) { check_role_permissions(bits)? }
     if data.color is .Set(color) { check_role_color(color)? }
     if data.colors is .Set(colors) { colors.check()? }
     let path = "/guilds/$guild/roles"
-    b.request(.Patch, "$path/$role", "PATCH $path/:role", std.json.encode(data))?.decode<Role>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, "$path/$role", "PATCH $path/:role", std.json.encode(data), options)?.decode<Role>()?
 }
 
-pub fn Bot.reorder_roles(b: Bot, guild: Id, positions: Vec<RolePosition>) -> Vec<Role> needs { Io } fails { Error } {
+pub fn Bot.reorder_roles(b: Bot, guild: Id, positions: Vec<RolePosition>, audit_reason: str = "") -> Vec<Role> needs { Io } fails { Error } {
     let path = "/guilds/$guild/roles"
-    b.request(.Patch, path, "PATCH $path", std.json.encode(positions))?.decode<Vec<Role>>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, path, "PATCH $path", std.json.encode(positions), options)?.decode<Vec<Role>>()?
 }
 
-pub fn Bot.delete_role(b: Bot, guild: Id, role: Id) needs { Io } fails { Error } {
+pub fn Bot.delete_role(b: Bot, guild: Id, role: Id, audit_reason: str = "") needs { Io } fails { Error } {
     let path = "/guilds/$guild/roles"
-    let _ = b.request(.Delete, "$path/$role", "DELETE $path/:role", "")?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Delete, "$path/$role", "DELETE $path/:role", "", options)?
 }
 
-pub fn Bot.add_member_role(b: Bot, guild: Id, user: Id, role: Id) needs { Io } fails { Error } {
+pub fn Bot.add_member_role(b: Bot, guild: Id, user: Id, role: Id, audit_reason: str = "") needs { Io } fails { Error } {
     let path = "/guilds/$guild/members"
-    let _ = b.request(.Put, "$path/$user/roles/$role", "PUT $path/:user/roles/:role", "")?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Put, "$path/$user/roles/$role", "PUT $path/:user/roles/:role", "", options)?
 }
 
-pub fn Bot.remove_member_role(b: Bot, guild: Id, user: Id, role: Id) needs { Io } fails { Error } {
+pub fn Bot.remove_member_role(b: Bot, guild: Id, user: Id, role: Id, audit_reason: str = "") needs { Io } fails { Error } {
     let path = "/guilds/$guild/members"
-    let _ = b.request(.Delete, "$path/$user/roles/$role", "DELETE $path/:user/roles/:role", "")?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Delete, "$path/$user/roles/$role", "DELETE $path/:user/roles/:role", "", options)?
 }
 
 priv fn check_role_permissions(bits: str) fails { Error } {

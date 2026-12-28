@@ -79,11 +79,14 @@ pub struct WebhookTokenEdit {
     @std.Json(omit_empty) pub avatar: std.FieldPatch<str> = .Unchanged,
 }
 
-pub fn Bot.create_webhook(b: Bot, channel: Id, data: WebhookCreate) -> Webhook needs { Io } fails { Error } {
+pub fn Bot.create_webhook(
+    b: Bot, channel: Id, data: WebhookCreate, audit_reason: str = "",
+) -> Webhook needs { Io } fails { Error } {
     b.check_webhook_api()?
     check_webhook_name(data.name)?
     let path = "/channels/$channel/webhooks"
-    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<IncomingWebhook>()?.redact()
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Post, path, "POST $path", std.json.encode(data), options)?.decode<IncomingWebhook>()?.redact()
 }
 
 pub fn Bot.channel_webhooks(b: Bot, channel: Id) -> Vec<Webhook> needs { Io } fails { Error } {
@@ -104,33 +107,37 @@ pub fn Bot.webhook(b: Bot, webhook: Id) -> Webhook needs { Io } fails { Error } 
     b.request(.Get, path, "GET $path", "")?.decode<IncomingWebhook>()?.redact()
 }
 
-pub fn Bot.edit_webhook(b: Bot, webhook: Id, edit: WebhookEdit) -> Webhook needs { Io } fails { Error } {
+pub fn Bot.edit_webhook(
+    b: Bot, webhook: Id, edit: WebhookEdit, audit_reason: str = "",
+) -> Webhook needs { Io } fails { Error } {
     b.check_webhook_api()?
     if edit.name is .Some(name) { check_webhook_name(name)? }
     let path = "/webhooks/$webhook"
-    b.request(.Patch, path, "PATCH $path", std.json.encode(edit))?.decode<IncomingWebhook>()?.redact()
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, path, "PATCH $path", std.json.encode(edit), options)?.decode<IncomingWebhook>()?.redact()
 }
 
-pub fn Bot.delete_webhook(b: Bot, webhook: Id) needs { Io } fails { Error } {
+pub fn Bot.delete_webhook(b: Bot, webhook: Id, audit_reason: str = "") needs { Io } fails { Error } {
     b.check_webhook_api()?
     let path = "/webhooks/$webhook"
-    let _ = b.request(.Delete, path, "DELETE $path", "")?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Delete, path, "DELETE $path", "", options)?
 }
 
 pub fn Bot.webhook_with_token(b: Bot, webhook: Id, token: std.Redacted<str>) -> Webhook needs { Io } fails { Error } {
     let path = webhook_token_path(b, webhook, token)?
-    b.request(.Get, path, "", "")?.decode<IncomingWebhook>()?.redact()
+    anonymous_request(b, .Get, path, "/webhooks/$webhook", "")?.decode<IncomingWebhook>()?.redact()
 }
 
 pub fn Bot.edit_webhook_with_token(b: Bot, webhook: Id, token: std.Redacted<str>, edit: WebhookTokenEdit) -> Webhook needs { Io } fails { Error } {
     if edit.name is .Some(name) { check_webhook_name(name)? }
     let path = webhook_token_path(b, webhook, token)?
-    b.request(.Patch, path, "", std.json.encode(edit))?.decode<IncomingWebhook>()?.redact()
+    anonymous_request(b, .Patch, path, "/webhooks/$webhook", std.json.encode(edit))?.decode<IncomingWebhook>()?.redact()
 }
 
 pub fn Bot.delete_webhook_with_token(b: Bot, webhook: Id, token: std.Redacted<str>) needs { Io } fails { Error } {
     let path = webhook_token_path(b, webhook, token)?
-    let _ = b.request(.Delete, path, "", "")?
+    let _ = anonymous_request(b, .Delete, path, "/webhooks/$webhook", "")?
 }
 
 priv fn Bot.check_webhook_api(b: Bot) fails { Error } {

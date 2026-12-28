@@ -39,17 +39,21 @@ pub fn Bot.delete_message(b: Bot, channel: Id, message: Id) needs { Io } fails {
     let _ = b.request(.Delete, "$path/$message", "DELETE $path/:id", "")?
 }
 
-/// One ID uses ordinary deletion. Discord rejects a batch containing messages older than two weeks.
-pub fn Bot.delete_messages(b: Bot, channel: Id, messages: Vec<Id>) needs { Io } fails { Error } {
+/// One ID uses ordinary deletion and cannot take an audit reason. Batches reject messages older than two weeks.
+pub fn Bot.delete_messages(b: Bot, channel: Id, messages: Vec<Id>, audit_reason: str = "") needs { Io } fails { Error } {
     if messages.is_empty() { return }
-    if messages.len() == 1 { return b.delete_message(channel, messages[0])? }
+    if messages.len() == 1 {
+        if !audit_reason.is_empty() { fail Error { reason: "an audit log reason requires at least two messages" } }
+        return b.delete_message(channel, messages[0])?
+    }
     if messages.len() > 100 { fail Error { reason: "cannot delete more than 100 messages at once" } }
     let seen: Set<Id> = Set.new()
     for id in messages {
         if !seen.insert(id) { fail Error { reason: "duplicate message ID" } }
     }
     let path = "/channels/$channel/messages/bulk-delete"
-    let _ = b.request(.Post, path, "POST $path", "{\"messages\":${std.json.encode(messages)}}")?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Post, path, "POST $path", "{\"messages\":${std.json.encode(messages)}}", options)?
 }
 
 /// When has_more is true, pass the last pin's pinned_at as before. A limit of 0 uses Discord's default of 50.
@@ -65,12 +69,14 @@ pub fn Bot.pins(b: Bot, channel: Id, before: str = "", limit: u64 = 0) -> Messag
     b.request(.Get, "$path$query", "GET $path", "")?.decode<MessagePins>()?
 }
 
-pub fn Bot.pin_message(b: Bot, channel: Id, message: Id) needs { Io } fails { Error } {
+pub fn Bot.pin_message(b: Bot, channel: Id, message: Id, audit_reason: str = "") needs { Io } fails { Error } {
     let path = "/channels/$channel/messages/pins"
-    let _ = b.request(.Put, "$path/$message", "PUT $path/:id", "")?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Put, "$path/$message", "PUT $path/:id", "", options)?
 }
 
-pub fn Bot.unpin_message(b: Bot, channel: Id, message: Id) needs { Io } fails { Error } {
+pub fn Bot.unpin_message(b: Bot, channel: Id, message: Id, audit_reason: str = "") needs { Io } fails { Error } {
     let path = "/channels/$channel/messages/pins"
-    let _ = b.request(.Delete, "$path/$message", "DELETE $path/:id", "")?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Delete, "$path/$message", "DELETE $path/:id", "", options)?
 }

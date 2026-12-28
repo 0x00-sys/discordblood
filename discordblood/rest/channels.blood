@@ -82,23 +82,32 @@ pub fn Bot.guild_channels(b: Bot, guild: Id) -> Vec<Channel> needs { Io } fails 
     b.request(.Get, path, "GET $path", "")?.decode<Vec<Channel>>()?
 }
 
-pub fn Bot.create_channel(b: Bot, guild: Id, data: ChannelCreate) -> Channel needs { Io } fails { Error } {
+pub fn Bot.create_channel(
+    b: Bot, guild: Id, data: ChannelCreate, audit_reason: str = "",
+) -> Channel needs { Io } fails { Error } {
     let path = "/guilds/$guild/channels"
-    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<Channel>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Post, path, "POST $path", std.json.encode(data), options)?.decode<Channel>()?
 }
 
-pub fn Bot.edit_channel(b: Bot, channel: Id, edit: ChannelEdit) -> Channel needs { Io } fails { Error } {
+pub fn Bot.edit_channel(
+    b: Bot, channel: Id, edit: ChannelEdit, audit_reason: str = "",
+) -> Channel needs { Io } fails { Error } {
     let path = "/channels/$channel"
-    b.request(.Patch, path, "PATCH $path", std.json.encode(edit))?.decode<Channel>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, path, "PATCH $path", std.json.encode(edit), options)?.decode<Channel>()?
 }
 
 /// Closes a DM or permanently deletes a guild channel.
-pub fn Bot.delete_channel(b: Bot, channel: Id) -> Channel needs { Io } fails { Error } {
+pub fn Bot.delete_channel(b: Bot, channel: Id, audit_reason: str = "") -> Channel needs { Io } fails { Error } {
     let path = "/channels/$channel"
-    b.request(.Delete, path, "DELETE $path", "")?.decode<Channel>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Delete, path, "DELETE $path", "", options)?.decode<Channel>()?
 }
 
-pub fn Bot.reorder_channels(b: Bot, guild: Id, positions: Vec<ChannelPosition>) needs { Io } fails { Error } {
+pub fn Bot.reorder_channels(
+    b: Bot, guild: Id, positions: Vec<ChannelPosition>, audit_reason: str = "",
+) needs { Io } fails { Error } {
     let moving = false
     for p in positions {
         if p.parent_id is .Unchanged { continue }
@@ -106,7 +115,8 @@ pub fn Bot.reorder_channels(b: Bot, guild: Id, positions: Vec<ChannelPosition>) 
         moving = true
     }
     let path = "/guilds/$guild/channels"
-    let _ = b.request(.Patch, path, "PATCH $path", std.json.encode(positions))?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Patch, path, "PATCH $path", std.json.encode(positions), options)?
 }
 
 @derive(std.Json)
@@ -116,15 +126,21 @@ priv struct OverwriteBody {
     deny: str,
 }
 
-pub fn Bot.set_channel_permission(b: Bot, channel: Id, overwrite: PermissionOverwrite) needs { Io } fails { Error } {
+pub fn Bot.set_channel_permission(
+    b: Bot, channel: Id, overwrite: PermissionOverwrite, audit_reason: str = "",
+) needs { Io } fails { Error } {
     let path = "/channels/$channel/permissions"
     let body = OverwriteBody { kind: overwrite.kind, allow: overwrite.allow.clone(), deny: overwrite.deny.clone() }
-    let _ = b.request(.Put, "$path/${overwrite.id}", "PUT $path/:target", std.json.encode(body))?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Put, "$path/${overwrite.id}", "PUT $path/:target", std.json.encode(body), options)?
 }
 
-pub fn Bot.delete_channel_permission(b: Bot, channel: Id, target: Id) needs { Io } fails { Error } {
+pub fn Bot.delete_channel_permission(
+    b: Bot, channel: Id, target: Id, audit_reason: str = "",
+) needs { Io } fails { Error } {
     let path = "/channels/$channel/permissions"
-    let _ = b.request(.Delete, "$path/$target", "DELETE $path/:target", "")?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Delete, "$path/$target", "DELETE $path/:target", "", options)?
 }
 
 @derive(std.Json)

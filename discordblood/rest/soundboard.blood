@@ -80,7 +80,9 @@ priv fn check_soundboard_fields(
     }
 }
 
-pub fn Bot.create_guild_soundboard_sound(b: Bot, guild: Id, data: SoundboardSoundCreate) -> SoundboardSound needs { Io } fails { Error } {
+pub fn Bot.create_guild_soundboard_sound(
+    b: Bot, guild: Id, data: SoundboardSoundCreate, audit_reason: str = "",
+) -> SoundboardSound needs { Io } fails { Error } {
     check_soundboard_fields(.Some(data.name.clone()), data.volume, data.emoji_id, data.emoji_name)?
     if data.sound.is_empty() || data.sound.len() > 512 * 1024 {
         fail Error { reason: "a soundboard sound needs 1 byte to 512 KiB" }
@@ -92,18 +94,22 @@ pub fn Bot.create_guild_soundboard_sound(b: Bot, guild: Id, data: SoundboardSoun
         name: data.name.clone(), sound, volume: data.volume, emoji_id: data.emoji_id, emoji_name: data.emoji_name.clone(),
     })
     let path = "/guilds/$guild/soundboard-sounds"
-    b.request(.Post, path, "POST $path", body)?.decode<SoundboardSound>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Post, path, "POST $path", body, options)?.decode<SoundboardSound>()?
 }
 
-pub fn Bot.edit_guild_soundboard_sound(b: Bot, guild: Id, sound: Id, edit: SoundboardSoundEdit) -> SoundboardSound needs { Io } fails { Error } {
+pub fn Bot.edit_guild_soundboard_sound(
+    b: Bot, guild: Id, sound: Id, edit: SoundboardSoundEdit, audit_reason: str = "",
+) -> SoundboardSound needs { Io } fails { Error } {
     check_soundboard_fields(edit.name, edit.volume, edit.emoji_id, edit.emoji_name)?
     let path = "/guilds/$guild/soundboard-sounds"
-    b.request(.Patch, "$path/$sound", "PATCH $path/:id", std.json.encode(edit))?.decode<SoundboardSound>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, "$path/$sound", "PATCH $path/:id", std.json.encode(edit), options)?.decode<SoundboardSound>()?
 }
 
-pub fn Bot.delete_guild_soundboard_sound(b: Bot, guild: Id, sound: Id) needs { Io } fails { Error } {
+pub fn Bot.delete_guild_soundboard_sound(b: Bot, guild: Id, sound: Id, audit_reason: str = "") needs { Io } fails { Error } {
     let path = "/guilds/$guild/soundboard-sounds"
-    let _ = b.request(.Delete, "$path/$sound", "DELETE $path/:id", "")?
+    let _ = b.request(.Delete, "$path/$sound", "DELETE $path/:id", "", RequestOptions { audit_reason: audit_reason.clone() })?
 }
 
 /// Pass the source guild when playing a sound from another server.

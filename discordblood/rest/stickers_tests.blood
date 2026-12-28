@@ -32,11 +32,15 @@ test "guild stickers send a file and three form fields without a message payload
         http.ClientStubCtrl.on_patch("$path/7", 200, STICKER_JSON)
         http.ClientStubCtrl.on_delete("$path/7", 204, "")
         let data = StickerCreate { name: "Wave", tags: "hello", format: .Gif, data: [71, 73, 70, 0, 255] }
-        let sticker = b.create_guild_sticker(id, data)?
+        let sticker = b.create_guild_sticker(id, data, "café + %20")?
         assert sticker.id == id
-        assert b.edit_guild_sticker(id, id, StickerEdit { description: .Clear })?.description.is_none()
-        b.delete_guild_sticker(id, id)?
+        assert b.edit_guild_sticker(id, id, StickerEdit { description: .Clear }, "clear text")?.description.is_none()
+        b.delete_guild_sticker(id, id, "old sticker")?
         let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 3
+        assert sent[0].headers.get("x-audit-log-reason") == .Some("caf%C3%A9%20%2B%20%2520")
+        assert sent[1].headers.get("x-audit-log-reason") == .Some("clear%20text")
+        assert sent[2].headers.get("x-audit-log-reason") == .Some("old%20sticker")
         assert sent[0].headers.get("authorization") == .Some("Bot test")
         let mime = sent[0].headers.get("content-type") ?? ""
         let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
@@ -52,6 +56,20 @@ test "guild stickers send a file and three form fields without a message payload
         assert sent[2].body == .Empty
         assert std.json.encode(StickerEdit {}) == "{}"
         assert std.json.encode(StickerEdit { description: .Set("Hi") }) == r#"{"description":"Hi"}"#
+    }
+}
+
+test "sticker uploads omit empty audit reasons and reject long reasons before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 7 }
+        http.ClientStubCtrl.on_post("/api/v10/guilds/7/stickers", 201, STICKER_JSON)
+        let data = StickerCreate { name: "Wave", tags: "hello", format: .Png, data: [1] }
+        assert (try b.create_guild_sticker(id, data, std.text.repeat("x", 513))).is_err()
+        let _ = b.create_guild_sticker(id, data)?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].headers.get("x-audit-log-reason").is_none()
     }
 }
 
