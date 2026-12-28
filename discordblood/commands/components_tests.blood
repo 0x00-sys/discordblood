@@ -119,6 +119,8 @@ test "invalid rows fail before channel and interaction requests" {
         let edit = MessageEdit { components: .Some([row]) }
         assert (try b.create_message(i.id, data)).is_err()
         assert (try b.edit_message(i.id, i.id, edit)).is_err()
+        let files: Vec<Upload> = [Upload { filename: "note.txt", data: [97] }]
+        assert (try b.edit_message_with_files(i.id, i.id, edit, [], files)).is_err()
         assert (try b.respond(i, data)).is_err()
         assert (try b.create_followup(i, data)).is_err()
         assert (try b.edit_original_response(i, edit)).is_err()
