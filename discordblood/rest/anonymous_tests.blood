@@ -1,0 +1,56 @@
+namespace discordblood
+
+test "a global 429 without credentials pauses every bot on one IP but not its bot tokens" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let group = IdentifyLimiter.new()
+        let a = group.bot("one", Options { intents: 0 })
+        let b = group.bot("two", Options { intents: 0 })
+        defer b.close()
+        group.close()
+        let once = RequestOptions { max_retries: 0 }
+        http.ClientStubCtrl.on_get("/api/v10/a", 429, r#"{"global":true,"retry_after":2}"#)
+        let result = try a.request(.Get, "/a", "", "", once)
+        a.close()
+        assert result is .Err(Error { status: .Some(429) })
+        let now = std.sys.Clock.now()
+        b.logins.anonymous.with_mutex { mut l =>
+            assert l.buckets.is_empty() && l.take("/webhooks/9", now) is .Wait(_)
+        }
+        http.ClientStubCtrl.on_get("/api/v10/b", 200, "ok")
+        assert b.request(.Get, "/b", "GET /b", "")?.body == "ok"
+        scope {
+            let task = fork { try b.request(.Get, "/b", "", "") }
+            let _ = b.quit.wait_timeout(20 * MS)
+            std.tasks.scope_token().cancel()
+            assert task.join_ok() is .Err(Error { reason: "request cancelled" })
+        }
+        let independent = Bot.new("three", Options { intents: 0 })
+        defer independent.close()
+        assert independent.request(.Get, "/b", "", "")?.body == "ok"
+        assert http.ClientStubCtrl.request_count() == 3
+    }
+}
+
+test "an anonymous global header survives a broken response body across bots" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let group = IdentifyLimiter.new()
+        defer group.close()
+        let a = group.bot("one", Options { intents: 0 })
+        defer a.close()
+        let b = group.bot("two", Options { intents: 0 })
+        defer b.close()
+        let headers = http.ClientHeaders.new()
+        headers.set("retry-after", "3") ?? ()
+        headers.set("x-ratelimit-scope", "global") ?? ()
+        http.ClientStubCtrl.add_route(http.StubRoute {
+            method: .Some(.Post), matcher: .Any,
+            reply: .BodyErr { status: 429, headers, kind: .BodyRead { detail: "private" } },
+        })
+        let result = try a.execute_webhook(Id { value: 7 }, std.Redacted.new("fake"), MessageSend { content: "x" })
+        assert result is .Err(Error { status: .Some(429) })
+        let now = std.sys.Clock.now()
+        assert b.logins.anonymous.with_mutex({ mut l => l.take("/webhooks/8", now) }) is .Wait(_)
+        assert b.limits.with({ mut l => l.take("GET /b", now) }) == .Go
+        assert http.ClientStubCtrl.open_body_count() == 0
+    }
+}
