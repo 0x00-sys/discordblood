@@ -24,7 +24,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Set the initial presence in Identify
 - [ ] Set the large server threshold in Identify
 - [ ] Pace Identify writes per token and bucket from the end of each write
-- [ ] Time out silent connections waiting for READY or RESUMED, allowing long replays
+- [x] Time out silent connections waiting for READY or RESUMED, allowing long replays
 - [x] Reject dispatches before READY on a fresh login but allow replay on resume
 - [x] Reconnect when dispatches continue without heartbeat ACKs while reads are active
 - [ ] Count presence updates from completed writes
@@ -44,7 +44,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Update last message IDs for messages and new forum or media posts
 - [ ] Update or clear the last pin time on CHANNEL_PINS_UPDATE
 - [x] Sync active threads for the parents named in THREAD_LIST_SYNC or the whole server
-- [ ] Evict archived threads and children of deleted channels
+- [x] Evict archived threads and children of deleted channels
 - [ ] Track thread membership changes, including removal of the bot
 - [ ] Cache presences from server events and member chunks without clearing omitted user fields
 - [ ] Track normal and burst reactions, including removals by emoji and duplicate bot events
@@ -54,8 +54,8 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Track stage instances from server creation through deletion
 - [ ] Track scheduled events and preserve attendance counts across partial updates
 - [x] Decode typing events with the channel and user
-- [ ] Decode ban and unban events
-- [ ] Decode invite creation and deletion
+- [x] Decode ban and unban events
+- [x] Decode invite creation and deletion
 - [ ] Decode integration changes
 - [ ] Decode webhook update notifications
 - [ ] Decode AutoMod rule changes and action executions
@@ -157,10 +157,10 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 ### Channels and messages
 
-- [ ] Search server messages with filters and pagination
-- [ ] Search channel threads by name, tags and archive state
+- [x] Search server messages with filters and pagination
+- [x] Search channel threads by name, tags and archive state
 - [x] Return index progress and retry delay for HTTP 202 from either search
-- [ ] Follow announcement channels
+- [x] Follow announcement channels
 - [ ] Crosspost announcement messages
 - [x] List voice regions
 - [ ] Set and clear voice channel status
@@ -169,7 +169,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Add and remove invite target users individually and in bulk
 - [ ] Create invites with a CSV target list and reject conflicting inline IDs
 - [ ] Download or replace an invite's target list and check import status
-- [ ] Accept raw and percent-encoded reaction emoji without double encoding
+- [x] Accept raw and percent-encoded reaction emoji without double encoding
 - [ ] Set bot-wide allowed mentions and preserve explicit message overrides
 - [ ] Keep or remove attachments on edits without uploading a file
 - [ ] Send and edit webhook messages with files
@@ -193,12 +193,12 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Change the bot's username and set or clear its avatar and banner
 - [ ] Fetch avatars, server icons and splashes from the CDN without credentials
 - [x] Read the current OAuth2 authorization with a bearer token
-- [ ] Fetch OpenID Connect user info and public keys
-- [ ] List the authorized user's connections
-- [ ] Fetch the authorized user's membership in a server
-- [ ] List the current user's application entitlements by SKU and consumption state
-- [ ] Query SKU subscriptions with OAuth2 without supplying a user ID
-- [ ] Read and update application role connection metadata
+- [x] Fetch OpenID Connect user info and public keys
+- [x] List the authorized user's connections
+- [x] Fetch the authorized user's membership in a server
+- [x] List the current user's application entitlements by SKU and consumption state
+- [x] Query SKU subscriptions with OAuth2 without supplying a user ID
+- [x] Read and update application role connection metadata
 - [ ] Read, update and delete the authorized user's role connection
 - [ ] Look up and unlink application identities, preserving escaped external IDs
 - [ ] Read and update identity profiles without replacing omitted data
@@ -206,23 +206,23 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 ### Social SDK
 
 - [x] Create, fetch, edit and delete lobbies with bot authorization
-- [ ] Add, update and remove lobby members, including bulk changes
-- [ ] Create or join a lobby and leave it with user authorization
-- [ ] Link and unlink lobby channels
+- [x] Add, update and remove lobby members, including bulk changes
+- [x] Create or join a lobby and leave it with user authorization
+- [x] Link and unlink lobby channels
 - [ ] Create linked channel invites for yourself or another member
 - [ ] Send and list lobby messages
 - [ ] Update moderation metadata on lobby messages and game direct messages
 
 ### Requests and rate limits
 
-- [ ] Discover the Gateway URL without a bot token
-- [ ] Send raw request bodies with an explicit content type
+- [x] Discover the Gateway URL without a bot token
+- [x] Send raw request bodies with an explicit content type
 - [x] Expose HTTP status, Discord code and retry delay as typed error fields
 - [ ] Cancel individual requests during rate limit waits, retries and HTTP calls
 - [ ] Set response size limits per request and report oversized replies separately
 - [ ] Set retry limits per request and allow callers to opt out of 429 retries
 - [ ] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
-- [ ] Stop retrying 429s without a positive delay. Pause the affected scope for non-JSON replies
+- [x] Stop retrying 429s without a positive delay. Pause the affected scope for non-JSON replies
 - [ ] Honor absolute rate limit resets using the server date to account for clock skew
 - [ ] Apply 429 headers, including global scope, before reading a slow or oversized body
 - [ ] Track separate rate limits for webhook execution and message edits by webhook ID

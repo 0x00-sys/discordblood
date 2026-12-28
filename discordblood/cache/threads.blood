@@ -8,6 +8,66 @@ priv fn cached_thread_parent(ch: Channel) -> ThreadParent {
     if ch.parent_id is .Some(id) { .Known(id) } else { .Unknown }
 }
 
+@derive(Copy, std.Json)
+priv struct ArchiveState { archived: bool = false }
+
+@derive(Copy, std.Json)
+priv struct ChannelChange {
+    id: Id,
+    guild_id: Option<Id> = .None,
+    parent_id: Option<Id> = .None,
+    @std.Json(rename: "type")
+    kind: Option<u64> = .None,
+    thread_metadata: Option<ArchiveState> = .None,
+}
+
+priv fn in_channel_scope(item: Record, guild: Option<Id>, shard: u64) -> bool {
+    if guild.is_some() && item.guild.is_some() { item.guild == guild }
+    else { item.shard == shard }
+}
+
+priv fn forget_channels(mut c: Cache, channels: Set<Id>, guild: Option<Id>, shard: u64) {
+    if channels.len() == 0 { return }
+    forget(mut c) { _, item =>
+        in_channel_scope(item, guild, shard) && item.channel is .Some(id) && channels.contains(id)
+    }
+}
+
+priv fn cache_thread_event(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let change = std.json.decode<ChannelChange>(e.json)?
+    let deleting_parent = e.name == "CHANNEL_DELETE"
+    if !deleting_parent && change.kind is .Some(kind) && (kind < 10 || kind > 12) { return }
+    let id = change.id
+    let guild = change.guild_id
+    let archived = change.thread_metadata is .Some(meta) && meta.archived
+    let deleting = deleting_parent || e.name == "THREAD_DELETE" || archived
+    if c.entries.get_view(.Channel(id)) is .Some(old) {
+        if !in_channel_scope(old, guild, e.shard) { return }
+        if guild.is_none() { guild = old.guild }
+        if !deleting_parent {
+            if old.thread_parent is .NotThread { return }
+            if old.thread_parent is .Known(p) && (change.parent_id ?? p) != p { return }
+        }
+    }
+    if !deleting {
+        let thread = if c.entries.get_view(.Channel(id)) is .Some(old) {
+            std.json.decode<Channel>(merge_fields(old.json, e.json)?)?
+        } else { std.json.decode<Channel>(e.json)? }
+        cache_channel(mut c, e.shard, guild, thread)
+        return
+    }
+    let channels = Set.new<Id>()
+    let _ = channels.insert(id)
+    if deleting_parent {
+        c.entries.for_each { _, item =>
+            if in_channel_scope(item, guild, e.shard) && item.thread_parent is .Known(p) && p == id && item.channel is .Some(child) {
+                let _ = channels.insert(child)
+            }
+        }
+    }
+    forget_channels(mut c, channels, guild, e.shard)
+}
+
 @derive(std.Json)
 priv struct ThreadListSync {
     guild_id: Id,
@@ -27,16 +87,27 @@ priv fn sync_threads(mut c: Cache, e: Event) fails { std.json.Bad } {
     for thread in sync.threads {
         if (thread.guild_id ?? guild) != guild || cached_thread_parent(thread) is .NotThread { return }
         if !all && !(thread.parent_id is .Some(id) && parents.contains(id)) { return }
+        if c.entries.get_view(.Channel(thread.id)) is .Some(old) {
+            if old.thread_parent is .NotThread || !in_channel_scope(old, .Some(guild), e.shard) { return }
+            if old.thread_parent is .Known(p) && (thread.parent_id ?? p) != p { return }
+        }
     }
-    forget(mut c) { item =>
-        item.guild == .Some(guild) && match item.thread_parent {
+    let stale = Set.new<Id>()
+    forget(mut c) { key, item =>
+        let scoped = item.guild == .Some(guild) && match item.thread_parent {
             .NotThread => false,
             .Unknown => all,
             .Known(id) => all || parents.contains(id),
         }
+        if scoped && item.channel is .Some(id) { let _ = stale.insert(id) }
+        scoped && key is .Channel(_)
     }
     for thread in sync.threads {
-        if thread.thread_metadata is .Some(meta) && meta.archived { continue }
+        if thread.thread_metadata is .Some(meta) && meta.archived { let _ = stale.insert(thread.id) }
+        else { let _ = stale.remove(thread.id) }
+    }
+    forget_channels(mut c, stale, .Some(guild), e.shard)
+    for thread in sync.threads {
         cache_channel(mut c, e.shard, .Some(guild), thread)
     }
 }

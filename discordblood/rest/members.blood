@@ -40,6 +40,13 @@ pub fn Bot.member(b: Bot, guild: Id, user: Id) -> Member needs { Io } fails { Er
     b.request(.Get, "$path/$user", "GET $path/:user", "")?.decode_member(guild)?
 }
 
+/// Use the user's OAuth2 access token with the guilds.members.read scope.
+pub fn Bot.oauth2_current_member(b: Bot, guild: Id, token: std.Redacted<str>) -> Member needs { Io } fails { Error } {
+    if !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
+    let path = "/users/@me/guilds/$guild/member"
+    bearer_request(b, token, .Get, path, "GET $path")?.decode_member(guild)?
+}
+
 /// Requires the Guild Members intent. A limit of 0 uses Discord's default of 1.
 pub fn Bot.members(b: Bot, guild: Id, after: Option<Id>, limit: u64) -> Vec<Member> needs { Io } fails { Error } {
     let path = "/guilds/$guild/members"
