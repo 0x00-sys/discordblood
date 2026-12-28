@@ -1,0 +1,156 @@
+namespace discordblood
+
+priv fn example_poll() -> PollCreate {
+    PollCreate {
+        question: PollQuestion { text: "Which?" },
+        answers: [
+            PollAnswerCreate { poll_media: PollMedia { text: .Some("One"), emoji: .Some(PollEmoji { id: .Some(Id { value: 9 }) }) } },
+            PollAnswerCreate { poll_media: PollMedia { text: .Some("Two"), emoji: .Some(PollEmoji { name: .Some("★") }) } },
+        ],
+    }
+}
+
+test "poll creation sends only input fields and reads assigned answer IDs" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/channels/3/messages", 200,
+            r#"{"id":"4","channel_id":"3","poll":{"question":{"text":"Which?"},"answers":[{"answer_id":7,"poll_media":{"text":"One","emoji":{"id":"9","name":"one","animated":true}}},{"answer_id":8,"poll_media":{"text":"Two","emoji":{"id":null,"name":"★"}}}],"expiry":"2026-12-30T12:00:00Z","allow_multiselect":true,"layout_type":1}}"#)
+        let data = example_poll()
+        data.allow_multiselect = true
+        data.duration = 48
+        let message = b.create_message(Id { value: 3 }, MessageSend { poll: .Some(data) })?
+        let .Some(poll) = message.poll else { assert false; return }
+        assert poll.question.text == .Some("Which?") && poll.expiry == .Some("2026-12-30T12:00:00Z")
+        assert poll.allow_multiselect && poll.results.is_none() && poll.answers[0].answer_id == 7
+        assert poll.answers[0].poll_media.emoji is .Some(e) && e.id == .Some(Id { value: 9 }) && e.animated == .Some(true)
+        assert poll.answers[1].poll_media.emoji is .Some(e) && e.id.is_none() && e.name == .Some("★")
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body == .Json { data: r#"{"tts":false,"enforce_nonce":false,"poll":{"question":{"text":"Which?"},"answers":[{"poll_media":{"text":"One","emoji":{"id":"9"}}},{"poll_media":{"text":"Two","emoji":{"name":"★"}}}],"duration":48,"allow_multiselect":true,"layout_type":1},"allowed_mentions":{"parse":[],"replied_user":false}}"# }
+    }
+}
+
+test "interaction replies and followups send polls without bot credentials" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        http.ClientStubCtrl.on_post("/api/v10/interactions/11/fake.token/callback", 204, "")
+        http.ClientStubCtrl.on_post("/api/v10/webhooks/22/fake.token", 200, r#"{"id":"33","channel_id":"9"}"#)
+        let data = MessageSend { poll: .Some(example_poll()) }
+        b.respond(i, data)?
+        data.content = "Next"
+        assert b.create_followup(i, data)?.id.value == 33
+        let seen = http.ClientStubCtrl.requests()
+        for request in seen { assert request.headers.get("authorization").is_none() }
+        let poll = r#"{"question":{"text":"Which?"},"answers":[{"poll_media":{"text":"One","emoji":{"id":"9"}}},{"poll_media":{"text":"Two","emoji":{"name":"★"}}}],"duration":24,"allow_multiselect":false,"layout_type":1}"#
+        assert seen[0].body == .Json { data: "{\"type\":4,\"data\":{\"allowed_mentions\":{\"parse\":[],\"replied_user\":false},\"poll\":$poll}}" }
+        assert seen[1].body == .Json { data: "{\"allowed_mentions\":{\"parse\":[],\"replied_user\":false},\"content\":\"Next\",\"poll\":$poll}" }
+    }
+}
+
+test "gateway polls keep nullable media, unknown layouts and absent vote counts" {
+    let event = Event { shard: 0, name: "MESSAGE_CREATE", json:
+        r#"{"id":"4","channel_id":"3","poll":{"question":{"text":null},"answers":[{"answer_id":7,"poll_media":{}}],"expiry":null,"allow_multiselect":false,"layout_type":42}}"# }
+    let .Some(message) = event.message_create()? else { assert false; return }
+    let .Some(poll) = message.poll else { assert false; return }
+    assert poll.layout_type == 42 && poll.results.is_none() && poll.expiry.is_none()
+    assert poll.question.text.is_none() && poll.answers[0].poll_media.text.is_none()
+    let plain = std.json.decode<Message>(r#"{"id":"4","channel_id":"3","poll":null}"#)?
+    assert plain.poll.is_none() && !std.json.encode(plain).contains("\"poll\"")
+}
+
+test "ending a poll posts an empty body and returns the message with sparse results" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/channels/3/polls/4/expire", 200,
+            r#"{"id":"4","channel_id":"3","poll":{"question":{"text":"Which?"},"answers":[{"answer_id":1,"poll_media":{"text":"One"}},{"answer_id":7,"poll_media":{"text":"Two"}}],"expiry":"2026-12-30T12:00:00Z","allow_multiselect":false,"layout_type":1,"results":{"is_finalized":true,"answer_counts":[{"id":7,"count":23,"me_voted":false}]}}}"#)
+        let message = b.end_poll(Id { value: 3 }, Id { value: 4 })?
+        assert message.id.value == 4 && http.ClientStubCtrl.requests()[0].body == .Empty
+        let .Some(poll) = message.poll else { assert false; return }
+        let .Some(results) = poll.results else { assert false; return }
+        assert results.is_finalized && results.answer_counts.len() == 1
+        let tally = results.answer_counts[0]
+        assert tally.id == 7 && tally.count == 23 && !tally.me_voted
+        assert b.limits.with({ mut l => l.buckets.contains("POST /channels/3/polls/:id/expire") })
+    }
+}
+
+test "voters unwrap users and share a channel route across messages, answers and pages" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 3 }
+        let message = Id { value: 4 }
+        let path = "/api/v10/channels/3/polls/4/answers/7"
+        let empty = r#"{"users":[]}"#
+        http.ClientStubCtrl.on(.Get, .Target { target: path.clone() }, 200, r#"{"users":[{"id":"9","username":"Alice"}]}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?after=9&limit=100" }, 200, empty)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?after=9" }, 200, empty)
+        http.ClientStubCtrl.on(.Get, .Target { target: "/api/v10/channels/3/polls/5/answers/8?limit=1" }, 200, empty)
+        let page = b.poll_answer_voters(channel, message, 7)?
+        assert page.len() == 1 && page[0].username == "Alice"
+        assert b.poll_answer_voters(channel, message, 7, .Some(page[0].id), 100)?.is_empty()
+        assert b.poll_answer_voters(channel, message, 7, .Some(page[0].id))?.is_empty()
+        assert b.poll_answer_voters(channel, Id { value: 5 }, 8, .None, 1)?.is_empty()
+        assert b.limits.with({ mut l => l.buckets.len() == 1 && l.buckets.contains("GET /channels/3/polls/:id/answers/:answer") })
+    }
+}
+
+test "poll endpoints keep malformed replies and Discord errors private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 1 }
+        http.ClientStubCtrl.on_get("/api/v10/channels/1/polls/1/answers/2", 200, r#"{"users":"private"}"#)
+        http.ClientStubCtrl.on_get("/api/v10/channels/1/polls/1/answers/3", 403, r#"{"message":"private"}"#)
+        http.ClientStubCtrl.on_post("/api/v10/channels/1/polls/1/expire", 400, r#"{"code":520001,"message":"private"}"#)
+        assert (try b.poll_answer_voters(id, id, 2)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.poll_answer_voters(id, id, 3)) is .Err(Error { reason: "Discord returned HTTP 403" })
+        assert (try b.end_poll(id, id)) is .Err(Error { reason: "Discord returned HTTP 400 (code 520001)" })
+    }
+}
+
+test "invalid polls and oversized voter pages never reach Discord" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 1 }
+        let i = reply_interaction()?
+        let poll = example_poll()
+        poll.duration = 769
+        let data = MessageSend { poll: .Some(poll) }
+        assert (try b.create_message(id, data)).is_err()
+        assert (try b.respond(i, data)).is_err()
+        assert (try b.create_followup(i, data)).is_err()
+        assert (try b.poll_answer_voters(id, id, 2, .None, 101)).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "poll limits count characters and check answers and emoji fields" {
+    let poll = example_poll()
+    poll.duration = 0
+    assert (try check_poll(poll)).is_err()
+    poll.duration = 768
+    poll.question.text = ""
+    assert (try check_poll(poll)).is_err()
+    for _ in 0..300 { poll.question.text.push("č") }
+    let text = ""
+    for _ in 0..55 { text.push("č") }
+    let answer = PollAnswerCreate { poll_media: PollMedia { text: .Some(text.clone()) } }
+    poll.answers = Vec.filled(10, answer.clone())
+    check_poll(poll)?
+    poll.question.text.push("a")
+    assert (try check_poll(poll)).is_err()
+    poll.question.text = "Which?"
+    poll.answers.push(answer)
+    assert (try check_poll(poll)).is_err()
+    poll.answers = []
+    assert (try check_poll(poll)).is_err()
+    assert (try check_poll_answer(PollMedia { text: .Some("${text}a") })).is_err()
+    assert (try check_poll_answer(PollMedia {})).is_err()
+    let both = PollEmoji { id: .Some(Id { value: 1 }), name: .Some("one") }
+    assert (try check_poll_answer(PollMedia { emoji: .Some(both) })).is_err()
+}

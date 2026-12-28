@@ -30,7 +30,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Send and edit messages with embeds
 - [x] Message history, deletion and pins
 - [x] Reactions
-- [ ] Polls
+- [x] Polls
 - [ ] File uploads
 - [x] Channels
 - [ ] Threads

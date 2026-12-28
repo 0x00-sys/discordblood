@@ -26,6 +26,8 @@ pub struct MessageSend {
     pub sticker_ids: Vec<Id> = [],
     @std.Json(omit_empty: true)
     pub message_reference: Option<MessageReference> = .None,
+    @std.Json(omit_empty: true)
+    pub poll: Option<PollCreate> = .None,
     pub allowed_mentions: AllowedMentions = AllowedMentions {},
 }
 
@@ -40,8 +42,13 @@ pub struct MessageEdit {
     pub allowed_mentions: AllowedMentions = AllowedMentions {},
 }
 
-pub fn Bot.create_message(b: Bot, channel: Id, data: MessageSend) -> Message needs { Io } fails { Error } {
+priv fn check_message_send(data: MessageSend) fails { Error } {
     if data.embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
+    if data.poll is .Some(poll) { check_poll(poll)? }
+}
+
+pub fn Bot.create_message(b: Bot, channel: Id, data: MessageSend) -> Message needs { Io } fails { Error } {
+    check_message_send(data)?
     let path = "/channels/$channel/messages"
     b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<Message>()?
 }

@@ -1,0 +1,88 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct PollCreate {
+    pub question: PollQuestion,
+    pub answers: Vec<PollAnswerCreate>,
+    /// Hours, up to 32 days.
+    pub duration: u64 = 24,
+    pub allow_multiselect: bool = false,
+    pub layout_type: u64 = 1,
+}
+
+@derive(std.Json)
+pub struct PollQuestion { pub text: str }
+
+@derive(std.Json)
+pub struct PollAnswerCreate { pub poll_media: PollMedia }
+
+@derive(std.Json)
+pub struct PollMedia {
+    @std.Json(omit_empty) pub text: Option<str> = .None,
+    @std.Json(omit_empty) pub emoji: Option<PollEmoji> = .None,
+}
+
+/// When sending, set the custom emoji ID or the Unicode name.
+@derive(std.Json)
+pub struct PollEmoji {
+    @std.Json(omit_empty) pub id: Option<Id> = .None,
+    @std.Json(omit_empty) pub name: Option<str> = .None,
+    @std.Json(omit_empty) pub animated: Option<bool> = .None,
+}
+
+@derive(std.Json)
+pub struct Poll {
+    pub question: PollMedia,
+    pub answers: Vec<PollAnswer>,
+    pub expiry: Option<str> = .None,
+    pub allow_multiselect: bool,
+    pub layout_type: u64,
+    /// Missing results mean the vote counts are unknown.
+    pub results: Option<PollResults> = .None,
+}
+
+@derive(std.Json)
+pub struct PollAnswer { pub answer_id: u64, pub poll_media: PollMedia }
+
+@derive(std.Json)
+pub struct PollResults { pub is_finalized: bool, pub answer_counts: Vec<PollAnswerCount> }
+
+@derive(Copy, std.Json)
+pub struct PollAnswerCount { pub id: u64, pub count: u64, pub me_voted: bool }
+
+@derive(std.Json)
+priv struct PollVoters { users: Vec<User> }
+
+priv fn check_poll(poll: PollCreate) fails { Error } {
+    if poll.question.text.is_empty() || poll.question.text.char_count() > 300 {
+        fail Error { reason: "a poll question needs 1 to 300 characters" }
+    }
+    if poll.answers.is_empty() || poll.answers.len() > 10 { fail Error { reason: "a poll needs 1 to 10 answers" } }
+    if poll.duration < 1 || poll.duration > 768 { fail Error { reason: "a poll can last 1 to 768 hours" } }
+    for answer in poll.answers { check_poll_answer(answer.poll_media)? }
+}
+
+priv fn check_poll_answer(media: PollMedia) fails { Error } {
+    if media.text.is_none() && media.emoji.is_none() { fail Error { reason: "a poll answer needs text or an emoji" } }
+    if media.text is .Some(text) && (text.is_empty() || text.char_count() > 55) {
+        fail Error { reason: "poll answer text needs 1 to 55 characters" }
+    }
+    if media.emoji is .Some(emoji) && (emoji.id.is_some() == emoji.name.is_some() || emoji.name == .Some("")) {
+        fail Error { reason: "set either the poll emoji ID or its name" }
+    }
+}
+
+pub fn Bot.end_poll(b: Bot, channel: Id, message: Id) -> Message needs { Io } fails { Error } {
+    let path = "/channels/$channel/polls"
+    b.request(.Post, "$path/$message/expire", "POST $path/:id/expire", "")?.decode<Message>()?
+}
+
+/// Pass the last voter's ID as after. A limit of 0 uses Discord's default of 25.
+pub fn Bot.poll_answer_voters(b: Bot, channel: Id, message: Id, answer: u64, after: Option<Id> = .None, limit: u64 = 0) -> Vec<User> needs { Io } fails { Error } {
+    if limit > 100 { fail Error { reason: "a page holds at most 100 voters" } }
+    let path = "/channels/$channel/polls"
+    let query = if after is .Some(user) { "?after=$user" } else { "" }
+    add_history_limit(mut query, limit)
+    let reply = b.request(.Get, "$path/$message/answers/$answer$query", "GET $path/:id/answers/:answer", "")?.decode<PollVoters>()?
+    reply.users
+}
