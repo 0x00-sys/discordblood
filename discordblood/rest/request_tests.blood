@@ -1,0 +1,90 @@
+namespace discordblood
+
+priv bundle RestTestHost = { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup }
+
+test "only the Discord API gets bot and interaction tokens by default" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        for api in [
+            "http://127.0.0.1:18090/api", "http://discord.com/api/v10", "https://discord.com.example/api/v10",
+            "https://discord.com@other.example/api", "https://secret@discord.com/api", "https://discord.com:8443/api",
+            "https://discord.com", "https://discord.com/api/v", "https://discord.com/api/v10/..",
+            "https://discord.com/api/v10?secret", "https://discord.com/api#secret",
+        ] {
+            let b = Bot.new("fake-bot", Options { intents: 0, api: api.clone() })
+            defer b.close()
+            assert (try b.send_message(1, "hello")) is .Err(Error { reason: "invalid Discord API base" })
+            assert (try b.reply(1, "fake-interaction", "hello")) is .Err(Error { reason: "invalid Discord API base" })
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "unsafe paths never reach the HTTP client" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        for path in [
+            "", "/", "users/@me", "https://other.example/", "//other.example", "/users//secret", "/users/",
+            "/a/../b", "/a/.", "/a/%2E.", "/%252e%252e", "/%2fother", "/%5Cother", "/a\\b", "/%3f", "/%23",
+            "/a#secret", "/bad%zz", "/%ff", "/a%00", "/a%0d%0a", "/a b", "/a?b=\r\nsecret", "/%EF%BC%8E",
+            "/a?b=%0Asecret", "/a?b=%", "/a?b=secret#fragment",
+        ] {
+            assert (try b.request(.Post, path, "POST /users", "")) is .Err(Error { reason: "invalid Discord API path" })
+        }
+        assert (try b.reply(1, "../secret", "hello")).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "a fake server needs explicit permission and only bot routes send authorization" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let api = "http://127.0.0.1:18090/api"
+        let b = Bot.new("fake-bot", Options { intents: 0, api, allow_any_server: true })
+        defer b.close()
+        assert (try b.request(.Post, "//other.example", "", "")).is_err()
+        http.ClientStubCtrl.on_post("/api/channels/1/messages", 200, "ok")
+        http.ClientStubCtrl.on_post("/api/interactions/2/fake.token/callback", 204, "")
+        assert b.send_message(1, "hello")?.body == "ok"
+        assert b.reply(2, "fake.token", "hello")?.status == 204
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        assert seen[0].headers.get("authorization") == .Some("Bot fake-bot")
+        assert seen[1].headers.get("authorization").is_none()
+    }
+}
+
+test "Discord paths preserve escaped reactions and query strings" {
+    assert is_discord_api("https://discord.com/api")
+    assert is_discord_api("https://discord.com/api/v9")
+    assert valid_rest_path("/channels/1/messages/2/reactions/%23%EF%B8%8F%E2%83%A3/@me")
+    assert valid_rest_path("/guilds/1/members/search?query=a%20b%2Fc")
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let path = "/users/@me/guilds?after=123&limit=5"
+        http.ClientStubCtrl.on(.Get, .Url { url: "https://discord.com/api/v10$path" }, 200, "[]")
+        assert b.request(.Get, path, "GET /users/@me/guilds", "")?.body == "[]"
+    }
+}
+
+test "REST errors show only the status and numeric Discord code" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/interactions/1/fake.token/callback", 400,
+            r#"{"code":50035,"message":"Bot fake-bot","errors":{"token":"fake.token"}}"#)
+        http.ClientStubCtrl.on_post("/api/v10/zero", 401, r#"{"code":0,"message":"fake-bot"}"#)
+        http.ClientStubCtrl.on_post("/api/v10/string", 403, r#"{"code":"fake-bot"}"#)
+        http.ClientStubCtrl.on_post("/api/v10/missing", 403, r#"{"message":"fake-bot"}"#)
+        http.ClientStubCtrl.on_post("/api/v10/limited", 429, r#"{"retry_after":0,"message":"fake-bot"}"#)
+        http.ClientStubCtrl.on_post("/api/v10/text", 403, "https://example.invalid/fake.token")
+        http.ClientStubCtrl.on_bytes(.Post, .Exact { path: "/api/v10/bytes" }, 403, [255])
+        assert (try b.reply(1, "fake.token", "hello")) is .Err(Error { reason: "Discord returned HTTP 400 (code 50035)" })
+        assert (try b.request(.Post, "/zero", "", "")) is .Err(Error { reason: "Discord returned HTTP 401 (code 0)" })
+        assert (try b.request(.Post, "/limited", "", "")) is .Err(Error { reason: "Discord returned HTTP 429" })
+        for path in ["/string", "/missing", "/text", "/bytes"] {
+            assert (try b.request(.Post, path, "", "")) is .Err(Error { reason: "Discord returned HTTP 403" })
+        }
+        assert (try b.reply(2, "fake.token", "hello")) is .Err(Error { reason: "no answer from Discord" })
+    }
+}

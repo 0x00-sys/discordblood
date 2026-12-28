@@ -76,6 +76,8 @@ Dep {
 - Events: a bounded queue and a fixed number of workers
 - REST: sending messages, interaction replies, any other request by path, rate limits
 
+REST requests use `https://discord.com/api` with an optional version such as `/v10`. Start each path with `/`. Use `allow_any_server` only with a fake server and fake tokens.
+
 Events are raw JSON for now. There is no cache, no voice and no typed API yet. See the [roadmap](ROADMAP.md).
 
 ## Benchmarks
