@@ -21,6 +21,9 @@ pub struct Message {
     pub webhook_id: Option<Id> = .None,
     pub application_id: Option<Id> = .None,
     pub message_reference: Option<MessageReference> = .None,
+    /// Unchanged means omitted. Clear means deleted or unavailable.
+    pub referenced_message: std.FieldPatch<Message> = .Unchanged,
+    pub message_snapshots: Vec<MessageSnapshot> = [],
     pub components: str = "[]",
     pub embeds: Vec<Embed> = [],
     pub poll: Option<Poll> = .None,
@@ -48,6 +51,8 @@ priv struct MessagePayload {
     webhook_id: Option<Id> = .None,
     application_id: Option<Id> = .None,
     message_reference: Option<MessageReference> = .None,
+    @std.Json(omit_empty) referenced_message: std.FieldPatch<Message> = .Unchanged,
+    @std.Json(omit_empty) message_snapshots: Vec<MessageSnapshot> = [],
     @std.Json(raw: true) components: str = "[]",
     embeds: Vec<Embed> = [],
     @std.Json(omit_empty) poll: Option<Poll> = .None,
@@ -58,12 +63,12 @@ impl std.Json for Message {
         let Message {
             id, channel_id, guild_id, kind, author, member, content, timestamp, edited_timestamp, tts,
             mention_everyone, mentions, mention_roles, attachments, nonce, pinned, flags, webhook_id,
-            application_id, message_reference, components, embeds, poll,
+            application_id, message_reference, referenced_message, message_snapshots, components, embeds, poll,
         } = message.clone()
         std.Json.to_json(MessagePayload {
             id, channel_id, guild_id, kind, author, member, content, timestamp, edited_timestamp, tts,
             mention_everyone, mentions, mention_roles, attachments, nonce, pinned, flags, webhook_id,
-            application_id, message_reference, components, embeds, poll,
+            application_id, message_reference, referenced_message, message_snapshots, components, embeds, poll,
         }, mut out, mut at)
     }
 
@@ -72,11 +77,13 @@ impl std.Json for Message {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        // Recursive replies can exhaust the stack before the JSON depth limit.
+        if depth >= 8 { fail std.json.Bad { at, expected: "message at JSON depth below 8", found: .Open } }
         let data: MessagePayload = std.Json.from_json_at(bytes, mut at, depth)?
         let MessagePayload {
             id, channel_id, guild_id, kind, author, member, content, timestamp, edited_timestamp, tts,
             mention_everyone, mentions, mention_roles, attachments, nonce, pinned, flags, webhook_id,
-            application_id, message_reference, components, embeds, poll,
+            application_id, message_reference, referenced_message, message_snapshots, components, embeds, poll,
         } = data
         if member.take() is .Some(m) {
             if m.user.is_none() { m.user = author.clone() }
@@ -86,7 +93,7 @@ impl std.Json for Message {
         Message {
             id, channel_id, guild_id, kind, author, member, content, timestamp, edited_timestamp, tts,
             mention_everyone, mentions, mention_roles, attachments, nonce, pinned, flags, webhook_id,
-            application_id, message_reference, components, embeds, poll,
+            application_id, message_reference, referenced_message, message_snapshots, components, embeds, poll,
         }
     }
 
@@ -127,16 +134,6 @@ impl std.Json for MessageNonce {
     fn absent() -> Self fails { std.json.Bad } {
         fail std.json.Bad { at: 0, expected: "message nonce", found: .Missing }
     }
-}
-
-@derive(std.Json)
-pub struct MessageReference {
-    @std.Json(rename: "type")
-    pub kind: u64 = 0,
-    pub message_id: Option<Id> = .None,
-    pub channel_id: Option<Id> = .None,
-    pub guild_id: Option<Id> = .None,
-    pub fail_if_not_exists: bool = true,
 }
 
 @derive(std.Json)

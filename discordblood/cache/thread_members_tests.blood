@@ -145,3 +145,28 @@ test "malformed embedded memberships do not discard the guild or invent a bot" {
     for id in 4..6 { assert b.cached_channel(Id { value: id }).is_some() }
     assert b.cache.with({ mut c => c.entries.len() }) == 3
 }
+
+test "added thread members update only the matching guild presence" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 12 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    remember_guild(b)
+    thread_changes(b, r#"{"guild_id":"3","id":"4","member_count":2,"added_members":[
+        {"user_id":"6","join_timestamp":"a","flags":0,"presence":null},
+        {"user_id":"7","join_timestamp":"b","flags":0,"member":{"user":{"id":"7","username":"Pat"}},"presence":{"user":{"id":"7","avatar":"a"},"status":"online"}}
+    ]}"#)
+    assert b.cached_presence(guild, user) is .Some(p) && p.status == "online" && p.user.username == "Pat" && p.user.avatar == .Some("a")
+    for presence in [
+        "null",
+        r#"{"user":{"id":"6","username":"wrong"},"status":"idle"}"#,
+        r#"{"user":{"id":"7","username":"wrong"},"guild_id":"5","status":"idle"}"#,
+    ] {
+        thread_changes(b, "{\"guild_id\":\"3\",\"id\":\"4\",\"member_count\":2,\"added_members\":[{\"user_id\":\"7\",\"join_timestamp\":\"b\",\"flags\":0,\"member\":{\"user\":{\"id\":\"7\"}},\"presence\":$presence}]}")
+        assert b.cached_presence(guild, user) is .Some(p) && p.status == "online" && p.user.username == "Pat" && p.user.avatar == .Some("a")
+    }
+    assert b.cached_presence(guild, Id { value: 6 }).is_none()
+    assert b.cached_presence(Id { value: 5 }, user).is_none()
+    thread_changes(b, r#"{"guild_id":"3","id":"4","member_count":1,"removed_member_ids":["7"]}"#)
+    assert b.cached_presence(guild, user).is_some()
+}

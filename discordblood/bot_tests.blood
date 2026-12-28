@@ -47,6 +47,7 @@ test "a batch starts with one event while the queue is still open" {
     handle_batches(events) { batch =>
         assert batch.len() == 1
         assert batch[0].shard == 2 && batch[0].name == "NEW_EVENT" && batch[0].json == "{}"
+        assert batch[0].sequence.is_none()
         calls += 1
         std.sync.Channel.close(events)
     }
@@ -57,7 +58,8 @@ test "a closed queue drains in bounded batches including the last partial batch"
     let events: std.sync.Channel<Event> = std.sync.Channel.new(67)
     defer std.sync.Channel.release(move events)
     for i in 0..67 {
-        assert events.try_send(Event { shard: i % 2, name: "MESSAGE_CREATE", json: "{\"id\":\"$i\"}" }).is_ok()
+        let event = Event { shard: i % 2, name: "MESSAGE_CREATE", json: "{\"id\":\"$i\"}", sequence: .Some(i / 2) }
+        assert events.try_send(move event).is_ok()
     }
     std.sync.Channel.close(events)
     let sizes: Vec<u64> = []
@@ -66,6 +68,7 @@ test "a closed queue drains in bounded batches including the last partial batch"
         sizes.push(batch.len())
         for event in batch {
             assert event.shard == seen % 2 && event.json == "{\"id\":\"$seen\"}"
+            assert event.sequence == .Some(seen / 2)
             seen += 1
         }
     }

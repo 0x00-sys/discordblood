@@ -39,7 +39,7 @@ pub enum Step {
     Send(str),
     /// Log in with a new session. Discord limits how often, so the caller paces this one.
     Identify,
-    Dispatch { name: str, json: str },
+    Dispatch { name: str, json: str, sequence: Option<u64> },
     Reconnect { reason: str },
 }
 
@@ -130,7 +130,7 @@ priv fn Session.dispatch(mut s: Session, f: Frame) -> Step {
         s.ready = true
         s.startup = .Idle
     }
-    .Dispatch { name, json: f.d.clone() }
+    .Dispatch { name, json: f.d.clone(), sequence: f.s }
 }
 
 priv fn Session.beat(mut s: Session, now: u64) -> Step {
@@ -178,8 +178,13 @@ pub fn Session.closed(mut s: Session, code: u64) -> bool {
 }
 
 pub fn Session.identify(s: Session, token: std.Redacted<str>, compress: bool = false) -> str {
+    identify_frame(s, token, compress, "")
+}
+
+priv fn identify_frame(s: Session, token: std.Redacted<str>, compress: bool, json: str) -> str {
     let t = std.json.encode(token.expose().to_owned())
-    "{\"op\":2,\"d\":{\"token\":$t,\"intents\":${s.intents},\"compress\":$compress,\"shard\":[${s.shard},${s.shards}],\"properties\":{\"os\":\"linux\",\"browser\":\"discordblood\",\"device\":\"discordblood\"}}}"
+    let presence = if json.is_empty() { "" } else { ",\"presence\":$json" }
+    "{\"op\":2,\"d\":{\"token\":$t,\"intents\":${s.intents},\"compress\":$compress,\"shard\":[${s.shard},${s.shards}],\"properties\":{\"os\":\"linux\",\"browser\":\"discordblood\",\"device\":\"discordblood\"}$presence}}"
 }
 
 /// The token goes to this address, so it must be Discord's, and encrypted.

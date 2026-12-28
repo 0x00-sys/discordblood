@@ -1,0 +1,170 @@
+namespace discordblood
+
+test "forum and media posts suppress mentions and return the thread and starter message" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let tag = Id { value: std.u64.MAX }
+        let message = ForumMessage { content: "@everyone", embeds: [Embed { title: "News" }] }
+        let post = ForumPostCreate { name: "Updates", message, applied_tags: [tag], rate_limit_per_user: .Some(10) }
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/threads", 201,
+            r#"{"id":"8","type":11,"applied_tags":["18446744073709551615"],"message":{"id":"8","channel_id":"8","content":"@everyone","embeds":[{"title":"News"}]}}"#)
+        let created = b.create_forum_post(Id { value: 7 }, post)?
+        assert created.thread.kind == 11 && created.thread.applied_tags == [tag]
+        assert created.message.channel_id == created.thread.id && created.message.embeds[0].title == "News"
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body == .Json { data: r#"{"name":"Updates","message":{"content":"@everyone","embeds":[{"title":"News"}],"allowed_mentions":{"parse":[],"replied_user":false}},"applied_tags":["18446744073709551615"],"rate_limit_per_user":10}"# }
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["POST /channels/7/threads"]
+    }
+}
+
+test "forum posts accept just buttons or a v2 layout and preserve mention overrides" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 7 }
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/threads", 201, r#"{"id":"8","type":11,"message":{"id":"8","channel_id":"8"}}"#)
+        let row = ActionRow { components: .Buttons([Button { label: "Go", custom_id: "go" }]) }
+        let post = ForumPostCreate { name: "Vote", message: ForumMessage { components: [row] } }
+        let _ = b.create_forum_post(id, post)?
+        post.message = ForumMessage {
+            components_v2: [.Text(TextDisplay { content: "<@7>" })], flags: .Some(4096),
+            allowed_mentions: AllowedMentions { users: [id] },
+        }
+        let _ = b.create_forum_post(id, post)?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+        let rows = r#"{"name":"Vote","message":{"components":[{"type":1,"components":[{"type":2,"style":1,"custom_id":"go","label":"Go","disabled":false}]}],"allowed_mentions":{"parse":[],"replied_user":false}}}"#
+        let layout = r#"{"name":"Vote","message":{"components":[{"type":10,"content":"<@7>"}],"flags":36864,"allowed_mentions":{"parse":[],"users":["7"],"replied_user":false}}}"#
+        assert sent[0].body == .Json { data: rows.clone() }
+        assert sent[1].body == .Json { data: layout.clone() }
+        assert std.json.encode(std.json.decode<ForumPostCreate>(rows)?) == rows
+        assert std.json.encode(std.json.decode<ForumPostCreate>(layout)?) == layout
+    }
+}
+
+test "file only forum posts nest metadata and match file indices to binary parts" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/threads", 201,
+            r#"{"id":"8","type":11,"message":{"id":"8","channel_id":"8","attachments":[{"id":"9","filename":"a.bin","size":2}]}}"#)
+        let post = ForumPostCreate {
+            name: "News", message: ForumMessage {}, applied_tags: [Id { value: 12 }],
+            auto_archive_duration: .Some(60), rate_limit_per_user: .Some(0),
+        }
+        let files: Vec<Upload> = [
+            Upload { filename: "a.bin", data: [0, 255], description: "a \"quote\"", is_spoiler: true },
+            Upload { filename: "b.txt", data: [98], content_type: "text/plain" },
+        ]
+        let created = b.create_forum_post_with_files(Id { value: 7 }, post, files)?
+        assert created.thread.id.value == 8 && created.message.attachments[0].id.value == 9
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].headers.get("authorization") == .Some("Bot test")
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["POST /channels/7/threads"]
+        let mime = sent[0].headers.get("content-type") ?? ""
+        let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
+        assert !boundary.is_empty()
+        let expected = std.bytes.Bytes.new()
+        expected.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n")
+        expected.push_str(r#"{"name":"News","message":{"allowed_mentions":{"parse":[],"replied_user":false},"attachments":[{"id":"0","filename":"a.bin","description":"a \"quote\"","is_spoiler":true},{"id":"1","filename":"b.txt"}]},"applied_tags":["12"],"auto_archive_duration":60,"rate_limit_per_user":0}"#)
+        expected.push_str("\r\n--$boundary\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+        expected.push_bytes(files[0].data)
+        expected.push_str("\r\n--$boundary\r\nContent-Disposition: form-data; name=\"files[1]\"; filename=\"b.txt\"\r\nContent-Type: text/plain\r\n\r\nb\r\n--$boundary--\r\n")
+        assert sent[0].body is .Bytes { data } && std.bytes.eq(data, expected)
+    }
+}
+
+test "forum file components must match the upload and retain explicit mentions" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 7 }
+        let message = ForumMessage {
+            components_v2: [.File(FileComponent { file: UnfurledMediaItem { url: "attachment://note.txt" } })],
+            allowed_mentions: AllowedMentions { roles: [id] },
+        }
+        let post = ForumPostCreate { name: "Notes", message }
+        assert (try b.create_forum_post(id, post)).is_err()
+        let file = Upload { filename: "other.txt", data: [97] }
+        assert (try b.create_forum_post_with_files(id, post, [file.clone()])).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+        file.filename = "note.txt"
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/threads", 201, r#"{"id":"8","type":11,"message":{"id":"8","channel_id":"8"}}"#)
+        let _ = b.create_forum_post_with_files(id, post, [file])?
+        let sent = http.ClientStubCtrl.requests()
+        let payload = r#"{"name":"Notes","message":{"components":[{"type":13,"file":{"url":"attachment://note.txt"},"spoiler":false}],"flags":32768,"allowed_mentions":{"parse":[],"roles":["7"],"replied_user":false},"attachments":[{"id":"0","filename":"note.txt"}]}}"#
+        assert sent[0].body is .Bytes { data } && std.text.from_utf8(data)?.contains(payload)
+    }
+}
+
+test "forum uploads validate files and the full request size before HTTP" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 7 }
+        let post = ForumPostCreate { name: "News", message: ForumMessage { content: "Hi" } }
+        let file = Upload { filename: "note.txt", data: [1] }
+        assert (try b.create_forum_post_with_files(id, post, [])).is_err()
+        assert (try b.create_forum_post_with_files(id, post, Vec.filled(11, file.clone()))).is_err()
+        for bad in [
+            Upload { filename: "a\r\nX: bad", data: [1] },
+            Upload { filename: "a", data: [1], content_type: "text/plain\r\nX: bad" },
+            Upload { filename: "a", data: [1], description: std.text.repeat("x", 1025) },
+        ] {
+            assert (try b.create_forum_post_with_files(id, post, [bad.clone()])).is_err()
+        }
+        file.data = Vec.filled(25 * 1024 * 1024 - 1, 0)
+        assert (try b.create_forum_post_with_files(id, post, [file])) is .Err(Error { reason: "message upload exceeds 25 MiB" })
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "forum uploads enforce thread and message limits and component rules before HTTP" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 7 }
+        let files: Vec<Upload> = [Upload { filename: "a", data: [1] }]
+        let post = ForumPostCreate { name: "", message: ForumMessage {} }
+        assert (try b.create_forum_post_with_files(id, post, files)).is_err()
+        post.name = "Help"
+        post.auto_archive_duration = .Some(120)
+        assert (try b.create_forum_post_with_files(id, post, files)).is_err()
+        post.auto_archive_duration = .None
+        post.applied_tags = Vec.filled(6, id)
+        assert (try b.create_forum_post_with_files(id, post, files)).is_err()
+        post.applied_tags = []
+        let row = ActionRow { components: .Buttons([Button { label: "Go", custom_id: "go" }]) }
+        let text = MessageComponent.Text(TextDisplay { content: "Hi" })
+        for message in [
+            ForumMessage { content: std.text.repeat("a", 2001) },
+            ForumMessage { embeds: Vec.filled(11, Embed {}) },
+            ForumMessage { sticker_ids: Vec.filled(4, id) },
+            ForumMessage { flags: .Some(MESSAGE_EPHEMERAL) },
+            ForumMessage { components: Vec.filled(6, row.clone()) },
+            ForumMessage { components: [row], components_v2: [text.clone()] },
+            ForumMessage { content: "Hi", components_v2: [text.clone()] },
+            ForumMessage { components_v2: Vec.filled(41, text) },
+        ] {
+            post.message = message.clone()
+            assert (try b.create_forum_post_with_files(id, post, files)).is_err()
+            assert (try b.create_forum_post(id, post)).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "forum posts never replay JSON or multipart requests after a server error" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 7 }
+        let post = ForumPostCreate { name: "News", message: ForumMessage { content: "Hi" } }
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/threads", 502, r#"{"code":123,"message":"secret"}"#)
+        assert (try b.create_forum_post(id, post)) is .Err(Error { reason: "Discord returned HTTP 502 (code 123)" })
+        let files: Vec<Upload> = [Upload { filename: "a", data: [1] }]
+        assert (try b.create_forum_post_with_files(id, post, files)) is .Err(Error { reason: "Discord returned HTTP 502 (code 123)" })
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}

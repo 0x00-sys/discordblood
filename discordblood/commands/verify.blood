@@ -1,0 +1,23 @@
+namespace discordblood
+
+/// Pass the app's hex public key, X-Signature-Ed25519, X-Signature-Timestamp and up to 1 MiB of raw body bytes.
+pub fn verify_interaction(public_key: str, signature: str, timestamp: str, body: [u8]) -> Interaction fails { Error } {
+    let invalid = Error { reason: "invalid interaction signature", status: .Some(401) }
+    if body.len() > (1 << 20) || timestamp.is_empty() || timestamp.len() > 20 { fail invalid }
+    for i in 0..timestamp.len() {
+        if !std.text.is_ascii_digit(timestamp.byte(i)) { fail invalid }
+    }
+    let key: [u8; 32] = [0; 32]
+    let sig: [u8; 64] = [0; 64]
+    if (std.enc.hex_decode(public_key, mut key) ?? 0) != 32 ||
+        (std.enc.hex_decode(signature, mut sig) ?? 0) != 64 {
+        fail invalid
+    }
+    let message = std.bytes.Bytes.with_capacity(timestamp.len() + body.len())
+    message.push_str(timestamp)
+    message.push_bytes(body)
+    if std.crypto.ed25519_verify_bytes(key, message, sig) != .Valid { fail invalid }
+    try {
+        read_interaction(std.text.from_utf8_slice(body)?)?
+    } catch { _ => fail Error { reason: "unreadable HTTP interaction", status: .Some(400) } }
+}
