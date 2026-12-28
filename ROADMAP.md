@@ -192,7 +192,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 - [x] Fetch users by ID and read the bot's own profile
 - [x] Change the bot's username and set or clear its avatar and banner
-- [ ] Fetch avatars, server icons and splashes from the CDN without credentials
+- [x] Fetch avatars, server icons and splashes from the CDN without credentials
 - [x] Read the current OAuth2 authorization with a bearer token
 - [x] Restrict OAuth2 bearer tokens to Discord even when the bot uses a test server
 - [x] Fetch OpenID Connect user info and public keys
