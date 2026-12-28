@@ -160,3 +160,23 @@ test "voice server changes stop after leave, disconnect or a fresh login on this
         }
     }
 }
+
+test "null voice endpoints retire the join generation even without replacement credentials" {
+    provide { std.sys.Clock.Fixed } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let original = b.requests.with { mut q => q.voice_generation }
+        server_dispatch(b, 11, r#"{"guild_id":"4194304","endpoint":null}"#)
+        let .Some(closing) = begin_voice_server_change(b, guild) else { assert false; return }
+        assert closing != original && finish_voice_server_change(b, guild, closing).is_none()
+        move_server(b, 12)
+        let .Some(fresh) = begin_voice_server_change(b, guild) else { assert false; return }
+        assert fresh != closing && finish_voice_server_change(b, guild, closing).is_none()
+        assert finish_voice_server_change(b, guild, fresh).is_some()
+        b.requests.with { mut q =>
+            assert q.voice_generation == fresh && q.pending.is_empty()
+            assert q.joins.get_view(guild) is .Some(join) && join.generation == fresh
+        }
+    }
+}

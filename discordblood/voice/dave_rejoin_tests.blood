@@ -14,7 +14,7 @@ test "voice DAVE rejoins after an invalid commit and welcome across resume" {
         defer peer.close_before(deadline)
         let pending: Option<http.WsConn> = .Some(move conn)
         defer { if move pending is .Some(unused) { unused.abort() } }
-        let backend = TestDave { version: 3, closed: std.sync.Shared.new_mutex<Vec<u16>>([]), reject_group: true }
+        let backend = TestDave { version: 3, closed: std.sync.Shared.new_mutex<Vec<u16>>([]), executed: [8], reject_group: true }
         let transitions = DaveTransitions { active: .Some(1), prepared: 2, pending: .Some(9) }
         let g = VoiceDaveGateway { gateway: disconnected_voice(), backend, version: 3, transitions }
         defer g.close()
@@ -23,15 +23,15 @@ test "voice DAVE rejoins after an invalid commit and welcome across resume" {
             { url => resume_socket(mut pending, url) })?
         assert seen == [.Binary([255, 255, 29, 171, 205, 7]), .Text(r#"{"op":22,"d":{"transition_id":9}}"#), .Text(VOICE_RESUMED)]
         assert g.backend.commits == [(0xabcd, [7])] && g.backend.versions == [2]
-        assert g.transitions.pending.is_none() && g.dave_version().is_none()
+        assert g.transitions.pending.is_none() && g.dave_version().is_none() && !g.dave_ready()
         assert g.next_message(deadline)? == .Some(.Binary([0, 1, 30, 0, 0, 8]))
         assert g.backend.welcomes == [(0, [8])] && g.backend.versions == [2, 2]
-        assert g.backend.prepared.is_empty() && g.backend.executed.is_empty()
+        assert g.backend.prepared.is_empty() && g.backend.executed == [8]
         g.backend.reject_group = false
         assert g.next_message(deadline)? == .Some(.Binary([0, 2, 30, 0, 3, 9]))
-        assert g.backend.prepared == [(3, 2)] && g.dave_version().is_none()
+        assert g.backend.prepared == [(3, 2)] && g.dave_version().is_none() && !g.dave_ready()
         assert g.next_message(deadline)?.is_some()
-        assert g.backend.executed == [3] && g.dave_version() == .Some(2)
+        assert g.backend.executed == [8, 3] && g.dave_version() == .Some(2) && g.dave_ready()
         check_resume_frames(mut peer, deadline, [
             .Text(r#"{"op":7,"d":{"server_id":"123","session_id":"session","token":"old","seq_ack":-1}}"#),
             .Text(r#"{"op":31,"d":{"transition_id":43981}}"#),

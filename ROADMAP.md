@@ -268,7 +268,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [x] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE
 - [x] Handle DAVE transitions when people join or leave
 - [x] Rejoin the group after an invalid MLS commit or welcome
-- [ ] Complete the join only when the requested channel has a secure voice connection
+- [x] Complete the join only when the requested channel has a secure voice connection
 - [x] Resume voice and process missed messages while keeping the UDP connection and DAVE session
 - [ ] Start a fresh join if the session has expired
 - [x] Move channels with a fresh session even if the server address stays the same

@@ -1,0 +1,172 @@
+namespace discordblood
+
+test "secure voice join claims a matching requested pair once and checks every identity" {
+    provide { std.sys.Clock.Fixed } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let r = voice_request()
+        start_voice_join(b)?
+        voice_state(b)
+        assert take_voice_attempt(b, r).is_none()
+        move_server(b, 10)
+        assert take_voice_attempt(b, VoiceJoinRequest { channel_id: Id { value: 8 }, ..r }).is_none()
+        let .Some((id, c)) = take_voice_attempt(b, r) else { assert false; return }
+        assert take_voice_attempt(b, r).is_none() && current_voice_attempt(b, id, c)
+        for field in ["guild", "channel", "user", "session", "endpoint", "token"] {
+            let other = c.clone()
+            match field {
+                "guild" => other.guild_id.value += 1,
+                "channel" => other.channel_id.value += 1,
+                "user" => other.user_id.value += 1,
+                "session" => other.session_id = "other",
+                "endpoint" => other.endpoint = "b.discord.media",
+                _ => other.token = std.Redacted.new("changed"),
+            }
+            assert !current_voice_attempt(b, id, other)
+        }
+        move_server(b, 11)
+        assert current_voice_attempt(b, id, c)
+        move_state(b, 12, 7)
+        assert !current_voice_attempt(b, id, c)
+    }
+}
+
+test "secure voice join rejects a replaced attempt even with identical credentials" {
+    provide { std.sys.Clock.Fixed } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let r = voice_request()
+        start_voice_join(b)?
+        voice_state(b)
+        move_server(b, 10)
+        let .Some((old, c)) = take_voice_attempt(b, r) else { assert false; return }
+        b.request_voice_join(r)?
+        assert !current_voice_attempt(b, old, c)
+        b.requests.with { mut q =>
+            let .Some(item) = next_query(q, Session.new(1, 2, 0), 0) else { assert false; return }
+            query_sent(mut q, item, 0)
+        }
+        voice_event(b, Event { name: "VOICE_STATE_UPDATE", shard: 1, sequence: .Some(11),
+            json: r#"{"guild_id":"4194304","channel_id":"7","user_id":"9","session_id":"abc"}"# }, 2)
+        move_server(b, 12)
+        let .Some((fresh, next)) = take_voice_attempt(b, r) else { assert false; return }
+        assert !current_voice_attempt(b, old, c) && current_voice_attempt(b, fresh, c)
+        assert current_voice_attempt(b, fresh, next)
+        server_dispatch(b, 13, r#"{"guild_id":"4194304","endpoint":null}"#)
+        assert !current_voice_attempt(b, fresh, next)
+        let .Some(id) = begin_voice_server_change(b, r.guild_id) else { assert false; return }
+        assert finish_voice_server_change(b, r.guild_id, id).is_none()
+        assert !current_voice_attempt(b, fresh, next)
+    }
+}
+
+impl VoiceDaveParticipants for TestDave {
+    fn set_local_ssrc(mut backend: Self, ssrc: u32) { assert ssrc == 0x89abcdef }
+    fn add_user(mut backend: Self, user: Id) {}
+    fn remove_user(mut backend: Self, user: Id) {}
+}
+
+impl VoiceDaveEncryptor for TestDave {
+    fn ready_for_audio(b: Self) -> bool { !b.executed.is_empty() }
+    fn encrypt_frame(mut b: Self, ssrc: u32, opus: [u8]) -> Option<Vec<u8>> { .None }
+}
+
+priv fn reply_to_voice_discovery(server: std.os.Fd) -> u16 needs { Io } fails { std.sys.IoError } {
+    if !voice_test_readable(server)? { fail std.sys.io(.TimedOut, "") }
+    let request = std.bytes.Bytes.new()
+    let from = std.sys.Net.recv_from(server, mut request, 74)?.addr
+    assert request.view_of().eq(discovery_request(0x89abcdef).view_of())
+    assert std.sys.Net.send_to(server, from, discovery_reply("203.0.113.10", 4242))? == 74
+    from.port()
+}
+
+test "secure voice join keeps the discovery socket and waits for live transport and DAVE on its own gateway" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for outcome in ["ready", "leave", "transport", "dave"] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let r = voice_request()
+            start_voice_join(b)?
+            voice_state(b)
+            move_server(b, 10)
+            let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+            defer std.sys.Net.close_quiet(move server)
+            let port = std.sys.Net.local_port(server)?
+            let frames = std.bytes.Bytes.new()
+            let ready = voice_ready(BOTH_MODES).replace("192.0.2.1", "127.0.0.1").replace("5000", "$port").replace("4294967295", "2309737967")
+            let speaking = r#"{"op":5,"d":{"user_id":"2","ssrc":7,"speaking":1}}"#
+            for text in [VOICE_HELLO, ready, voice_description(VOICE_XCHACHA), speaking] {
+                http.ws_encode_frame_into(mut frames, true, 1, text, .None)
+            }
+            http.ws_encode_frame_into(mut frames, true, 2, b"\x00\x01\x1e\x00\x00\x42", .None)
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let (conn, peer) = fake_voice_gateway(deadline, frames)?
+            defer peer.close_before(deadline)
+            let pending: Option<http.WsConn> = .Some(move conn)
+            defer { if move pending is .Some(unused) { unused.abort() } }
+            let closed = std.sync.Shared.new_mutex<Vec<u16>>([])
+            defer closed.release_mutex()
+            let spoke = false
+            scope {
+                let responder = fork { try reply_to_voice_discovery(server) }
+                let result = try open_voice_join<TestDave, TransportSpy>(b, r, deadline, { user, channel =>
+                    if user.value != 9 || channel != r.channel_id { return .None }
+                    .Some(TestDave { version: 1, closed: closed.share(), reject_execute: outcome == "dave" })
+                }, { => TransportSpy { accept: outcome != "transport" } }, { update =>
+                    spoke = update.user_id.value == 2 && update.ssrc == 7
+                    if outcome == "leave" { spoke = spoke && (try b.request_voice_leave(r.guild_id)).is_ok() }
+                }, VoiceSinks.new(), { url =>
+                    if url != "wss://a.discord.media/?v=8" { return .Err(Error { reason: "wrong voice server" }) }
+                    let .Some(ws) = std.mem.replace(mut pending, .None) else { return .Err(Error { reason: "duplicate dial" }) }
+                    .Ok(move ws)
+                })
+                let client = responder.join_ok()
+                assert client.is_ok()
+                match move result {
+                    .Ok(.Some(connection)) => {
+                        defer connection.close()
+                        assert outcome == "ready" && connection.gateway.dave_ready() && connection.transport.ready()
+                        assert connection.endpoint == "a.discord.media" && connection.gateway.gateway.session_id == "abc"
+                        assert connection.ssrc == 0x89abcdef && connection.speakers.lookup(7) == .Some(Id { value: 2 })
+                        assert client is .Ok(source) && std.sys.Net.local_port(connection.socket)? == source
+                        let goodbye = std.bytes.Bytes.new()
+                        http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
+                        peer.write_all(goodbye, deadline)?
+                    },
+                    .Ok(.None) => assert false,
+                    .Err(e) => match outcome {
+                        "leave" => assert e.reason == "voice join cancelled",
+                        "transport" => assert e.reason == "voice transport setup failed",
+                        "dave" => assert e.reason == "DAVE transition execution failed",
+                        _ => assert false,
+                    },
+                }
+            }
+            assert spoke == (outcome != "transport")
+            assert closed.with_mutex({ versions => versions.clone() }) == [1]
+        }
+    }
+}
+
+test "secure voice join leaves credentials available for a matching caller before its deadline" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        start_voice_join(b)?
+        voice_state(b)
+        move_server(b, 10)
+        let r = voice_request()
+        for expired in [true, false] {
+            let request = if expired { r } else { VoiceJoinRequest { channel_id: Id { value: 8 }, ..r } }
+            let deadline = if expired { 0 } else { std.sys.Clock.now() + SECOND }
+            let result = try b.complete_voice_join<TestDave, TransportSpy>(request, deadline,
+                { _, _ => .None }, { => TransportSpy {} }, { _ => () })
+            match move result {
+                .Ok(.Some(connection)) => { connection.close(); assert false },
+                .Ok(.None) => assert !expired,
+                .Err(e) => assert expired && e.reason == "voice join timed out",
+            }
+        }
+        assert b.take_voice_credentials(r.guild_id).is_some()
+    }
+}
