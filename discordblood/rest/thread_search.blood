@@ -1,0 +1,88 @@
+namespace discordblood
+
+@derive(Copy)
+pub enum ThreadTagMatch { All, Any }
+
+@derive(Copy)
+pub enum ThreadSearchSort { Relevance, CreationTime, LastMessageTime, ArchiveTime }
+
+@derive(Copy)
+pub enum ThreadSearchOrder { Ascending, Descending }
+
+pub struct ThreadSearch {
+    pub name: str = "",
+    pub slop: Option<u64> = .None,
+    pub min_id: Option<Id> = .None,
+    pub max_id: Option<Id> = .None,
+    pub tags: Vec<Id> = [],
+    pub tag_setting: Option<ThreadTagMatch> = .None,
+    pub archived: Option<bool> = .None,
+    pub sort_by: Option<ThreadSearchSort> = .None,
+    pub sort_order: Option<ThreadSearchOrder> = .None,
+    /// Use 0 for Discord's default or 1 to 25.
+    pub limit: u64 = 0,
+    pub offset: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct ThreadSearchPage {
+    pub threads: Vec<Channel>,
+    pub members: Vec<ThreadMember>,
+    pub has_more: bool,
+    pub first_messages: Vec<Message> = [],
+    pub total_results: u64,
+}
+
+pub fn Bot.search_threads(
+    b: Bot, channel: Id, filters: ThreadSearch = ThreadSearch {},
+) -> SearchResult<ThreadSearchPage> needs { Io } fails { Error } {
+    b.search<ThreadSearchPage>(.ChannelThreads(channel), filters.query()?)?
+}
+
+priv fn ThreadSearch.query(filters: ThreadSearch) -> str fails { Error } {
+    if filters.name.char_count() > 100 { fail Error { reason: "thread search name exceeds 100 characters" } }
+    if filters.tags.len() > 20 { fail Error { reason: "thread search accepts at most 20 tags" } }
+    if filters.limit > 25 { fail Error { reason: "thread search limit exceeds 25" } }
+    if filters.offset > 9975 { fail Error { reason: "thread search offset exceeds 9975" } }
+    let params: Vec<str> = []
+    if !filters.name.is_empty() {
+        let name = "name="
+        std.url.encode_component(mut name, filters.name)
+        params.push(move name)
+    }
+    if filters.slop is .Some(slop) {
+        if slop > 100 { fail Error { reason: "thread search slop exceeds 100" } }
+        params.push("slop=$slop")
+    }
+    if filters.min_id is .Some(id) { params.push("min_id=$id") }
+    if filters.max_id is .Some(id) { params.push("max_id=$id") }
+    let seen: Set<Id> = Set.new()
+    for tag in filters.tags {
+        if !seen.insert(tag) { fail Error { reason: "duplicate tag in thread search" } }
+        params.push("tag=$tag")
+    }
+    if filters.tag_setting is .Some(setting) {
+        params.push(match setting {
+            .All => "tag_setting=match_all",
+            .Any => "tag_setting=match_some",
+        })
+    }
+    if filters.archived is .Some(archived) { params.push("archived=$archived") }
+    if filters.sort_by is .Some(sort) {
+        params.push(match sort {
+            .Relevance => "sort_by=relevance",
+            .CreationTime => "sort_by=creation_time",
+            .LastMessageTime => "sort_by=last_message_time",
+            .ArchiveTime => "sort_by=archive_time",
+        })
+    }
+    if filters.sort_order is .Some(order) {
+        params.push(match order {
+            .Ascending => "sort_order=asc",
+            .Descending => "sort_order=desc",
+        })
+    }
+    if filters.limit > 0 { params.push("limit=${filters.limit}") }
+    if filters.offset > 0 { params.push("offset=${filters.offset}") }
+    std.text.join(params, "&")
+}
