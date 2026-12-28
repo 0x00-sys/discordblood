@@ -1,0 +1,32 @@
+namespace discordblood
+
+/// Discord removes every previous attachment whose ID is missing from keep.
+pub fn Bot.edit_original_response_with_files(
+    b: Bot, i: Interaction, edit: MessageEdit, keep: Vec<Id>, files: Vec<Upload>,
+) -> Message needs { Io } fails { Error } {
+    upload_response_edit(b, i, "@original", edit, keep, files)?
+}
+
+pub fn Bot.create_followup_with_files(
+    b: Bot, i: Interaction, data: MessageSend, files: Vec<Upload>,
+) -> Message needs { Io } fails { Error } {
+    if !data.components_v2.is_empty() || is_v2(data.flags) {
+        fail Error { reason: "cannot create a v2 followup with files" }
+    }
+    let json = response_message(data, files)?
+    upload_interaction(b, i, .Post, interaction_webhook(i), json, files)?.decode<Message>()?
+}
+
+/// Discord removes every previous attachment whose ID is missing from keep.
+pub fn Bot.edit_followup_with_files(
+    b: Bot, i: Interaction, message: Id, edit: MessageEdit, keep: Vec<Id>, files: Vec<Upload>,
+) -> Message needs { Io } fails { Error } {
+    upload_response_edit(b, i, "$message", edit, keep, files)?
+}
+
+priv fn upload_response_edit(
+    b: Bot, i: Interaction, message: str, edit: MessageEdit, keep: Vec<Id>, files: Vec<Upload>,
+) -> Message needs { Io } fails { Error } {
+    let path = "${interaction_webhook(i)}/messages/$message"
+    upload_interaction(b, i, .Patch, path, response_edit(edit, keep, files)?, files)?.decode<Message>()?
+}

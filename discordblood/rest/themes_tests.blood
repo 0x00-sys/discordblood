@@ -1,0 +1,85 @@
+namespace discordblood
+
+test "shared themes send alone with safe mentions and round trip through MessageSend" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/channels/3/messages", 200,
+            r#"{"id":"4","channel_id":"3","shared_client_theme":{"colors":["5865F2","7258f2","9858F2","BE58F2","E558F2"],"gradient_angle":360,"base_mix":100,"base_theme":4}}"#)
+        let theme = SharedClientTheme {
+            colors: ["5865F2", "7258f2", "9858F2", "BE58F2", "E558F2"], gradient_angle: 360, base_mix: 100,
+            base_theme: .Some(BASE_THEME_MIDNIGHT),
+        }
+        let data = MessageSend { shared_client_theme: .Some(theme.clone()) }
+        let message = b.create_message(Id { value: 3 }, data)?
+        assert message.shared_client_theme == .Some(theme.clone())
+        let sent = http.ClientStubCtrl.requests()
+        let .Json { data: body } = sent[0].body else { assert false; return }
+        assert body == r#"{"tts":false,"enforce_nonce":false,"shared_client_theme":{"colors":["5865F2","7258f2","9858F2","BE58F2","E558F2"],"gradient_angle":360,"base_mix":100,"base_theme":4},"allowed_mentions":{"parse":[],"replied_user":false}}"#
+        assert std.json.decode<MessageSend>(body)?.shared_client_theme == .Some(theme)
+        assert !std.json.encode(MessageSend {}).contains("shared_client_theme")
+    }
+}
+
+test "shared themes keep zero values and explicit mentions in multipart messages" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/channels/3/messages", 200, r#"{"id":"4","channel_id":"3"}"#)
+        let data = MessageSend {
+            content: "<@7>", allowed_mentions: AllowedMentions { users: [Id { value: 7 }] },
+            shared_client_theme: .Some(SharedClientTheme { colors: ["000000"] }),
+        }
+        let _ = b.create_message_with_files(Id { value: 3 }, data, [Upload { filename: "note.txt", data: [97] }])?
+        let sent = http.ClientStubCtrl.requests()
+        let .Bytes { data: bytes } = sent[0].body else { assert false; return }
+        let body = std.text.from_utf8(bytes)?
+        assert body.contains(r#""shared_client_theme":{"colors":["000000"],"gradient_angle":0,"base_mix":0}"#)
+        assert body.contains(r#""allowed_mentions":{"parse":[],"users":["7"],"replied_user":false}"#)
+    }
+}
+
+test "shared themes reject invalid colors, angles, mixes and base themes before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        for theme in [
+            SharedClientTheme { colors: [] },
+            SharedClientTheme { colors: Vec.filled(6, "abcdef") },
+            SharedClientTheme { colors: ["123456", "ab12G0"] },
+            SharedClientTheme { colors: ["#abcdef"] },
+            SharedClientTheme { colors: ["abc"] },
+            SharedClientTheme { colors: ["abcdef"], gradient_angle: 361 },
+            SharedClientTheme { colors: ["abcdef"], base_mix: 101 },
+            SharedClientTheme { colors: ["abcdef"], base_theme: .Some(5) },
+        ] {
+            let data = MessageSend { shared_client_theme: .Some(theme.clone()) }
+            assert (try b.create_message(Id { value: 3 }, data)).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "shared themes cannot be sent with v2 components, webhooks or interaction replies" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        let token = std.Redacted.new("fake.token")
+        let files: Vec<Upload> = [Upload { filename: "note.txt", data: [97] }]
+        let data = MessageSend { content: "hi", shared_client_theme: .Some(SharedClientTheme { colors: ["abcdef"] }) }
+        assert (try b.respond(i, data)).is_err()
+        assert (try b.respond_with_files(i, data, files)).is_err()
+        assert (try b.create_followup(i, data)).is_err()
+        assert (try b.execute_webhook(i.id, token, data)).is_err()
+        assert (try b.execute_webhook_with_files(i.id, token, data, files)).is_err()
+        data.content = ""
+        data.components_v2 = [v2_text("hi")]
+        assert (try b.create_message(i.id, data)).is_err()
+        data.components_v2 = []
+        data.flags = .Some(MESSAGE_IS_COMPONENTS_V2)
+        data.components = [ActionRow { components: .Buttons([Button { label: "Go", custom_id: "go" }]) }]
+        assert (try b.create_message_with_files(i.id, data, files)).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}

@@ -110,6 +110,7 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
             let ch = std.json.decode<Channel>(e.json)?
             cache_channel(mut c, e.shard, ch.guild_id, ch)
         },
+        "CHANNEL_PINS_UPDATE" => cache_pins(mut c, e)?,
         "THREAD_CREATE" | "THREAD_UPDATE" | "THREAD_DELETE" | "CHANNEL_DELETE" => cache_thread_event(mut c, e)?,
         "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
             let change = std.json.decode<RoleChange>(e.json)?

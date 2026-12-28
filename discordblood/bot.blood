@@ -12,6 +12,8 @@ pub struct Options {
     pub shard_ids: Option<Vec<u64>> = .None,
     /// Ask for individually compressed zlib payloads.
     pub compress: bool = false,
+    /// Member count above which Discord limits offline members at login. Accepts 50 to 250. Discord defaults to 50.
+    pub large_threshold: Option<u64> = .None,
     /// How many handlers can run at once. Each worker and shard keeps a thread, and Blood has about 256.
     pub workers: u64 = 16,
     /// How many events may wait for a worker. When it is full, shards stop reading, and nothing is lost.
@@ -132,6 +134,9 @@ priv fn selected_shards(options: Options) -> Vec<u64> fails { Error } {
 @inline
 priv fn Bot.run_workers(b: Bot, work: (u64) -> ()) needs { Io, std.sys.Stdio } fails { Error } {
     let ids = b.selected.clone()?
+    if b.options.large_threshold is .Some(n) && (n < 50 || n > 250) {
+        fail Error { reason: "large server threshold must be between 50 and 250" }
+    }
     let g = b.gateway()?
     let count = if b.options.shards == 0 { std.num.max(g.shards, 1) } else { b.options.shards }
     let local = if ids.is_empty() { count } else { ids.len() }

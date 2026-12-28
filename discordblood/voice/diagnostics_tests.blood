@@ -1,0 +1,51 @@
+namespace discordblood
+
+test "voice waits for 50 unknown packets per SSRC and resets on success" {
+    let d = VoiceDiagnostics.new()
+    for _ in 0..49 {
+        assert d.dropped(1, .UnknownSpeaker, 0).is_none()
+        assert d.dropped(2, .UnknownSpeaker, 0).is_none()
+    }
+    d.decrypted(1)
+    assert d.dropped(2, .UnknownSpeaker, 0) == .Some(VoiceDropReport { ssrc: 2, reason: .UnknownSpeaker, packets: 50 })
+    for _ in 0..49 { assert d.dropped(1, .UnknownSpeaker, 0).is_none() }
+    assert d.dropped(1, .UnknownSpeaker, 0) == .Some(VoiceDropReport { ssrc: 1, reason: .UnknownSpeaker, packets: 50 })
+    for _ in 0..50 { assert d.dropped(1, .UnknownSpeaker, SECOND).is_none() }
+    assert d.dropped(1, .UnknownSpeaker, 10 * SECOND) == .Some(VoiceDropReport { ssrc: 1, reason: .UnknownSpeaker, packets: 51 })
+}
+
+test "voice decryption failures report immediately and independently of unknown speakers" {
+    let d = VoiceDiagnostics.new()
+    let first = VoiceDropReport { ssrc: 1, reason: .DecryptionFailed, packets: 1 }
+    assert d.dropped(1, .DecryptionFailed, 0) == .Some(first)
+    assert d.dropped(2, .DecryptionFailed, 0) == .Some(VoiceDropReport { ssrc: 2, reason: .DecryptionFailed, packets: 1 })
+    for _ in 0..49 { assert d.dropped(1, .UnknownSpeaker, 0).is_none() }
+    assert d.dropped(1, .UnknownSpeaker, 0) == .Some(VoiceDropReport { ssrc: 1, reason: .UnknownSpeaker, packets: 50 })
+    assert d.dropped(1, .DecryptionFailed, 10 * SECOND - 1).is_none()
+    assert d.dropped(1, .DecryptionFailed, 10 * SECOND) == .Some(VoiceDropReport { packets: 2, ..first })
+    d.decrypted(1)
+    assert d.dropped(1, .DecryptionFailed, 10 * SECOND) == .Some(first)
+}
+
+test "voice limits reports across SSRC churn and resets on a fresh session" {
+    let d = VoiceDiagnostics.new()
+    for i in 1..=8 {
+        assert d.dropped(i.to_u32(), .DecryptionFailed, i).is_some()
+        d.decrypted(i.to_u32())
+    }
+    for i in 1..=1025 { assert d.dropped(i.to_u32(), .DecryptionFailed, 10 * SECOND).is_none() }
+    assert d.streams.len() == 1024
+    assert !d.streams.contains(1)
+    assert d.dropped(1025, .DecryptionFailed, 10 * SECOND + 1) == .Some(VoiceDropReport { ssrc: 1025, reason: .DecryptionFailed, packets: 2 })
+    assert d.dropped(2, .DecryptionFailed, 10 * SECOND + 1).is_none()
+    d.reset()
+    assert d.streams.is_empty()
+    assert d.dropped(2, .DecryptionFailed, 0) == .Some(VoiceDropReport { ssrc: 2, reason: .DecryptionFailed, packets: 1 })
+}
+
+test "voice report cooldowns do not wrap near the clock limit" {
+    let d = VoiceDiagnostics.new()
+    assert d.dropped(std.u32.MAX, .DecryptionFailed, std.u64.MAX - 1).is_some()
+    assert d.dropped(std.u32.MAX, .DecryptionFailed, std.u64.MAX).is_none()
+    assert d.dropped(std.u32.MAX, .DecryptionFailed, 0).is_none()
+}

@@ -1,0 +1,57 @@
+namespace autocomplete
+
+fn pet_event(kind: u64, options: str) -> discordblood.Event {
+    let data = "{\"id\":\"4\",\"type\":1,\"name\":\"pet\",\"options\":$options}"
+    discordblood.Event {
+        shard: 0, name: "INTERACTION_CREATE",
+        json: "{\"id\":\"1\",\"application_id\":\"2\",\"guild_id\":\"3\",\"type\":$kind,\"token\":\"fake\",\"data\":$data}",
+    }
+}
+
+test "pet offers all values for an empty prefix and none for an unknown option" {
+    let animals = suggestions("animal", "")
+    assert animals.len() == 3
+    assert animals[0].value is .Text("cat") && animals[1].value is .Text("dog") && animals[2].value is .Text("rabbit")
+    assert suggestions("other", "").is_empty()
+}
+
+test "pet suggests matches only for the focused option in the registered server and command" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(.empty()) } {
+        let bot = discordblood.Bot.new("test", discordblood.Options { intents: 0 })
+        defer bot.close()
+        http.ClientStubCtrl.on_post("/api/v10/interactions/1/fake/callback", 204, "")
+        let guild = discordblood.Id { value: 3 }
+        let id = discordblood.Id { value: 4 }
+        let color = pet_event(4, r#"[{"type":3,"name":"color","value":"B","focused":true}]"#)
+        answer(bot, color, id, id)
+        answer(bot, color, guild, guild)
+        assert http.ClientStubCtrl.request_count() == 0
+        answer(bot, color, guild, id)
+        answer(bot, pet_event(4, r#"[
+            {"type":3,"name":"color","value":"black"},
+            {"type":3,"name":"animal","value":"c","focused":true}
+        ]"#), guild, id)
+        answer(bot, pet_event(4, r#"[{"type":3,"name":"animal","value":"z","focused":true}]"#), guild, id)
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 3
+        assert requests[0].body == .Json { data: r#"{"type":8,"data":{"choices":[{"name":"black","value":"black"},{"name":"brown","value":"brown"}]}}"# }
+        assert requests[1].body == .Json { data: r#"{"type":8,"data":{"choices":[{"name":"cat","value":"cat"}]}}"# }
+        assert requests[2].body == .Json { data: r#"{"type":8,"data":{"choices":[]}}"# }
+    }
+}
+
+test "pet replies privately and rejects free text outside the suggestions" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(.empty()) } {
+        let bot = discordblood.Bot.new("test", discordblood.Options { intents: 0 })
+        defer bot.close()
+        http.ClientStubCtrl.on_post("/api/v10/interactions/1/fake/callback", 204, "")
+        let guild = discordblood.Id { value: 3 }
+        let id = discordblood.Id { value: 4 }
+        answer(bot, pet_event(2, r#"[{"type":3,"name":"animal","value":"cat"},{"type":3,"name":"color","value":"black"}]"#), guild, id)
+        answer(bot, pet_event(2, r#"[{"type":3,"name":"animal","value":"@everyone"},{"type":3,"name":"color","value":"black"}]"#), guild, id)
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 2
+        assert requests[0].body is .Json { data } && data.contains("You picked a black cat.") && data.contains(r#""flags":64"#)
+        assert requests[1].body is .Json { data } && data.contains("from the suggestions") && !data.contains("@everyone")
+    }
+}

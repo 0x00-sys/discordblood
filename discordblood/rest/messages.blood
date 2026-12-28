@@ -28,6 +28,7 @@ pub struct MessageSend {
     pub sticker_ids: Vec<Id> = [],
     pub message_reference: Option<MessageReference> = .None,
     pub poll: Option<PollCreate> = .None,
+    pub shared_client_theme: Option<SharedClientTheme> = .None,
     pub allowed_mentions: AllowedMentions = AllowedMentions {},
 }
 
@@ -54,6 +55,11 @@ priv fn is_v2(flags: Option<u64>) -> bool {
 
 priv fn check_message_send(data: MessageSend, files: Vec<Upload> = [], interaction: bool = false) fails { Error } {
     let v2 = !data.components_v2.is_empty() || is_v2(data.flags)
+    if data.shared_client_theme is .Some(theme) {
+        if v2 { fail Error { reason: "v2 messages cannot include a shared theme" } }
+        if interaction { fail Error { reason: "interaction messages cannot include a shared theme" } }
+        check_theme(theme)?
+    }
     if v2 {
         if !data.content.is_empty() || !data.embeds.is_empty() || !data.sticker_ids.is_empty() || data.poll.is_some() {
             fail Error { reason: "v2 messages cannot include content, embeds, stickers or a poll" }
@@ -105,6 +111,7 @@ priv struct SendPayload {
     @std.Json(omit_empty) sticker_ids: Vec<Id> = [],
     @std.Json(omit_empty) message_reference: Option<MessageReference> = .None,
     @std.Json(omit_empty) poll: Option<PollCreate> = .None,
+    @std.Json(omit_empty) shared_client_theme: Option<SharedClientTheme> = .None,
     allowed_mentions: AllowedMentions = AllowedMentions {},
 }
 
@@ -120,7 +127,8 @@ priv fn send_payload(data: MessageSend) -> SendPayload {
         content: data.content.clone(), embeds: data.embeds.clone(), components: message_components(data.components, data.components_v2),
         tts: data.tts, nonce: data.nonce.clone(), enforce_nonce: data.enforce_nonce,
         flags: v2_flags(data.flags, !data.components_v2.is_empty()), sticker_ids: data.sticker_ids.clone(),
-        message_reference: data.message_reference.clone(), poll: data.poll.clone(), allowed_mentions: data.allowed_mentions.clone(),
+        message_reference: data.message_reference.clone(), poll: data.poll.clone(),
+        shared_client_theme: data.shared_client_theme.clone(), allowed_mentions: data.allowed_mentions.clone(),
     }
 }
 
@@ -147,7 +155,8 @@ impl std.Json for MessageSend {
         let message = MessageSend {
             content: data.content, embeds: data.embeds, tts: data.tts, nonce: data.nonce,
             enforce_nonce: data.enforce_nonce, flags: data.flags, sticker_ids: data.sticker_ids,
-            message_reference: data.message_reference, poll: data.poll, allowed_mentions: data.allowed_mentions,
+            message_reference: data.message_reference, poll: data.poll, shared_client_theme: data.shared_client_theme,
+            allowed_mentions: data.allowed_mentions,
         }
         if is_v2(data.flags) { message.components_v2 = data.components }
         else { message.components = legacy_rows(data.components, at)? }
