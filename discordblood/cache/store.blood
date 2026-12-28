@@ -108,6 +108,14 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
         },
         "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
             let ch = std.json.decode<Channel>(e.json)?
+            if e.name == "CHANNEL_UPDATE" && ch.guild_id.is_some() && ch.permission_overwrites.is_empty() &&
+                c.entries.get_view(.Channel(ch.id)) is .Some(old) && old.shard == e.shard && old.guild == ch.guild_id &&
+                std.json.Cursor.new(e.json).get_field("permission_overwrites")?.is_none() {
+                let previous = std.json.decode<Channel>(old.json)?
+                if (previous.flags & CHANNEL_OBFUSCATED) == (ch.flags & CHANNEL_OBFUSCATED) {
+                    ch.permission_overwrites = move previous.permission_overwrites
+                }
+            }
             cache_channel(mut c, e.shard, ch.guild_id, ch)
         },
         "CHANNEL_PINS_UPDATE" => cache_pins(mut c, e)?,
@@ -121,6 +129,8 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
             cache_remove(mut c, .Role(change.role_id))
         },
         "MESSAGE_CREATE" | "MESSAGE_UPDATE" => cache_message(mut c, e)?,
+        "MESSAGE_REACTION_ADD" | "MESSAGE_REACTION_REMOVE" |
+        "MESSAGE_REACTION_REMOVE_EMOJI" | "MESSAGE_REACTION_REMOVE_ALL" => cache_reaction(mut c, e)?,
         "MESSAGE_DELETE" => {
             let m = std.json.decode<MessageDelete>(e.json)?
             cache_remove(mut c, .Message(m.id))

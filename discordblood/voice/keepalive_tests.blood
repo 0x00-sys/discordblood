@@ -1,0 +1,94 @@
+namespace discordblood
+
+test "voice UDP keepalives wrap the little endian counter and skip missed intervals" {
+    let k = VoiceKeepalive { deadline: .Some(SECOND), sequence: std.u64.MAX }
+    assert keepalive_packet(mut k, SECOND - 1).is_none()
+    let .Some(last) = keepalive_packet(mut k, SECOND) else { assert false; return }
+    assert last.view_of().eq(b"\xff\xff\xff\xff\xff\xff\xff\xff")
+    let .Some(first) = keepalive_packet(mut k, 20 * SECOND) else { assert false; return }
+    assert first.view_of().eq(b"\x00\x00\x00\x00\x00\x00\x00\x00")
+    assert k.wake_at() == .Some(25 * SECOND)
+    assert keepalive_packet(mut k, 20 * SECOND).is_none()
+    k.sequence = 0x0102030405060708
+    let .Some(next) = keepalive_packet(mut k, std.u64.MAX - 1) else { assert false; return }
+    assert next.view_of().eq(b"\x08\x07\x06\x05\x04\x03\x02\x01")
+    assert k.wake_at() == .Some(std.u64.MAX)
+}
+
+test "voice UDP keepalives send immediately and every five seconds on the discovery socket" {
+    provide { std.sys.Host } {
+        let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move server)
+        std.sys.Net.set_nonblocking(server, true)?
+        let client = std.sys.dial_udp(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+        defer std.sys.Net.close_quiet(move client)
+        let local = std.sys.SocketAddr.localhost(std.sys.Net.local_port(client)?)
+        assert std.sys.Net.send_to(server, local, discovery_reply("203.0.113.10", 4242))? == 74
+        let _ = discover_voice_address(client, 0x89abcdef, SECOND)?
+        let packet = std.bytes.Bytes.new()
+        assert std.sys.Net.recv_from(server, mut packet, 74)?.addr == local
+        let k = VoiceKeepalive.new()
+        assert k.wake_at().is_none()
+        let s = k.opened(client, SECOND)
+        assert k.wake_at() == .Some(SECOND)
+        assert k.tick(s, SECOND).is_none()
+        packet.clear()
+        assert std.sys.Net.recv_from(server, mut packet, 8)?.addr == local
+        assert packet.view_of().eq(b"\x00\x00\x00\x00\x00\x00\x00\x00")
+        assert k.wake_at() == .Some(6 * SECOND)
+        assert k.tick(s, 6 * SECOND - 1).is_none()
+        packet.clear()
+        assert (try std.sys.Net.recv_from(server, mut packet, 8)) is .Err(std.sys.IoError { kind: .WouldBlock, .. })
+        assert k.tick(s, 6 * SECOND).is_none()
+        assert std.sys.Net.recv_from(server, mut packet, 8)?.addr == local
+        assert packet.view_of().eq(b"\x01\x00\x00\x00\x00\x00\x00\x00")
+
+        let replacement = std.sys.dial_udp(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+        defer std.sys.Net.close_quiet(move replacement)
+        let next = k.opened(replacement, 7 * SECOND)
+        assert keepalive_write_failed(mut k, s).is_none()
+        assert k.tick(s, 7 * SECOND).is_none()
+        assert k.tick(next, 7 * SECOND).is_none()
+        packet.clear()
+        assert std.sys.Net.recv_from(server, mut packet, 8)?.addr.port() == std.sys.Net.local_port(replacement)?
+        assert packet.view_of().eq(b"\x00\x00\x00\x00\x00\x00\x00\x00")
+    }
+}
+
+test "a voice UDP write failure requests one fresh join only for the current socket" {
+    provide { std.sys.Host } {
+        let unconnected = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move unconnected)
+        let k = VoiceKeepalive.new()
+        let old = k.opened(unconnected, 0)
+        let current = k.opened(unconnected, SECOND)
+        assert k.tick(old, SECOND).is_none()
+        assert keepalive_write_failed(mut k, old).is_none()
+        k.closed(old)
+        assert k.wake_at() == .Some(SECOND)
+        assert k.tick(current, SECOND) == .Some(.Rejoin)
+        assert k.wake_at().is_none()
+        assert k.tick(current, 6 * SECOND).is_none()
+        assert keepalive_write_failed(mut k, current).is_none()
+    }
+}
+
+test "voice UDP keepalives ignore a different socket with the same generation and stop on close" {
+    provide { std.sys.Host } {
+        let first = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move first)
+        let second = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move second)
+        let other = VoiceKeepalive.new()
+        let stale = other.opened(first, 0)
+        let k = VoiceKeepalive.new()
+        let current = k.opened(second, 0)
+        assert k.tick(stale, 0).is_none()
+        assert keepalive_write_failed(mut k, stale).is_none()
+        assert k.wake_at() == .Some(0)
+        k.closed(current)
+        assert k.wake_at().is_none()
+        assert k.tick(current, 0).is_none()
+        assert keepalive_write_failed(mut k, current).is_none()
+    }
+}

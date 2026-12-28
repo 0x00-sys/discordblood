@@ -1,0 +1,58 @@
+namespace discordblood
+
+/// Create bots with [[IdentifyLimiter.bot]] to share Identify limits across runs and shard selections.
+pub struct IdentifyLimiter {
+    buckets: std.sync.Shared<std.sync.Mutex<Vec<IdentifyBucket>>>,
+}
+
+pub fn IdentifyLimiter.new() -> IdentifyLimiter {
+    IdentifyLimiter { buckets: std.sync.Shared.new_mutex<Vec<IdentifyBucket>>([]) }
+}
+
+pub fn IdentifyLimiter.close(move limiter: IdentifyLimiter) { limiter.buckets.release_mutex() }
+
+@derive(Copy, Eq)
+priv struct IdentifyKey { token_hash: [u8; 32], pace: u64, bucket: u64 }
+
+@derive(Copy)
+priv struct IdentifyBucket {
+    key: IdentifyKey,
+    // None keeps the bucket busy until the write returns.
+    next: Option<u64> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum IdentifyResult { Wait(u64), Sent(u64), Failed }
+
+priv fn begin_identify(mut buckets: Vec<IdentifyBucket>, key: IdentifyKey, now: u64) -> Option<u64> {
+    buckets.retain { b => if b.next is .Some(at) { at > now } else { true } }
+    let wait = now
+    for b in buckets {
+        if b.key.token_hash != key.token_hash { continue }
+        // A different max_concurrency can put the same shard in another bucket.
+        if b.key.pace == key.pace && b.key.bucket != key.bucket { continue }
+        wait = std.num.max(wait, b.next ?? now.saturating_add(250 * MS))
+    }
+    if wait > now { return .Some(wait) }
+    buckets.push(IdentifyBucket { key })
+    .None
+}
+
+priv fn try_identify(b: Bot, shard: u64, pace: u64, write: () -> bool) -> IdentifyResult needs { std.sys.Clock } {
+    let token = b.token.expose()
+    let key = IdentifyKey { token_hash: std.hash.blake3(token), pace, bucket: shard % pace }
+    let wait = b.logins.buckets.with_mutex { mut buckets => begin_identify(mut buckets, key, std.sys.Clock.now()) }
+    if wait is .Some(at) { return .Wait(at) }
+    let ok = write()
+    let sent = std.sys.Clock.now()
+    // Discord may receive even a failed write. Allow 250 ms for delivery beyond the five seconds.
+    b.logins.buckets.with_mutex { mut buckets =>
+        for item in mut buckets {
+            if item.key == key {
+                item.next = .Some(sent.saturating_add(5250 * MS))
+                break
+            }
+        }
+    }
+    if ok { .Sent(sent) } else { .Failed }
+}

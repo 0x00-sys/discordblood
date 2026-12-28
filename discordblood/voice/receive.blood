@@ -1,0 +1,75 @@
+namespace discordblood
+
+/// Keep one per voice session, including resumes.
+pub struct VoiceOpusReceiver {
+    priv wire: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv diagnostics: VoiceDiagnostics = VoiceDiagnostics.new(),
+}
+
+@derive(Copy, Eq, Show)
+pub enum VoiceReceiveStep {
+    NotReady,
+    Closed,
+    WouldBlock,
+    Ignored,
+    Dropped(Option<VoiceDropReport>),
+    Delivered,
+}
+
+pub fn VoiceOpusReceiver.new() -> VoiceOpusReceiver { VoiceOpusReceiver {} }
+
+priv fn needs_dave(media: [u8], dave_version: Option<u16>) -> bool fails { VoiceDropReason } {
+    // Discord can synthesize this exact silence frame outside DAVE.
+    if media.eq(b"\xf8\xff\xfe") { return false }
+    if dave_version != .Some(0) { return true }
+    if !std.bytes.ends_with(media, b"\xfa\xfa") { return false }
+    // The supplemental size includes the size byte and both marker bytes.
+    if media.len() < 3 { fail .DecryptionFailed }
+    let size = media[media.len() - 3].to_u64()
+    if size < 3 || size > media.len() { fail .DecryptionFailed }
+    true
+}
+
+priv fn decrypt_opus<B: ?Discard + VoiceTransportBackend>(
+    mut session: VoiceTransportSession<B>, packet: VoiceRtpPacket, speakers: VoiceSpeakers,
+    decrypt: (Id, [u8]) -> Option<Vec<u8>>, dave_version: Option<u16>) -> VoiceOpusPacket fails { VoiceDropReason } {
+    let .Some(media) = session.open(packet) else { fail .DecryptionFailed }
+    let .Some(user_id) = speakers.lookup(packet.ssrc) else { fail .UnknownSpeaker }
+    let opus = if needs_dave(media, dave_version)? {
+        let .Some(frame) = decrypt(user_id, media) else { fail .DecryptionFailed }
+        if frame.is_empty() || frame == media { fail .DecryptionFailed }
+        move frame
+    } else {
+        move media
+    }
+    VoiceOpusPacket { user_id, ssrc: packet.ssrc, sequence: packet.sequence, timestamp: packet.timestamp, opus }
+}
+
+/// Read one datagram from the connected discovery socket. Delivery waits for queue space.
+/// Pass the current local protocol version. Only Some(0) allows unmarked Opus through before an upgrade.
+/// Return only decrypted Opus from the DAVE transform. Return None on failure or missing keys.
+pub fn VoiceOpusReceiver.read<B: ?Discard + VoiceTransportBackend>(
+    mut r: VoiceOpusReceiver, socket: std.os.Fd, mut session: VoiceTransportSession<B>,
+    speakers: VoiceSpeakers, queues: VoiceOpusQueues, decrypt: (Id, [u8]) -> Option<Vec<u8>>,
+    dave_version: Option<u16> = .None) -> VoiceReceiveStep
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let .Some(incoming) = queues.incoming else { return .Closed }
+    if incoming.is_closed() { return .Closed }
+    if !session.ready() { return .NotReady }
+    r.wire.clear()
+    let _ = std.sys.Net.recv_from(socket, mut r.wire, 2048) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return .WouldBlock,
+        e => {
+            if e.kind is .Other { code } && code == std.os.EMSGSIZE { return .Ignored }
+            fail e
+        },
+    }
+    let .Some(packet) = VoiceRtpPacket.parse(r.wire) else { return .Ignored }
+    if packet.payload_type != 0x78 { return .Ignored }
+    let audio = decrypt_opus(mut session, packet, speakers, decrypt, dave_version) catch {
+        reason => return .Dropped(r.diagnostics.dropped(packet.ssrc, reason, std.sys.Clock.now()))
+    }
+    r.diagnostics.decrypted(packet.ssrc)
+    if queues.deliver(move audio).is_err() { return .Closed }
+    .Delivered
+}

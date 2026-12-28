@@ -1,7 +1,7 @@
 namespace discordblood
 
 @derive(Copy, Eq)
-priv enum QueryKind { Members, AllMembers, ChannelInfo, VoiceJoin(u64), VoiceLeave(u64) }
+priv enum QueryKind { Members, AllMembers, ChannelInfo, SoundboardSounds, VoiceJoin(u64), VoiceLeave(u64) }
 
 priv struct GatewayQuery { guild: Id, kind: QueryKind, frame: str }
 
