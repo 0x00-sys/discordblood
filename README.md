@@ -86,7 +86,7 @@ For a context menu command, set `kind` to `discordblood.COMMAND_USER` or `discor
 ## What works
 
 - IDs: `discordblood.Id.parse("155361364909621248")?` reads a snowflake. `id.created_at_ms()` gives its Unix creation time in milliseconds.
-- Gateway: login, heartbeats, resume, reconnect, sharding
+- Gateway: login, heartbeats, resume, reconnect, sharding and optional zlib payload compression (`Options.compress`)
 - Events: a bounded queue and a fixed number of workers
 - REST: sending and editing messages with embeds, interaction replies, requests by path, rate limits
 

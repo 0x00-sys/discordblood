@@ -1,0 +1,30 @@
+namespace discordblood
+
+test "identify requests payload compression only when enabled" {
+    let s = Session.new(0, 1, 0)
+    assert s.identify(token()).contains(r#""compress":false"#)
+    assert s.identify(token(), true).contains(r#""compress":true"#)
+}
+
+test "text and independently compressed gateway payloads can alternate" {
+    let s = Session.new(0, 1, 0)
+    s.opened(0)
+    assert get(mut s, HELLO, 0) == .Identify
+    let bytes = std.compress.deflate.deflate_zlib(std.bytes.of_str(READY))
+    let .Some(frame) = inflate_payload(bytes, READY.len()) else { assert false; return }
+    assert get(mut s, frame, 1) is .Dispatch { name: "READY", .. }
+    assert get(mut s, ACK, 2) == .Nothing
+    let message = std.compress.deflate.deflate_zlib(b"{\"op\":0,\"s\":2,\"t\":\"NEW_EVENT\",\"d\":4}")
+    let .Some(next) = inflate_payload(message, MAX_PAYLOAD) else { assert false; return }
+    assert get(mut s, next, 3) == .Dispatch { name: "NEW_EVENT", json: "4" }
+}
+
+test "compressed payloads reject excess output, invalid UTF-8, truncation and bad checksums" {
+    let bytes = std.compress.deflate.deflate_zlib(std.bytes.of_str(READY))
+    assert inflate_payload(bytes, READY.len() - 1).is_none()
+    assert inflate_payload(std.compress.deflate.deflate_zlib([255u8]), 1).is_none()
+    assert inflate_payload(bytes[0..bytes.len() - 1], MAX_PAYLOAD).is_none()
+    let last = bytes.len() - 1
+    bytes[last] = bytes[last] ^ 1
+    assert inflate_payload(bytes, MAX_PAYLOAD).is_none()
+}

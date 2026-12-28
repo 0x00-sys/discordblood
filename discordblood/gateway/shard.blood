@@ -86,7 +86,7 @@ priv fn connect_once(b: Bot, mut s: Session, mut held: Option<Event>, url: str, 
     let any = b.options.allow_any_server
     let config = http.WsDialConfig {
         allow_insecure: any, allow_private_ips: any,
-        client: http.WsClientConfig { max_frame_bytes: 64 << 20, max_message_bytes: 64 << 20 },
+        client: http.WsClientConfig { max_frame_bytes: MAX_PAYLOAD, max_message_bytes: MAX_PAYLOAD },
     }
     let target = "${base.strip_suffix("/") ?? base.clone()}/?v=10&encoding=json"
     let conn = http.WsConn.connect(target, [], .None, config) catch {
@@ -118,7 +118,7 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Event>, mut conn: http.Ws
         }
         if login_at is .Some(at) && now >= at {
             login_at = .None
-            if !say(mut conn, s.identify(b.token)) { return .Lost("could not send Identify") }
+            if !say(mut conn, s.identify(b.token, b.options.compress)) { return .Lost("could not send Identify") }
         }
         if s.ready && next_presence(b, mut presence, now) is .Some(frame) {
             if !say(mut conn, frame) { return .Lost("could not update presence") }
@@ -142,6 +142,11 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Event>, mut conn: http.Ws
         }
         let text = match move event {
             .Message(.Text(t)) => t,
+            .Message(.Binary(bytes)) => {
+                if !b.options.compress { return .Lost("unexpected binary payload") }
+                let .Some(frame) = inflate_payload(bytes, MAX_PAYLOAD) else { return .Lost("invalid compressed payload") }
+                frame
+            },
             .Closed(.Clean(.Status { code, .. })) => return .Closed(code.to_u64()),
             .Closed(.Clean(.NoStatus)) => return .Lost("gateway closed without a code"),
             .Closed(.Abnormal) => return .Lost("connection lost without a close frame"),
