@@ -1,0 +1,24 @@
+namespace discordblood
+
+test "snowflake creation time ignores the worker and sequence bits" {
+    assert Id.parse("155361364909621248")?.created_at_ms() == 1457111435869
+    assert Id.parse("4194303")?.created_at_ms() == 1420070400000
+    assert Id.parse("4194304")?.created_at_ms() == 1420070400001
+}
+
+test "IDs keep all 64 bits as numbers and serialize as strings" {
+    let id = Id { value: std.u64.MAX }
+    assert "$id" == "18446744073709551615"
+    assert std.json.encode(id) == "\"18446744073709551615\""
+    assert std.json.decode<Vec<Id>>("[0, \"18446744073709551615\", 18446744073709551615]")? == [Id { value: 0 }, id, id]
+}
+
+test "malformed and overflowing IDs fail" {
+    for text in ["", "+1", "-1", " 1", "01", "1.5", "1e2", "18446744073709551616"] {
+        assert (try Id.parse(text)).is_err()
+        assert (try std.json.decode<Id>(std.json.encode(text))).is_err()
+    }
+    for text in ["null", "false", "-1", "1.5", "18446744073709551616"] {
+        assert (try std.json.decode<Id>(text)).is_err()
+    }
+}
