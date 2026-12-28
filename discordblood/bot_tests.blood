@@ -29,6 +29,25 @@ test "invalid shard selections fail before discovery or queueing" {
     }
 }
 
+test "only large server thresholds from 50 through 250 reach gateway discovery" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for n in [0u64, 49, 251] {
+            let b = Bot.new("test", Options { intents: 0, large_threshold: .Some(n) })
+            defer b.close()
+            let .Err(e) = try b.run({ _ => () }) else { assert false; return }
+            assert e.reason == "large server threshold must be between 50 and 250"
+        }
+        assert http.ClientStubCtrl.requests().is_empty()
+        for n in [50u64, 250] {
+            http.ClientStubCtrl.on_get("/api/v10/gateway/bot", 200, r#"{"url":"invalid"}"#)
+            let b = Bot.new("test", Options { intents: 0, workers: 1, large_threshold: .Some(n) })
+            defer b.close()
+            let .Err(e) = try b.run_batches({ _ => () }) else { assert false; return }
+            assert e.reason == "shard 0: not a Discord gateway"
+        }
+    }
+}
+
 test "running every shard checks the local thread budget before starting workers" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_get("/api/v10/gateway/bot", 200, r#"{"url":"invalid","shards":65536}"#)
