@@ -1,0 +1,60 @@
+namespace discordblood
+
+pub trait VoiceDaveBackend {
+    fn max_protocol_version(backend: Self) -> u16
+    fn close(move backend: Self)
+}
+
+pub linear struct VoiceDaveGateway<B> {
+    gateway: VoiceGateway,
+    backend: B,
+    version: u16,
+}
+
+/// The factory receives the local user and channel IDs. None cancels the connection before Identify.
+pub fn VoiceDaveGateway.connect<B: ?Discard + VoiceDaveBackend>(c: VoiceCredentials,
+    create: (Id, Id) -> Option<B>, sinks: VoiceSinks = VoiceSinks {}) -> VoiceDaveGateway<B>
+    needs { Io } fails { Error } {
+    open_dave_gateway(c, create, sinks) { url => try dial_voice(url) }?
+}
+
+priv fn open_dave_gateway<B: ?Discard + VoiceDaveBackend>(c: VoiceCredentials, create: (Id, Id) -> Option<B>,
+    sinks: VoiceSinks, dial: str -> Result<http.WsConn, Error>) -> VoiceDaveGateway<B> needs { Io } fails { Error } {
+    let url = voice_address(c.guild_id, c.user_id, c.session_id, c.endpoint, c.token)?
+    if c.channel_id.value == 0 { fail Error { reason: "missing voice channel" } }
+    let .Some(backend) = create(c.user_id, c.channel_id) else { fail Error { reason: "could not create DAVE backend" } }
+    errdefer VoiceDaveBackend.close(move backend)
+    let version = VoiceDaveBackend.max_protocol_version(backend)
+    let conn = dial(url)?
+    let gateway = identify_voice(move conn, c.guild_id, c.user_id, c.session_id, c.token, sinks, version)?
+    VoiceDaveGateway { gateway, backend, version }
+}
+
+pub fn VoiceDaveGateway.max_dave_version<B: ?Discard>(g: VoiceDaveGateway<B>) -> u16 { g.version }
+
+pub fn VoiceDaveGateway.next_message<B: ?Discard>(mut g: VoiceDaveGateway<B>, deadline: u64) -> Option<http.WsMessage>
+    needs { Io } fails { Error } {
+    g.gateway.next_message(deadline)?
+}
+
+pub fn VoiceDaveGateway.media_sinks<B: ?Discard>(g: VoiceDaveGateway<B>) -> VoiceSinks { g.gateway.media_sinks() }
+
+pub fn VoiceDaveGateway.media_sink_wants<B: ?Discard>(mut g: VoiceDaveGateway<B>, wants: VoiceMediaSinkWants)
+    needs { Io } fails { Error } {
+    g.gateway.media_sink_wants(wants)?
+}
+
+pub fn VoiceDaveGateway.recovery<B: ?Discard>(g: VoiceDaveGateway<B>) -> Option<VoiceRecovery> needs { std.sys.Clock } {
+    g.gateway.recovery()
+}
+
+pub fn VoiceDaveGateway.move_update<B: ?Discard>(mut g: VoiceDaveGateway<B>, e: Event) -> Option<VoiceCredentials>
+    needs { std.sys.Clock } {
+    g.gateway.move_update(e)
+}
+
+pub fn VoiceDaveGateway.close<B: ?Discard + VoiceDaveBackend>(move g: VoiceDaveGateway<B>) needs { Io } {
+    let VoiceDaveGateway { gateway, backend, .. } = move g
+    gateway.close()
+    VoiceDaveBackend.close(move backend)
+}
