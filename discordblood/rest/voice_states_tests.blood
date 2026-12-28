@@ -1,0 +1,94 @@
+namespace discordblood
+
+test "voice state reads restore the guild on the state and its member" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let path = "/api/v10/guilds/10/voice-states"
+        http.ClientStubCtrl.on_get("$path/@me", 200,
+            r#"{"user_id":"20","channel_id":"30","session_id":"abc","suppress":true,"request_to_speak_timestamp":null}"#)
+        http.ClientStubCtrl.on_get("$path/21", 200, r#"{
+            "user_id":"21","channel_id":"30","session_id":"def","member":{"user":{"id":"21"},"nick":"Sam"},
+            "deaf":true,"mute":true,"self_deaf":true,"self_mute":true,"self_stream":true,"self_video":true,
+            "suppress":false,"request_to_speak_timestamp":"2026-07-13T12:34:56.123+00:00"
+        }"#)
+        let .Some(me) = b.current_user_voice_state(guild)? else { assert false; return }
+        assert me.guild_id == .Some(guild) && me.user_id.value == 20 && me.channel_id == .Some(Id { value: 30 })
+        assert me.session_id == "abc" && me.suppress && me.request_to_speak_timestamp.is_none() && me.member.is_none()
+        let .Some(state) = b.user_voice_state(guild, Id { value: 21 })? else { assert false; return }
+        assert state.guild_id == .Some(guild) && state.user_id.value == 21 && state.channel_id == me.channel_id
+        assert state.member is .Some(member) && member.guild_id == .Some(guild) && member.display_name() == "Sam"
+        assert state.deaf && state.mute && state.self_deaf && state.self_mute && state.self_stream && state.self_video
+        assert !state.suppress && state.request_to_speak_timestamp == .Some("2026-07-13T12:34:56.123+00:00")
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+        for request in sent { assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bot test") }
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["GET /guilds/10/voice-states/:user"]
+    }
+}
+
+test "voice state reads distinguish a disconnected user from a null reply" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/voice-states/20", 200, r#"{"user_id":"20","channel_id":null}"#)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/voice-states/@me", 200, "null")
+        let .Some(state) = b.user_voice_state(guild, Id { value: 20 })? else { assert false; return }
+        assert state.channel_id.is_none() && state.member.is_none()
+        assert b.current_user_voice_state(guild)?.is_none()
+    }
+}
+
+test "voice state edits send false and only the bot can set or clear its request to speak" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let channel = Id { value: 30 }
+        let path = "/api/v10/guilds/10/voice-states"
+        http.ClientStubCtrl.on_patch("$path/@me", 204, "")
+        http.ClientStubCtrl.on_patch("$path/21", 204, "")
+        b.edit_current_user_voice_state(guild, CurrentUserVoiceStateEdit {
+            channel_id: .Some(channel), suppress: .Some(false), request_to_speak_timestamp: .Set("2030-07-13T12:34:56Z"),
+        })?
+        b.edit_current_user_voice_state(guild, CurrentUserVoiceStateEdit { request_to_speak_timestamp: .Clear })?
+        b.edit_user_voice_state(guild, Id { value: 21 }, UserVoiceStateEdit {
+            channel_id: .Some(channel), suppress: .Some(false),
+        })?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 3
+        for request in sent { assert request.headers.get("authorization") == .Some("Bot test") }
+        assert sent[0].body == .Json { data: r#"{"channel_id":"30","suppress":false,"request_to_speak_timestamp":"2030-07-13T12:34:56Z"}"# }
+        assert sent[1].body == .Json { data: r#"{"request_to_speak_timestamp":null}"# }
+        assert sent[2].body == .Json { data: r#"{"channel_id":"30","suppress":false}"# }
+        assert b.limits.with { mut l =>
+            l.buckets.contains("PATCH /guilds/10/voice-states/@me") && l.buckets.contains("PATCH /guilds/10/voice-states/:user")
+        }
+    }
+}
+
+test "voice state edits omit unchanged fields" {
+    assert std.json.encode(CurrentUserVoiceStateEdit {}) == "{}"
+    assert std.json.encode(UserVoiceStateEdit {}) == "{}"
+    assert std.json.encode(CurrentUserVoiceStateEdit { suppress: .Some(true) }) == r#"{"suppress":true}"#
+}
+
+test "voice state errors keep malformed replies and Discord messages private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let user = Id { value: 20 }
+        let path = "/api/v10/guilds/10/voice-states"
+        http.ClientStubCtrl.on_get("$path/20", 200, r#"{"user_id":"private"}"#)
+        http.ClientStubCtrl.on_patch("$path/@me", 400, r#"{"code":50035,"message":"private"}"#)
+        http.ClientStubCtrl.on_patch("$path/20", 403, r#"{"code":50013,"message":"private"}"#)
+        assert (try b.user_voice_state(guild, user)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.edit_current_user_voice_state(guild, CurrentUserVoiceStateEdit {})) is
+            .Err(Error { reason: "Discord returned HTTP 400 (code 50035)" })
+        assert (try b.edit_user_voice_state(guild, user, UserVoiceStateEdit {})) is
+            .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+    }
+}
