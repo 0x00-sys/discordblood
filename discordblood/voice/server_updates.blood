@@ -21,12 +21,16 @@ priv fn update_voice_server(mut join: VoiceJoin, server: VoiceServerUpdate) {
 priv fn begin_voice_server_change(b: Bot, guild: Id, moves_only: bool = false) -> Option<u64> {
     b.requests.with { mut q =>
         let generation: Option<u64> = .None
+        let next = q.voice_generation.wrapping_add(1)
         let _ = q.joins.modify(guild) { mut join =>
             if !(join.change is .Ready) { return }
             if join.server.is_some() && (join.state.is_none() || (moves_only && !join.moving)) { return }
             join.change = .Closing
-            generation = .Some(join.generation)
+            // A null endpoint can finish teardown without replacing the issued credentials.
+            join.generation = next
+            generation = .Some(next)
         }
+        if generation.is_some() { q.voice_generation = next }
         generation
     }
 }
