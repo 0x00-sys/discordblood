@@ -54,7 +54,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Track stage instances from server creation through deletion
 - [ ] Track scheduled events and preserve attendance counts across partial updates
 - [x] Decode typing events with the channel and user
-- [ ] Decode ban and unban events
+- [x] Decode ban and unban events
 - [ ] Decode invite creation and deletion
 - [ ] Decode integration changes
 - [ ] Decode webhook update notifications
