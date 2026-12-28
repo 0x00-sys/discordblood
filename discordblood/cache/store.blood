@@ -1,7 +1,7 @@
 namespace discordblood
 
 @derive(Copy, Eq, Hash)
-priv enum CacheKey { Message(Id), Guild(Id), Channel(Id), Role(Id) }
+priv enum CacheKey { Message(Id), Guild(Id), Channel(Id), Role(Id), User(Id), Member { guild: Id, user: Id } }
 
 priv struct Record {
     shard: u64,
@@ -67,7 +67,16 @@ priv struct Removed { id: Id, unavailable: bool = false }
 
 priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
     match e.name {
-        "READY" => forget(mut c) { item => item.shard == e.shard },
+        "READY" => {
+            forget(mut c) { item => item.shard == e.shard }
+            cache_user(mut c, e.shard, std.json.decode<CacheReady>(e.json)?.user)
+        },
+        "USER_UPDATE" => cache_user(mut c, e.shard, std.json.decode<User>(e.json)?),
+        "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" | "GUILD_MEMBER_REMOVE" => cache_member_event(mut c, e)?,
+        "GUILD_MEMBERS_CHUNK" => {
+            let chunk = std.json.decode<MemberChunk>(e.json)?
+            for m in chunk.members { cache_member(mut c, e.shard, chunk.guild_id, m) }
+        },
         "GUILD_CREATE" | "GUILD_UPDATE" => cache_guild(mut c, e)?,
         "GUILD_DELETE" => {
             let g = std.json.decode<Removed>(e.json)?

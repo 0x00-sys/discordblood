@@ -1,0 +1,170 @@
+namespace discordblood
+
+pub const AUTO_MODERATION_EVENT_MESSAGE_SEND: u64 = 1
+pub const AUTO_MODERATION_EVENT_MEMBER_UPDATE: u64 = 2
+
+pub const AUTO_MODERATION_TRIGGER_KEYWORD: u64 = 1
+pub const AUTO_MODERATION_TRIGGER_SPAM: u64 = 3
+pub const AUTO_MODERATION_TRIGGER_KEYWORD_PRESET: u64 = 4
+pub const AUTO_MODERATION_TRIGGER_MENTION_SPAM: u64 = 5
+pub const AUTO_MODERATION_TRIGGER_MEMBER_PROFILE: u64 = 6
+
+pub const AUTO_MODERATION_PRESET_PROFANITY: u64 = 1
+pub const AUTO_MODERATION_PRESET_SEXUAL_CONTENT: u64 = 2
+pub const AUTO_MODERATION_PRESET_SLURS: u64 = 3
+
+pub const AUTO_MODERATION_ACTION_BLOCK_MESSAGE: u64 = 1
+pub const AUTO_MODERATION_ACTION_SEND_ALERT_MESSAGE: u64 = 2
+pub const AUTO_MODERATION_ACTION_TIMEOUT: u64 = 3
+pub const AUTO_MODERATION_ACTION_BLOCK_MEMBER_INTERACTION: u64 = 4
+
+@derive(std.Json)
+pub struct AutoModerationTriggerMetadata {
+    @std.Json(omit_empty) pub keyword_filter: Option<Vec<str>> = .None,
+    @std.Json(omit_empty) pub regex_patterns: Option<Vec<str>> = .None,
+    @std.Json(omit_empty) pub presets: Option<Vec<u64>> = .None,
+    @std.Json(omit_empty) pub allow_list: Option<Vec<str>> = .None,
+    @std.Json(omit_empty) pub mention_total_limit: Option<u64> = .None,
+    @std.Json(omit_empty) pub mention_raid_protection_enabled: Option<bool> = .None,
+}
+
+@derive(std.Json)
+pub struct AutoModerationActionMetadata {
+    @std.Json(omit_empty) pub channel_id: Option<Id> = .None,
+    @std.Json(omit_empty) pub duration_seconds: Option<u64> = .None,
+    @std.Json(omit_empty) pub custom_message: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct AutoModerationAction {
+    @std.Json(rename: "type") pub kind: u64,
+    @std.Json(omit_empty) pub metadata: Option<AutoModerationActionMetadata> = .None,
+}
+
+@derive(std.Json)
+pub struct AutoModerationRule {
+    pub id: Id,
+    pub guild_id: Id,
+    pub name: str,
+    pub creator_id: Id,
+    pub event_type: u64,
+    pub trigger_type: u64,
+    pub trigger_metadata: AutoModerationTriggerMetadata = AutoModerationTriggerMetadata {},
+    pub actions: Vec<AutoModerationAction>,
+    pub enabled: bool,
+    pub exempt_roles: Vec<Id> = [],
+    pub exempt_channels: Vec<Id> = [],
+}
+
+@derive(std.Json)
+pub struct AutoModerationRuleCreate {
+    pub name: str,
+    pub event_type: u64,
+    pub trigger_type: u64,
+    @std.Json(omit_empty) pub trigger_metadata: Option<AutoModerationTriggerMetadata> = .None,
+    pub actions: Vec<AutoModerationAction>,
+    @std.Json(omit_empty) pub enabled: Option<bool> = .None,
+    @std.Json(omit_empty) pub exempt_roles: Option<Vec<Id>> = .None,
+    @std.Json(omit_empty) pub exempt_channels: Option<Vec<Id>> = .None,
+}
+
+@derive(std.Json)
+pub struct AutoModerationRuleEdit {
+    @std.Json(omit_empty) pub name: Option<str> = .None,
+    @std.Json(omit_empty) pub event_type: Option<u64> = .None,
+    @std.Json(omit_empty) pub trigger_metadata: Option<AutoModerationTriggerMetadata> = .None,
+    @std.Json(omit_empty) pub actions: Option<Vec<AutoModerationAction>> = .None,
+    @std.Json(omit_empty) pub enabled: Option<bool> = .None,
+    @std.Json(omit_empty) pub exempt_roles: Option<Vec<Id>> = .None,
+    @std.Json(omit_empty) pub exempt_channels: Option<Vec<Id>> = .None,
+}
+
+pub fn Bot.auto_moderation_rules(b: Bot, guild: Id) -> Vec<AutoModerationRule> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/auto-moderation/rules"
+    b.request(.Get, path, "GET $path", "")?.decode<Vec<AutoModerationRule>>()?
+}
+
+pub fn Bot.auto_moderation_rule(b: Bot, guild: Id, rule: Id) -> AutoModerationRule needs { Io } fails { Error } {
+    let path = "/guilds/$guild/auto-moderation/rules"
+    b.request(.Get, "$path/$rule", "GET $path/:rule", "")?.decode<AutoModerationRule>()?
+}
+
+pub fn Bot.create_auto_moderation_rule(b: Bot, guild: Id, data: AutoModerationRuleCreate) -> AutoModerationRule needs { Io } fails { Error } {
+    check_rule_name(data.name)?
+    check_rule_actions(data.actions, .Some(data.trigger_type))?
+    check_rule_exemptions(data.exempt_roles, data.exempt_channels)?
+    if data.trigger_metadata is .Some(metadata) {
+        metadata.check(.Some(data.trigger_type))?
+    } else if data.trigger_type == AUTO_MODERATION_TRIGGER_KEYWORD_PRESET || data.trigger_type == AUTO_MODERATION_TRIGGER_MEMBER_PROFILE {
+        fail Error { reason: "this rule needs trigger metadata" }
+    }
+    let path = "/guilds/$guild/auto-moderation/rules"
+    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<AutoModerationRule>()?
+}
+
+pub fn Bot.edit_auto_moderation_rule(b: Bot, guild: Id, rule: Id, edit: AutoModerationRuleEdit) -> AutoModerationRule needs { Io } fails { Error } {
+    if edit.name is .Some(name) { check_rule_name(name)? }
+    if edit.actions is .Some(actions) { check_rule_actions(actions, .None)? }
+    if edit.trigger_metadata is .Some(metadata) { metadata.check(.None)? }
+    check_rule_exemptions(edit.exempt_roles, edit.exempt_channels)?
+    let path = "/guilds/$guild/auto-moderation/rules"
+    b.request(.Patch, "$path/$rule", "PATCH $path/:rule", std.json.encode(edit))?.decode<AutoModerationRule>()?
+}
+
+pub fn Bot.delete_auto_moderation_rule(b: Bot, guild: Id, rule: Id) needs { Io } fails { Error } {
+    let path = "/guilds/$guild/auto-moderation/rules"
+    let _ = b.request(.Delete, "$path/$rule", "DELETE $path/:rule", "")?
+}
+
+priv fn check_rule_name(name: str) fails { Error } {
+    if name.is_empty() || name.char_count() > 100 { fail Error { reason: "a rule name needs 1 to 100 characters" } }
+}
+
+priv fn check_rule_exemptions(roles: Option<Vec<Id>>, channels: Option<Vec<Id>>) fails { Error } {
+    if roles is .Some(ids) && ids.len() > 20 { fail Error { reason: "a rule can exempt at most 20 roles" } }
+    if channels is .Some(ids) && ids.len() > 50 { fail Error { reason: "a rule can exempt at most 50 channels" } }
+}
+
+priv fn check_rule_actions(actions: Vec<AutoModerationAction>, trigger: Option<u64>) fails { Error } {
+    if actions.is_empty() || actions.len() > 5 { fail Error { reason: "a rule needs 1 to 5 actions" } }
+    for action in actions { action.check(trigger)? }
+}
+
+priv fn AutoModerationAction.check(action: AutoModerationAction, trigger: Option<u64>) fails { Error } {
+    let .Some(metadata) = action.metadata else {
+        if action.kind == AUTO_MODERATION_ACTION_SEND_ALERT_MESSAGE || action.kind == AUTO_MODERATION_ACTION_TIMEOUT {
+            fail Error { reason: "this rule action needs metadata" }
+        }
+        return
+    }
+    if action.kind == AUTO_MODERATION_ACTION_SEND_ALERT_MESSAGE && metadata.channel_id.is_none() {
+        fail Error { reason: "an alert needs a channel" }
+    }
+    if action.kind == AUTO_MODERATION_ACTION_TIMEOUT {
+        if trigger is .Some(kind) && kind != AUTO_MODERATION_TRIGGER_KEYWORD && kind != AUTO_MODERATION_TRIGGER_MENTION_SPAM {
+            fail Error { reason: "a timeout needs a keyword or mention spam rule" }
+        }
+        let .Some(seconds) = metadata.duration_seconds else { fail Error { reason: "a timeout needs a duration" } }
+        if seconds > 2419200 { fail Error { reason: "a timeout can last at most 4 weeks" } }
+    }
+    if metadata.custom_message is .Some(message) && message.char_count() > 150 {
+        fail Error { reason: "a block message can have at most 150 characters" }
+    }
+}
+
+priv fn AutoModerationTriggerMetadata.check(metadata: AutoModerationTriggerMetadata, trigger: Option<u64>) fails { Error } {
+    if metadata.mention_total_limit is .Some(limit) && limit > 50 { fail Error { reason: "a rule allows at most 50 mentions" } }
+    if metadata.keyword_filter is .Some(words) { check_rule_patterns(words, 1000, 60)? }
+    if metadata.regex_patterns is .Some(patterns) { check_rule_patterns(patterns, 10, 260)? }
+    if metadata.allow_list is .Some(words) {
+        let short = trigger == .Some(AUTO_MODERATION_TRIGGER_KEYWORD) || trigger == .Some(AUTO_MODERATION_TRIGGER_MEMBER_PROFILE)
+        check_rule_patterns(words, if short { 100 } else { 1000 }, 60)?
+    }
+}
+
+priv fn check_rule_patterns(patterns: Vec<str>, count: u64, length: u64) fails { Error } {
+    if patterns.len() > count { fail Error { reason: "too many rule patterns" } }
+    for pattern in patterns {
+        if pattern.char_count() > length { fail Error { reason: "rule pattern exceeds $length characters" } }
+    }
+}

@@ -1,0 +1,54 @@
+namespace bench
+
+@derive(std.Json)
+struct VoiceState {
+    guild_id: discordblood.Id,
+    user_id: discordblood.Id,
+    channel_id: Option<discordblood.Id>,
+    session_id: str,
+    member: discordblood.Member,
+    deaf: bool,
+    mute: bool,
+    self_mute: bool,
+    self_deaf: bool,
+    self_video: bool,
+    suppress: bool,
+}
+
+@derive(std.Json)
+struct Reaction {
+    guild_id: discordblood.Id,
+    user_id: discordblood.Id,
+    channel_id: discordblood.Id,
+    message_id: discordblood.Id,
+    message_author_id: discordblood.Id,
+    member: discordblood.Member,
+    emoji: discordblood.PollEmoji,
+    burst: bool,
+    @std.Json(rename: "type")
+    kind: u64,
+}
+
+@derive(std.Json)
+struct AuditEntry {
+    id: discordblood.Id,
+    guild_id: discordblood.Id,
+    user_id: Option<discordblood.Id>,
+    target_id: Option<discordblood.Id>,
+    action_type: u64,
+    changes: Vec<std.json.Value>,
+}
+
+fn decode_event(e: discordblood.Event, which: u64) -> Option<discordblood.Message> fails { discordblood.Error } {
+    match which {
+        0 => return e.message_create()?,
+        1 => return e.message_update()?,
+        2 => { let _ = e.message_delete()? },
+        3 => { let _ = e.guild_member_update()? },
+        4 => { let _ = e.decode<VoiceState>("VOICE_STATE_UPDATE")? },
+        5 => { let _ = e.decode<Reaction>("MESSAGE_REACTION_ADD")? },
+        6 => { let _ = e.decode<AuditEntry>("GUILD_AUDIT_LOG_ENTRY_CREATE")? },
+        _ => (),
+    }
+    .None
+}

@@ -1,0 +1,153 @@
+namespace discordblood
+
+priv const GUILD_TEMPLATE_JSON: str = r#"{
+    "code":"Ab-9_","name":"Study","description":null,"usage_count":7,
+    "creator_id":"31","creator":{"id":"31","username":"Sam"},
+    "created_at":"2026-01-01T00:00:00Z","updated_at":"2026-02-01T00:00:00Z",
+    "source_guild_id":"10","is_dirty":null,
+    "serialized_source_guild":{
+        "name":"School","description":null,"icon_hash":"abc","region":"us-west",
+        "afk_channel_id":null,"system_channel_id":2,"rules_channel_id":"2",
+        "roles":[{"id":0,"name":"@everyone","permissions":104324689},{"id":"3","permissions":"32"}],
+        "channels":[
+            {"id":1,"type":4,"parent_id":null},
+            {"id":"2","type":0,"parent_id":1,"permission_overwrites":[
+                {"id":0,"type":0,"allow":9007199254740993,"deny":"1024"}
+            ]}
+        ]
+    }
+}"#
+
+test "guild template lookup and list preserve partial snapshots and nullable metadata" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/templates/Ab-9_", 200, GUILD_TEMPLATE_JSON)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/templates", 200, "[$GUILD_TEMPLATE_JSON]")
+        http.ClientStubCtrl.on_get("/api/v10/guilds/11/templates", 200, "[]")
+        let template = b.guild_template("Ab-9_")?
+        assert template.code == "Ab-9_" && template.name == "Study" && template.usage_count == 7
+        assert template.description.is_none() && template.is_dirty.is_none()
+        assert template.creator_id == .Some(Id { value: 31 }) && template.source_guild_id == .Some(Id { value: 10 })
+        assert template.creator is .Some(user) && user.username == "Sam"
+        assert template.created_at == .Some("2026-01-01T00:00:00Z") && template.updated_at == .Some("2026-02-01T00:00:00Z")
+        let list = b.guild_templates(Id { value: 10 })?
+        assert list.len() == 1 && list[0].serialized_source_guild is .Some(g) && g.name == "School"
+        assert b.guild_templates(Id { value: 11 })?.is_empty()
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 3 && routes.contains("GET /guilds/templates/:code")
+        assert routes.contains("GET /guilds/10/templates") && routes.contains("GET /guilds/11/templates")
+        for request in http.ClientStubCtrl.requests() {
+            assert request.body == .Empty && request.headers.get("authorization") == .Some("Bot test")
+        }
+    }
+}
+
+test "guild template placeholders and permission bits survive a JSON round trip" {
+    let template = std.json.decode<GuildTemplate>(GUILD_TEMPLATE_JSON)?
+    let copy = std.json.decode<GuildTemplate>(std.json.encode(template))?
+    let .Some(snapshot) = copy.serialized_source_guild else { assert false; return }
+    assert snapshot.id.is_none() && snapshot.afk_channel_id.is_none()
+    assert snapshot.voice_region == .Some("us-west") && snapshot.icon_hash == .Some("abc")
+    assert snapshot.system_channel_id == .Some(Id { value: 2 }) && snapshot.rules_channel_id == snapshot.system_channel_id
+    let .Some(roles) = snapshot.roles else { assert false; return }
+    assert roles.len() == 2 && roles[0] is .Some(role) && role.id.value == 0 && role.permissions.bits == 104324689
+    assert roles[1] is .Some(other) && other.id.value == 3 && other.permissions.bits == 32
+    let .Some(channels) = snapshot.channels else { assert false; return }
+    assert channels.len() == 2 && channels[0] is .Some(category) && category.kind == 4 && category.parent_id.is_none()
+    let .Some(channel) = channels[1] else { assert false; return }
+    assert channel.id == snapshot.system_channel_id && channel.parent_id == .Some(Id { value: 1 })
+    assert channel.permission_overwrites.len() == 1
+    let overwrite = channel.permission_overwrites[0]
+    assert overwrite.id.value == 0 && overwrite.kind == 0
+    assert overwrite.allow.bits == 9007199254740993 && overwrite.deny.bits == 1024
+}
+
+test "guild template snapshots accept missing and null fields but reject malformed numbers and collections" {
+    for snapshot in ["null", "{}", r#"{"icon_hash":null,"roles":null,"channels":[null]}"#] {
+        let _ = std.json.decode<GuildTemplate>("{\"code\":\"a\",\"serialized_source_guild\":$snapshot}")?
+    }
+    for snapshot in [
+        "[]", r#"{"id":true}"#, r#"{"id":1.5}"#, r#"{"id":-1}"#, r#"{"id":18446744073709551616}"#,
+        r#"{"roles":{}}"#, r#"{"roles":[{"id":0,"permissions":9223372036854775808}]}"#,
+        r#"{"roles":[{"id":0,"permissions":"bad"}]}"#,
+        r#"{"channels":[{"type":0,"permission_overwrites":[{"id":0,"type":0,"allow":false,"deny":0}]}]}"#,
+    ] {
+        assert (try std.json.decode<GuildTemplate>("{\"code\":\"a\",\"serialized_source_guild\":$snapshot}")).is_err()
+    }
+    assert (try std.json.decode<Role>(r#"{"id":0,"permissions":104324689}"#)).is_err()
+}
+
+test "guild template writes return templates and keep codes out of rate limit keys" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let path = "/api/v10/guilds/10/templates"
+        http.ClientStubCtrl.on_post(path, 200, GUILD_TEMPLATE_JSON)
+        http.ClientStubCtrl.on_put("$path/Ab-9_", 200, r#"{"code":"Ab-9_","is_dirty":false}"#)
+        http.ClientStubCtrl.on_patch("$path/Ab-9_", 200, r#"{"code":"Ab-9_","description":null,"is_dirty":true}"#)
+        http.ClientStubCtrl.on_delete("$path/Ab-9_", 200, GUILD_TEMPLATE_JSON)
+        let created = b.create_guild_template(guild, GuildTemplateCreate { name: "Study", description: .Set("") })?
+        assert created.serialized_source_guild is .Some(g) && g.name == "School"
+        assert b.sync_guild_template(guild, created.code)?.is_dirty == .Some(false)
+        let edited = b.edit_guild_template(guild, created.code, GuildTemplateEdit { description: .Clear })?
+        assert edited.description.is_none() && edited.is_dirty == .Some(true)
+        assert b.delete_guild_template(guild, created.code)?.code == created.code
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 4 && sent[0].body == .Json { data: r#"{"name":"Study","description":""}"# }
+        assert sent[1].body == .Empty && sent[3].body == .Empty
+        assert sent[2].body == .Json { data: r#"{"description":null}"# }
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 4 && routes.contains("POST /guilds/10/templates")
+        for method in ["PUT", "PATCH", "DELETE"] { assert routes.contains("$method /guilds/10/templates/:code") }
+    }
+}
+
+test "guild template metadata distinguishes omitted fields, null and empty text" {
+    assert std.json.encode(GuildTemplateCreate { name: "Study" }) == r#"{"name":"Study"}"#
+    assert std.json.encode(GuildTemplateCreate { name: "Study", description: .Clear }) == r#"{"name":"Study","description":null}"#
+    assert std.json.encode(GuildTemplateEdit { name: .Some("New") }) == r#"{"name":"New"}"#
+    assert std.json.encode(GuildTemplateEdit { description: .Set("") }) == r#"{"description":""}"#
+    check_template(.Some(std.text.repeat("é", 100)), .Set(std.text.repeat("é", 120)))?
+}
+
+test "invalid guild template metadata and unsafe codes fail before HTTP" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        for name in ["", std.text.repeat("x", 101)] {
+            assert (try b.create_guild_template(guild, GuildTemplateCreate { name: name.clone() })).is_err()
+            assert (try b.edit_guild_template(guild, "a", GuildTemplateEdit { name: .Some(name.clone()) })).is_err()
+        }
+        let long = std.text.repeat("x", 121)
+        assert (try b.create_guild_template(guild, GuildTemplateCreate { name: "a", description: .Set(long.clone()) })).is_err()
+        assert (try b.edit_guild_template(guild, "a", GuildTemplateEdit { description: .Set(long) })).is_err()
+        for code in ["", ".", "..", "a/b", "a?b", "a#b", "a b", "a\\b", "a\n", "%2f", "%252e", "a／b", "．．"] {
+            assert (try b.guild_template(code)) is .Err(Error { reason: "invalid guild template code" })
+            assert (try b.sync_guild_template(guild, code)).is_err()
+            assert (try b.edit_guild_template(guild, code, GuildTemplateEdit { name: .Some("a") })).is_err()
+            assert (try b.delete_guild_template(guild, code)).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "guild template errors hide codes and reject empty, null and malformed replies" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/templates/private", 404, r#"{"code":10057,"message":"private"}"#)
+        assert (try b.guild_template("private")) is .Err(Error { reason: "Discord returned HTTP 404 (code 10057)" })
+        let data = GuildTemplateCreate { name: "Study" }
+        http.ClientStubCtrl.on_post("/api/v10/guilds/10/templates", 403, r#"{"code":50001,"message":"private"}"#)
+        assert (try b.create_guild_template(Id { value: 10 }, data)) is .Err(Error { reason: "Discord returned HTTP 403 (code 50001)" })
+        let id: u64 = 11
+        for body in ["", "null", "{", r#"{"name":"private"}"#] {
+            http.ClientStubCtrl.on_post("/api/v10/guilds/$id/templates", 200, body)
+            assert (try b.create_guild_template(Id { value: id }, data)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+            id += 1
+        }
+    }
+}
