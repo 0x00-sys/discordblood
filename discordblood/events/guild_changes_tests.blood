@@ -1,0 +1,46 @@
+namespace discordblood
+
+priv fn next_change(b: Bot) -> Event fails { Error } {
+    let q = b.events.view_linear()
+    let .Ok(e) = q[0].try_recv() else { fail Error { reason: "missing guild event" } }
+    move e
+}
+
+test "handlers can read each queued guild change without consulting the cache" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let s = started()
+        for frame in [
+            r#"{"op":0,"s":2,"t":"USER_UPDATE","d":{"id":"7","username":"bot"}}"#,
+            r#"{"op":0,"s":3,"t":"GUILD_ROLE_CREATE","d":{"guild_id":"3","role":{"id":"4","name":"readers"}}}"#,
+            r#"{"op":0,"s":4,"t":"GUILD_ROLE_UPDATE","d":{"guild_id":"3","role":{"id":"4","permissions":"1024"}}}"#,
+            r#"{"op":0,"s":5,"t":"GUILD_MEMBER_ADD","d":{"guild_id":"3","user":{"id":"5"},"roles":["4"]}}"#,
+            r#"{"op":0,"s":6,"t":"GUILD_MEMBER_UPDATE","d":{"guild_id":"3","user":{"id":"5"},"nick":"Pat","roles":[]}}"#,
+            r#"{"op":0,"s":7,"t":"CHANNEL_CREATE","d":{"guild_id":"3","id":"8","type":0}}"#,
+            r#"{"op":0,"s":8,"t":"CHANNEL_UPDATE","d":{"guild_id":"3","id":"8","type":0,"name":"chat"}}"#,
+            r#"{"op":0,"s":9,"t":"THREAD_CREATE","d":{"guild_id":"3","id":"9","parent_id":"8","type":11,"newly_created":true}}"#,
+            r#"{"op":0,"s":10,"t":"THREAD_UPDATE","d":{"guild_id":"3","id":"9","parent_id":"8","type":11,"name":"news"}}"#,
+            r#"{"op":0,"s":11,"t":"THREAD_DELETE","d":{"guild_id":"3","id":"9","parent_id":"8","type":11}}"#,
+            r#"{"op":0,"s":12,"t":"CHANNEL_DELETE","d":{"guild_id":"3","id":"8","type":0}}"#,
+            r#"{"op":0,"s":13,"t":"GUILD_MEMBER_REMOVE","d":{"guild_id":"3","user":{"id":"5"}}}"#,
+            r#"{"op":0,"s":14,"t":"GUILD_ROLE_DELETE","d":{"guild_id":"3","role_id":"4"}}"#,
+        ] {
+            assert queue_frame(b, mut s, frame).is_none()
+        }
+        assert next_change(b)?.user_update()?.get()?.username == "bot"
+        assert next_change(b)?.guild_role_create()?.get()?.role.name == "readers"
+        assert next_change(b)?.guild_role_update()?.get()?.role.permissions == "1024"
+        assert next_change(b)?.guild_member_add()?.get()?.roles == [Id { value: 4 }]
+        assert next_change(b)?.guild_member_update()?.get()?.nick == .Some("Pat")
+        assert next_change(b)?.channel_create()?.get()?.guild_id.get()?.value == 3
+        assert next_change(b)?.channel_update()?.get()?.name == .Some("chat")
+        assert next_change(b)?.thread_create()?.get()?.parent_id.get()?.value == 8
+        assert next_change(b)?.thread_update()?.get()?.name == .Some("news")
+        assert next_change(b)?.thread_delete()?.get()?.id.value == 9
+        assert next_change(b)?.channel_delete()?.get()?.id.value == 8
+        assert next_change(b)?.guild_member_remove()?.get()?.user.id.value == 5
+        assert next_change(b)?.guild_role_delete()?.get()?.role_id.value == 4
+        assert b.cache.with({ mut c => c.entries.is_empty() })
+    }
+}

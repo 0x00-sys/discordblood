@@ -334,7 +334,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 
 ## Before 0.1.0
 
-- [ ] Exercise typed user, channel, thread, member and role changes through fake dispatches
+- [x] Exercise typed user, channel, thread, member and role changes through fake dispatches
 - [ ] Run a bot against a local gateway and HTTP server through ordered updates, permissions, interaction replies, uploads, rate limits and deletion
 - [ ] Check the README from a fresh clone and run all tests, isolated stress and three benchmark passes per mode and workload
 - [ ] Verify the final build against fake Discord, including REST stubs, gateway faults, concurrent handlers and voice peers
