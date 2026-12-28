@@ -1,0 +1,114 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct SoundboardSound {
+    pub name: str,
+    pub sound_id: Id,
+    pub volume: f64,
+    pub emoji_id: Option<Id> = .None,
+    pub emoji_name: Option<str> = .None,
+    pub guild_id: Option<Id> = .None,
+    pub available: bool,
+    pub user: Option<User> = .None,
+}
+
+@derive(std.Json)
+priv struct GuildSoundboardSounds { items: Vec<SoundboardSound> }
+
+@derive(Copy)
+pub enum SoundboardFormat { Mp3, Ogg }
+
+pub struct SoundboardSoundCreate {
+    pub name: str,
+    pub format: SoundboardFormat,
+    /// File bytes before base64 encoding. Discord allows up to 512 KiB and 5.2 seconds.
+    pub sound: Vec<u8>,
+    pub volume: std.FieldPatch<f64> = .Unchanged,
+    pub emoji_id: std.FieldPatch<Id> = .Unchanged,
+    pub emoji_name: std.FieldPatch<str> = .Unchanged,
+}
+
+@derive(std.Json)
+priv struct SoundboardUpload {
+    name: str,
+    sound: str,
+    @std.Json(omit_empty) volume: std.FieldPatch<f64>,
+    @std.Json(omit_empty) emoji_id: std.FieldPatch<Id>,
+    @std.Json(omit_empty) emoji_name: std.FieldPatch<str>,
+}
+
+@derive(std.Json)
+pub struct SoundboardSoundEdit {
+    @std.Json(omit_empty) pub name: Option<str> = .None,
+    @std.Json(omit_empty) pub volume: std.FieldPatch<f64> = .Unchanged,
+    @std.Json(omit_empty) pub emoji_id: std.FieldPatch<Id> = .Unchanged,
+    @std.Json(omit_empty) pub emoji_name: std.FieldPatch<str> = .Unchanged,
+}
+
+@derive(Copy, std.Json)
+priv struct SoundboardSend {
+    sound_id: Id,
+    @std.Json(omit_empty) source_guild_id: Option<Id>,
+}
+
+pub fn Bot.default_soundboard_sounds(b: Bot) -> Vec<SoundboardSound> needs { Io } fails { Error } {
+    let path = "/soundboard-default-sounds"
+    b.request(.Get, path, "GET $path", "")?.decode<Vec<SoundboardSound>>()?
+}
+
+pub fn Bot.guild_soundboard_sounds(b: Bot, guild: Id) -> Vec<SoundboardSound> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/soundboard-sounds"
+    b.request(.Get, path, "GET $path", "")?.decode<GuildSoundboardSounds>()?.items
+}
+
+pub fn Bot.guild_soundboard_sound(b: Bot, guild: Id, sound: Id) -> SoundboardSound needs { Io } fails { Error } {
+    let path = "/guilds/$guild/soundboard-sounds"
+    b.request(.Get, "$path/$sound", "GET $path/:id", "")?.decode<SoundboardSound>()?
+}
+
+priv fn check_soundboard_fields(
+    name: Option<str>, volume: std.FieldPatch<f64>, emoji_id: std.FieldPatch<Id>, emoji_name: std.FieldPatch<str>,
+) fails { Error } {
+    if name is .Some(n) && (n.char_count() < 2 || n.char_count() > 32) {
+        fail Error { reason: "a soundboard name needs 2 to 32 characters" }
+    }
+    if volume is .Set(v) && !(v >= 0.0 && v <= 1.0) {
+        fail Error { reason: "soundboard volume must be between 0 and 1" }
+    }
+    if emoji_name is .Set(emoji) && (emoji_id is .Set(_) || emoji.is_empty() || emoji.char_count() > 32) {
+        fail Error { reason: "use a custom emoji ID or a Unicode emoji" }
+    }
+}
+
+pub fn Bot.create_guild_soundboard_sound(b: Bot, guild: Id, data: SoundboardSoundCreate) -> SoundboardSound needs { Io } fails { Error } {
+    check_soundboard_fields(.Some(data.name.clone()), data.volume, data.emoji_id, data.emoji_name)?
+    if data.sound.is_empty() || data.sound.len() > 512 * 1024 {
+        fail Error { reason: "a soundboard sound needs 1 byte to 512 KiB" }
+    }
+    let mime = match data.format { .Mp3 => "audio/mpeg", .Ogg => "audio/ogg" }
+    let sound = "data:$mime;base64,"
+    std.enc.push_base64(mut sound, data.sound, data.sound.len(), .Standard)
+    let body = std.json.encode(SoundboardUpload {
+        name: data.name.clone(), sound, volume: data.volume, emoji_id: data.emoji_id, emoji_name: data.emoji_name.clone(),
+    })
+    let path = "/guilds/$guild/soundboard-sounds"
+    b.request(.Post, path, "POST $path", body)?.decode<SoundboardSound>()?
+}
+
+pub fn Bot.edit_guild_soundboard_sound(b: Bot, guild: Id, sound: Id, edit: SoundboardSoundEdit) -> SoundboardSound needs { Io } fails { Error } {
+    check_soundboard_fields(edit.name, edit.volume, edit.emoji_id, edit.emoji_name)?
+    let path = "/guilds/$guild/soundboard-sounds"
+    b.request(.Patch, "$path/$sound", "PATCH $path/:id", std.json.encode(edit))?.decode<SoundboardSound>()?
+}
+
+pub fn Bot.delete_guild_soundboard_sound(b: Bot, guild: Id, sound: Id) needs { Io } fails { Error } {
+    let path = "/guilds/$guild/soundboard-sounds"
+    let _ = b.request(.Delete, "$path/$sound", "DELETE $path/:id", "")?
+}
+
+/// Pass the source guild when playing a sound from another server.
+pub fn Bot.send_soundboard_sound(b: Bot, channel: Id, sound: Id, source_guild: Option<Id> = .None) needs { Io } fails { Error } {
+    let path = "/channels/$channel/send-soundboard-sound"
+    let body = std.json.encode(SoundboardSend { sound_id: sound, source_guild_id: source_guild })
+    let _ = b.request(.Post, path, "POST $path", body)?
+}

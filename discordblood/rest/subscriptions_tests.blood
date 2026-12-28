@@ -1,0 +1,72 @@
+namespace discordblood
+
+test "subscriptions page by subscription ID for one user" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let sku = Id { value: 10 }
+        let user = Id { value: 20 }
+        let path = "/api/v10/skus/10/subscriptions?user_id=20"
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path&limit=50" }, 200,
+            r#"[{"id":"18446744073709551615","user_id":"20","sku_ids":["10","11"],"entitlement_ids":[],"renewal_sku_ids":null,"current_period_start":"2026-01-01T00:00:00Z","current_period_end":"2026-02-01T00:00:00Z","status":0,"canceled_at":null}]"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path&limit=1&before=18446744073709551615" }, 200, "[]")
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path&limit=100&after=30" }, 200, "[]")
+
+        let items = b.subscriptions(sku, user, SubscriptionPage {})?
+        assert items.len() == 1
+        let item = items[0]
+        assert item.id.value == std.u64.MAX && item.user_id == user
+        assert item.sku_ids == [sku, Id { value: 11 }] && item.entitlement_ids.is_empty()
+        assert item.current_period_start == "2026-01-01T00:00:00Z" && item.current_period_end == "2026-02-01T00:00:00Z"
+        assert item.status == SUBSCRIPTION_ACTIVE && item.renewal_sku_ids.is_none()
+        assert item.canceled_at.is_none() && item.country.is_none()
+        assert b.subscriptions(sku, user, SubscriptionPage { limit: 1, before: .Some(item.id) })?.is_empty()
+        assert b.subscriptions(sku, user, SubscriptionPage { limit: 100, after: .Some(Id { value: 30 }) })?.is_empty()
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes == ["GET /skus/:sku/subscriptions"]
+    }
+}
+
+test "subscription lookup sends the user ID and reads renewal and cancellation details" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let path = "/api/v10/skus/10/subscriptions/30?user_id=20"
+        http.ClientStubCtrl.on(.Get, .Target { target: path }, 200,
+            r#"{"id":"30","user_id":"20","sku_ids":["10"],"entitlement_ids":["40"],"renewal_sku_ids":["11"],"current_period_start":"2026-01-01T00:00:00Z","current_period_end":"2026-02-01T00:00:00Z","status":2,"canceled_at":"2026-01-15T00:00:00Z","country":"CH","extra":true}"#)
+        let item = b.subscription(Id { value: 10 }, Id { value: 30 }, Id { value: 20 })?
+        assert item.id.value == 30 && item.status == SUBSCRIPTION_ENDING
+        assert item.entitlement_ids == [Id { value: 40 }]
+        assert item.renewal_sku_ids is .Some(ids) && ids == [Id { value: 11 }]
+        assert item.canceled_at == .Some("2026-01-15T00:00:00Z") && item.country == .Some("CH")
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("authorization") == .Some("Bot test") && seen[0].body == .Empty
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes == ["GET /skus/:sku/subscriptions/:id"]
+    }
+}
+
+test "invalid subscription limits fail before sending a request" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let sku = Id { value: 10 }
+        let user = Id { value: 20 }
+        assert (try b.subscriptions(sku, user, SubscriptionPage { limit: 0 })).is_err()
+        assert (try b.subscriptions(sku, user, SubscriptionPage { limit: 101 })).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "subscription errors keep response bodies private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let sku = Id { value: 10 }
+        let user = Id { value: 20 }
+        http.ClientStubCtrl.on_get("/api/v10/skus/10/subscriptions", 200, r#"[{"id":"secret"}]"#)
+        http.ClientStubCtrl.on_get("/api/v10/skus/10/subscriptions/30", 404, r#"{"code":10001,"message":"secret"}"#)
+        assert (try b.subscriptions(sku, user, SubscriptionPage {})) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.subscription(sku, Id { value: 30 }, user)) is .Err(Error { reason: "Discord returned HTTP 404 (code 10001)" })
+    }
+}

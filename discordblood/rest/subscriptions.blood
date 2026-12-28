@@ -1,0 +1,40 @@
+namespace discordblood
+
+pub const SUBSCRIPTION_ACTIVE: u64 = 0
+pub const SUBSCRIPTION_INACTIVE: u64 = 1
+pub const SUBSCRIPTION_ENDING: u64 = 2
+
+@derive(std.Json)
+pub struct Subscription {
+    pub id: Id,
+    pub user_id: Id,
+    pub sku_ids: Vec<Id>,
+    pub entitlement_ids: Vec<Id>,
+    pub renewal_sku_ids: Option<Vec<Id>>,
+    pub current_period_start: str,
+    pub current_period_end: str,
+    /// Use entitlements to decide access. Status only describes billing.
+    pub status: u64,
+    pub canceled_at: Option<str>,
+    pub country: Option<str> = .None,
+}
+
+@derive(Copy)
+pub struct SubscriptionPage {
+    pub limit: u64 = 50,
+    pub before: Option<Id> = .None,
+    pub after: Option<Id> = .None,
+}
+
+pub fn Bot.subscriptions(b: Bot, sku: Id, user: Id, page: SubscriptionPage) -> Vec<Subscription> needs { Io } fails { Error } {
+    if page.limit < 1 || page.limit > 100 { fail Error { reason: "subscription limit must be 1 to 100" } }
+    let path = "/skus/$sku/subscriptions?user_id=$user&limit=${page.limit}"
+    if page.before is .Some(id) { path.push("&before=$id") }
+    if page.after is .Some(id) { path.push("&after=$id") }
+    b.request(.Get, path, "GET /skus/:sku/subscriptions", "")?.decode<Vec<Subscription>>()?
+}
+
+pub fn Bot.subscription(b: Bot, sku: Id, subscription: Id, user: Id) -> Subscription needs { Io } fails { Error } {
+    let path = "/skus/$sku/subscriptions/$subscription?user_id=$user"
+    b.request(.Get, path, "GET /skus/:sku/subscriptions/:id", "")?.decode<Subscription>()?
+}

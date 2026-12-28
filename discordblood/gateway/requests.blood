@@ -1,0 +1,41 @@
+namespace discordblood
+
+@derive(Copy)
+priv enum QueryKind { Members, AllMembers, Voice }
+
+priv struct GatewayQuery { guild: Id, kind: QueryKind, frame: str }
+
+priv struct GatewayRequests {
+    pending: Vec<GatewayQuery> = [],
+    sent: Map<Id, u64> = Map.new(),
+    joins: Map<Id, VoiceJoin> = Map.new(),
+    voice_users: Map<u64, Id> = Map.new(),
+}
+
+priv fn next_query(q: GatewayRequests, s: Session, now: u64) -> Option<GatewayQuery> {
+    for item in q.pending {
+        if (item.guild.value >> 22) % s.shards != s.shard { continue }
+        if item.kind is .AllMembers && q.sent.lookup(item.guild) is .Some(at) && now.saturating_sub(at) < 30 * SECOND { continue }
+        return .Some(item.clone())
+    }
+    .None
+}
+
+priv fn query_sent(mut q: GatewayRequests, item: GatewayQuery, now: u64) {
+    for i in 0..q.pending.len() {
+        if q.pending[i].frame != item.frame { continue }
+        let _ = q.pending.remove(i) catch { NotFound {} => return }
+        break
+    }
+    if item.kind is .Voice {
+        let _ = q.joins.modify(item.guild) { mut join => join.sent = true }
+    }
+    if item.kind is .AllMembers {
+        for guild in q.sent.keys() {
+            if q.sent.lookup(guild) is .Some(at) && now.saturating_sub(at) >= 30 * SECOND {
+                let _ = q.sent.remove(guild)
+            }
+        }
+        q.sent.insert(item.guild, now)
+    }
+}
