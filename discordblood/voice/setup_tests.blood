@@ -1,0 +1,113 @@
+namespace discordblood
+
+priv layer VoiceTestLookup: http.HostLookup {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if host != "voice.discord.media" { fail http.FetchError.NoAddress { host: host.clone() } }
+        ["1.2.3.4"]
+    }
+}
+
+priv layer VoiceLoopback(port: u16): std.sys.Net needs { std.sys.Net } {
+    fn connect(_addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        std.sys.Net.connect(std.sys.SocketAddr.localhost(port), timeout)?
+    }
+    ..
+}
+
+priv fn voice_test_readable(fd: std.os.Fd) -> bool needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poll) }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let deadline = std.sys.Clock.now() + 5 * SECOND
+    loop {
+        let left = deadline.saturating_sub(std.sys.Clock.now())
+        if left == 0 { return false }
+        if std.sys.Poll.wait(mut poll, mut events, .Some(left))? > 0 { return true }
+    }
+}
+
+priv fn voice_test_peer(listener: std.os.Fd, first: u8) -> http.Socket needs { Io } fails { std.sys.IoError } {
+    if !voice_test_readable(listener)? { fail std.sys.io(.TimedOut, "") }
+    let peer = http.Socket.from_fd(std.sys.Net.accept_nonblocking(listener)?)?
+    errdefer peer.close_before(0)
+    let hello = std.bytes.Bytes.new()
+    let n = peer.read(mut hello, 1, std.sys.Clock.now() + 5 * SECOND) catch { _ => fail std.sys.io(.TimedOut, "") }
+    if n != 1 || hello.byte(0) != first { fail std.sys.io(.Invalid, "") }
+    move peer
+}
+
+priv fn stalled_voice_connect(setup: VoiceSetup, dave: bool, closed: std.sync.Shared<std.sync.Mutex<Vec<u16>>>)
+    -> bool needs { Io } {
+    let c = dave_credentials()
+    if dave {
+        let g = setup.connect_dave<TestDave>(c, { _, _ => .Some(TestDave { version: 3, closed: closed.share() }) }) catch {
+            e => return e.reason == "voice setup cancelled",
+        }
+        g.close()
+    } else {
+        let g = setup.connect(c) catch { e => return e.reason == "voice setup cancelled" }
+        g.close()
+    }
+    false
+}
+
+priv fn stalled_voice_upgrade(port: u16) -> bool needs { Io } {
+    let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true }
+    let conn = http.WsConn.connect("ws://127.0.0.1:$port/?v=8", [], .None, config) catch {
+        e => return e is .Transport(.Cancelled {}),
+    }
+    conn.abort()
+    false
+}
+
+test "closing voice setup interrupts TLS and WebSocket upgrade and releases the DAVE backend once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, VoiceTestLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let closed = std.sync.Shared.new_mutex<Vec<u16>>([])
+        defer closed.release_mutex()
+        for phase in ["tls", "dave tls", "upgrade"] {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+            defer std.sys.Net.close_quiet(move listener)
+            std.sys.Net.set_nonblocking(listener, true)?
+            let port = std.sys.Net.local_port(listener)?
+            let result = with_voice_setup { setup =>
+                scope {
+                    let worker = fork {
+                        if phase == "upgrade" {
+                            provide { http.LiteralLookup } { stalled_voice_upgrade(port) }
+                        } else {
+                            provide { VoiceLoopback(port) } { stalled_voice_connect(setup, phase == "dave tls", closed) }
+                        }
+                    }
+                    let accepted = try voice_test_peer(listener, if phase == "upgrade" { 'G' } else { 22 })
+                    let start = std.sys.Clock.now()
+                    setup.close()
+                    setup.close()
+                    assert worker.join_ok()
+                    assert std.sys.Clock.now() - start < 2 * SECOND
+                    move accepted
+                }
+            }
+            let peer = result?
+            defer peer.close_before(0)
+            assert !std.tasks.scope_cancelled()
+            let bytes = std.bytes.Bytes.new()
+            let deadline = std.sys.Clock.now() + 2 * SECOND
+            while peer.read(mut bytes, 4096, deadline)? > 0 {}
+            assert bytes.len() > 0
+        }
+        assert closed.with_mutex({ versions => versions.clone() }) == [3]
+    }
+}
+
+test "a closed voice setup skips the DAVE factory" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let closed = std.sync.Shared.new_mutex<Vec<u16>>([])
+        defer closed.release_mutex()
+        with_voice_setup { setup =>
+            setup.close()
+            assert stalled_voice_connect(setup, true, closed)
+        }
+        assert closed.with_mutex({ versions => versions.is_empty() })
+    }
+}
