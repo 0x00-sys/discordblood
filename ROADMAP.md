@@ -226,7 +226,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
 - [x] Stop retrying 429s without a positive delay. Pause the affected scope for non-JSON replies
 - [x] Separate OAuth2 route and global limits by access token while respecting shared resource limits
-- [ ] Honor absolute rate limit resets using the server date to account for clock skew
+- [x] Honor absolute rate limit resets using the server date to account for clock skew
 - [x] Apply 429 headers, including global scope, before reading a slow or oversized body
 - [ ] Track separate rate limits for webhook execution and message edits by webhook ID
 - [ ] Share unauthenticated global limits across bots without blocking authenticated requests
