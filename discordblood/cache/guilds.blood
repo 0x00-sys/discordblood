@@ -28,8 +28,11 @@ priv fn mark_unavailable(mut c: Cache, id: Id, shard: u64) fails { std.json.Bad 
 priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     let g = std.json.decode<Guild>(e.json)?
     let guild = g.id
-    if e.name == "GUILD_UPDATE" && scheduled_guild_shard(c, guild) is .Some(shard) && shard != e.shard { return }
+    if e.name == "GUILD_UPDATE" && guild_cache_shard(c, guild) is .Some(shard) && shard != e.shard { return }
     if g.unavailable { mark_unavailable(mut c, guild, e.shard)?; return }
+    let sounds = std.mem.replace(mut g.soundboard_sounds, [])
+    let replace_sounds = e.name == "GUILD_CREATE" || std.json.Cursor.new(e.json).get_field("soundboard_sounds")?.is_some()
+    if replace_sounds && (stale_sounds(c, e, guild) || !prepare_sounds(c, guild, mut sounds)) { return }
     if !valid_stages(c, guild, g.stage_instances) { return }
     let scheduled = std.mem.replace(mut g.guild_scheduled_events, [])
     if !prepare_scheduled_events(c, e, guild, mut scheduled)? { return }
@@ -46,6 +49,7 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     let stages = std.mem.replace(mut g.stage_instances, [])
     let json = if e.name == "GUILD_UPDATE" {
         let patch = std.json.decode<Map<str, std.json.Value>>(e.json)?
+        if patch.remove("soundboard_sounds").is_some() { forget_sounds(mut c, guild) }
         if patch.remove("stage_instances").is_some() {
             forget(mut c) { key, item => key is .StageInstance(_) && item.guild == .Some(guild) }
         }
@@ -77,5 +81,7 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     if !stickers.is_empty() || data.get_field("stickers")?.is_some() { cache_stickers(mut c, e.shard, guild, stickers) }
     for stage in stages { cache_stage(mut c, e.shard, stage) }
     for event in scheduled { cache_scheduled(mut c, e.shard, event) }
+    for sound in sounds { cache_sound(mut c, e.shard, sound) }
     cache_put(mut c, .Guild(guild), Record { shard: e.shard, guild: .Some(guild), channel: .None, json })
+    if replace_sounds { remember_sound_sequence(mut c, e, guild) }
 }

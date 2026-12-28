@@ -165,6 +165,46 @@ test "invalid updates, channel fields and excess embeds fail before sending" {
     }
 }
 
+test "JSON callbacks and interaction webhooks reject other domains even with allow_any_server" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0, allow_any_server: true, api: "https://discord.com.example/api/v10" })
+        defer b.close()
+        let i = reply_interaction()?
+        let send = MessageSend { content: "hi" }
+        let edit = MessageEdit { content: .Some("updated") }
+        assert (try b.reply(i.id.value, i.token.expose(), "hi")) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try b.respond(i, send)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try b.defer_reply_with_callback(i, true)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try b.original_response(i)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try b.edit_original_response(i, edit)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try b.delete_original_response(i)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try b.create_followup(i, send)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try b.followup(i, i.id)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try b.edit_followup(i, i.id, edit)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try b.delete_followup(i, i.id)) is .Err(Error { reason: "invalid Discord API base" })
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "local interaction fixtures require an explicit loopback port and exact API path" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let i = reply_interaction()?
+        for api in [
+            "https://other.example/api", "http://127.0.0.1.example:80/api", "http://127.0.0.1:80@other.example/api",
+            "http://user@127.0.0.1:80/api", "http://localhost:80/api", "http://127.0.0.2:80/api",
+            "https://127.0.0.1:80/api", "http://127.0.0.1/api", "http://127.0.0.1:/api", "http://127.0.0.1:0/api",
+            "http://127.0.0.1:65536/api", "http://127.0.0.1:080/api", "http://127.0.0.1:8x/api",
+            "http://127.0.0.1:80/api/v10", "http://127.0.0.1:80/api?x", "http://127.0.0.1:80/api#x",
+        ] {
+            let b = Bot.new("fake-bot", Options { intents: 0, allow_any_server: true, api: api.clone() })
+            defer b.close()
+            assert (try b.defer_reply(i, false)) is .Err(Error { reason: "invalid Discord API base" })
+            assert (try b.original_response(i)) is .Err(Error { reason: "invalid Discord API base" })
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
 test "interaction tokens cannot change paths or appear in webhook errors" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("fake-bot", Options { intents: 0 })
