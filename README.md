@@ -27,6 +27,8 @@ bot.run_batches { events =>
 }?
 ```
 
+Combine [gateway intents](discordblood/gateway/intents.blood) with `|` in `Options.intents`. The ping bot uses `discordblood.INTENT_GUILD_MESSAGES | discordblood.INTENT_MESSAGE_CONTENT`. Enable Message Content in the Discord Developer Portal first.
+
 To use the library, add it to the `deps` in your `package.blood`. The example's [package.blood](examples/ping/package.blood) and [workspace.blood](workspace.blood) show the permissions it needs.
 
 ```rust
@@ -39,6 +41,7 @@ Dep {
 
 ## What works
 
+- IDs: `discordblood.Id.parse("155361364909621248")?` reads a snowflake. `id.created_at_ms()` gives its Unix creation time in milliseconds.
 - Gateway: login, heartbeats, resume, reconnect, sharding
 - Events: a bounded queue and a fixed number of workers
 - REST: sending messages, interaction replies, any other request by path, rate limits

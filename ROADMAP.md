@@ -5,10 +5,10 @@ One item is about one pull request. Split an item if it gets large. The order ca
 ## Base
 
 - [ ] Say why a connection failed. Today `Bot.run` retries in silence.
-- [ ] IDs as their own type, with the creation time
+- [x] IDs as their own type, with the creation time
 - [ ] Models for users, members, roles, servers, channels and messages
 - [ ] Typed events, with unknown events and values kept instead of failing
-- [ ] Intents by name
+- [x] Intents by name
 - [x] Handle events in batches
 - [ ] An option to handle events of one channel in order
 
@@ -24,15 +24,31 @@ One item is about one pull request. Split an item if it gets large. The order ca
 
 ## REST
 
-- [ ] Messages: embeds, edit, delete, reactions, pins, polls
+- [ ] Send and edit messages with embeds
+- [ ] Message history, deletion and pins
+- [ ] Reactions
+- [ ] Polls
 - [ ] File uploads
-- [ ] Channels and threads
-- [ ] Servers, members, bans and roles
-- [ ] Invites and webhooks
-- [ ] Emojis, stickers and soundboard
-- [ ] Scheduled events and stages
-- [ ] Auto moderation and audit log
-- [ ] Application, entitlements and subscriptions
+- [ ] Channels
+- [ ] Threads
+- [ ] Thread members
+- [ ] Servers
+- [ ] Members
+- [ ] Bans
+- [ ] Roles
+- [ ] Invites
+- [ ] Manage webhooks
+- [ ] Webhook messages
+- [ ] Emojis
+- [ ] Stickers
+- [ ] Soundboard
+- [ ] Scheduled events
+- [ ] Stages
+- [ ] Auto moderation
+- [ ] Audit log
+- [ ] Application
+- [ ] Entitlements
+- [ ] Subscriptions
 
 ## Gateway
 
