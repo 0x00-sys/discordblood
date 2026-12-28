@@ -105,7 +105,7 @@ For a context menu command, set `kind` to `discordblood.COMMAND_USER` or `discor
 
 `bot.create_message(channel, discordblood.MessageSend { content: "Hello" })?` returns a typed message. Use `bot.edit_message` with `MessageEdit` to change it. Omit a field to leave it alone. Set `embeds: .Some([])` to clear embeds. Both methods suppress mentions by default.
 
-Set `Options.allowed_mentions` to change the default for channel messages, edits and uploads. For example, `discordblood.AllowedMentions { parse: ["users"] }` allows user mentions. A message's own `allowed_mentions` replaces the default. Pass `discordblood.AllowedMentions {}` to suppress all mentions for that message.
+Set `Options.allowed_mentions` to change the default for messages, forum posts, webhooks and interaction responses. It applies to edits and uploads too. For example, `discordblood.AllowedMentions { parse: ["users"] }` allows user mentions. A message's own `allowed_mentions` replaces the default. Pass `discordblood.AllowedMentions {}` to suppress all mentions for that message.
 
 Use `reply.decode<T>()?` for a JSON response from `bot.request`. The type must implement `std.Json`. For example, `bot.gateway()?` returns a `Gateway` with the recommended shard count and session limits.
 

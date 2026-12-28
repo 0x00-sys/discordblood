@@ -1,0 +1,66 @@
+namespace discordblood
+
+test "forum posts and webhooks resolve mentions for JSON and uploads without changing the draft" {
+    let defaults = AllowedMentions { users: [Id { value: 7 }], replied_user: true }
+    let overrides: Vec<Option<AllowedMentions>> = [.None, .Some(AllowedMentions {}), .Some(AllowedMentions { parse: ["roles"] })]
+    for override in overrides {
+        provide { RestTestHost, http.Client.Stub(.empty()) } {
+            let b = Bot.new("test", Options { intents: 0, allowed_mentions: defaults.clone() })
+            defer b.close()
+            let id = Id { value: 3 }
+            let message = Id { value: 4 }
+            let token = std.Redacted.new("fake.token")
+            let reply = r#"{"channel_id":"3","id":"4"}"#
+            http.ClientStubCtrl.on_post("/api/v10/channels/3/threads", 201, r#"{"id":"4","type":11,"message":{"id":"4","channel_id":"4"}}"#)
+            http.ClientStubCtrl.on_post("/api/v10/webhooks/3/fake.token", 200, reply)
+            http.ClientStubCtrl.on_patch("/api/v10/webhooks/3/fake.token/messages/4", 200, reply)
+            let post = ForumPostCreate { name: "News", message: ForumMessage { content: "<@7>" } }
+            let send = MessageSend { content: "<@7>" }
+            let edit = MessageEdit { content: .Some("<@7>") }
+            let expected = std.json.encode(defaults)
+            if override is .Some(mentions) {
+                post.message.allowed_mentions = mentions.clone()
+                send.allowed_mentions = mentions.clone()
+                edit.allowed_mentions = mentions.clone()
+                expected = std.json.encode(mentions)
+            }
+            let before = [std.json.encode(post), std.json.encode(send), std.json.encode(edit)]
+            let files: Vec<Upload> = [Upload { filename: "a.txt", data: [65] }]
+            let _ = b.create_forum_post(id, post)?
+            let _ = b.execute_webhook(id, token, send)?
+            let _ = b.edit_webhook_message(id, token, message, edit)?
+            let _ = b.create_forum_post_with_files(id, post, files)?
+            let _ = b.execute_webhook_with_files(id, token, send, files)?
+            let _ = b.edit_webhook_message_with_files(id, token, message, edit, [], files)?
+            assert before == [std.json.encode(post), std.json.encode(send), std.json.encode(edit)]
+            assert std.json.encode(b.options.allowed_mentions) == std.json.encode(defaults)
+            let seen = http.ClientStubCtrl.requests()
+            assert seen.len() == 6
+            let bodies = [
+                r#"{"name":"News","message":{"content":"<@7>","allowed_mentions":MENTIONS}}"#,
+                r#"{"content":"<@7>","tts":false,"allowed_mentions":MENTIONS}"#,
+                r#"{"content":"<@7>","allowed_mentions":MENTIONS}"#,
+            ]
+            let attachments = r#","attachments":[{"id":"0","filename":"a.txt"}]"#
+            for i in 0..3 {
+                assert seen[i].body == .Json { data: bodies[i].replace("MENTIONS", expected) }
+                let mime = seen[i + 3].headers.get("content-type") ?? ""
+                let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
+                let json = bodies[i].replace("MENTIONS", "$expected$attachments")
+                assert seen[i + 3].body is .Bytes { data } && std.bytes.eq(data, multipart(json, files, boundary)?)
+            }
+        }
+    }
+}
+
+test "forum messages inherit only missing mentions when decoded" {
+    let defaults = AllowedMentions { parse: ["everyone"] }
+    let missing = std.json.decode<ForumMessage>("{}")?
+    assert forum_message_payload(missing, defaults).allowed_mentions.parse == ["everyone"]
+    assert std.json.encode(missing) == r#"{"allowed_mentions":{"parse":[],"replied_user":false}}"#
+    let explicit = std.json.decode<ForumMessage>(r#"{"allowed_mentions":{"parse":[]}}"#)?
+    assert forum_message_payload(explicit, defaults).allowed_mentions.parse.is_empty()
+    missing.allowed_mentions.roles.push(Id { value: 9 })
+    let resolved = forum_message_payload(missing, defaults).allowed_mentions
+    assert resolved.parse.is_empty() && resolved.roles == [Id { value: 9 }]
+}
