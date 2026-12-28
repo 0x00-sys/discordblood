@@ -19,6 +19,33 @@ test "a stopped shard hands the last event to a draining worker in order" {
     }
 }
 
+test "a reconnect waits for the previous connection's last event before dialing" {
+    provide { std.tasks.PoolTasks, std.sys.Stdio.Capture } {
+        let b = Bot.new("test", Options { intents: 0, queue: 1 })
+        defer b.close()
+        let queue = b.events.view_linear()
+        assert queue[0].try_send(Event { shard: 0, name: "FIRST", json: "{}" }).is_ok()
+        let sent = queue[0].try_send(Event { shard: 0, name: "LAST", json: "{}" })
+        let .Err(.Full { item }) = move sent else { assert false; return }
+        let dial: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move dial)
+        scope {
+            let shard = fork {
+                let s = Session.new(0, 1, 0)
+                let pending = Pending { index: 0, event: item.clone() }
+                let again = retry(b, mut s, .Lost("could not send heartbeat"), .Some(move pending))
+                assert dial.try_send(again).is_ok()
+            }
+            assert dial.recv_timeout(10 * MS) is .Err(.Timeout)
+            assert queue[0].try_recv() is .Ok(first) && first.name == "FIRST"
+            shard.join_ok()
+            assert dial.try_recv() is .Ok(true)
+            assert queue[0].try_recv() is .Ok(last) && last.name == "LAST"
+            assert queue[0].try_recv() is .Err(.Empty)
+        }
+    }
+}
+
 test "a prematurely closed queue reports a failed handoff" {
     let b = Bot.new("test", Options { intents: 0 })
     defer b.close()
@@ -35,7 +62,7 @@ test "a failed dial reports the shard without the address" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let end = connect_once(b, mut s, mut held, "bad://host/secret", 1)
         provide { std.sys.Stdio.Capture } {
-            assert retry(b, mut s, end)
+            assert retry(b, mut s, end, move held)
             assert std.sys.Stdio.Capture.stderr_text()? == "shard 2 reconnecting: connect failed: invalid gateway address\n"
         }
     }
@@ -58,9 +85,9 @@ test "only retryable closes report and a new session forgets the old sequence" {
     let s = Session.new(2, 4, 0)
     s.resume = .Some(Resume { id: "secret", seq: 10, url: "" })
     provide { std.sys.Stdio.Capture } {
-        assert retry(b, mut s, .Closed(4007))
+        assert retry(b, mut s, .Closed(4007), .None)
         assert s.resume.is_none()
-        assert !retry(b, mut s, .Closed(4014))
+        assert !retry(b, mut s, .Closed(4014), .None)
         assert std.sys.Stdio.Capture.stderr_text()? == "shard 2 reconnecting: gateway closed with code 4007 (invalid sequence)\n"
     }
     assert b.quit.is_set()
@@ -72,9 +99,9 @@ test "stopping suppresses pending retry reports" {
     defer b.close()
     let s = Session.new(0, 1, 0)
     provide { std.sys.Stdio.Capture } {
-        assert !retry(b, mut s, .Stopped)
+        assert !retry(b, mut s, .Stopped, .None)
         b.stop()
-        assert !retry(b, mut s, .Lost("no hello"))
+        assert !retry(b, mut s, .Lost("no hello"), .None)
         assert std.sys.Stdio.Capture.stderr_text()? == ""
     }
     assert b.fatal.with({ mut f => f.is_none() })
