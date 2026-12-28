@@ -1,7 +1,7 @@
 namespace discordblood
 
 @derive(Copy, Eq)
-priv enum QueryKind { Members, AllMembers, Voice(u64) }
+priv enum QueryKind { Members, AllMembers, VoiceJoin(u64), VoiceLeave(u64) }
 
 priv struct GatewayQuery { guild: Id, kind: QueryKind, frame: str }
 
@@ -28,7 +28,7 @@ priv fn query_sent(mut q: GatewayRequests, item: GatewayQuery, now: u64) {
     for i in 0..q.pending.len() {
         if q.pending[i].kind != item.kind || q.pending[i].frame != item.frame { continue }
         let _ = q.pending.remove(i) catch { NotFound {} => return }
-        if item.kind is .Voice(_) {
+        if item.kind is .VoiceJoin(_) {
             let _ = q.joins.modify(item.guild) { mut join => join.sent = true }
         }
         break

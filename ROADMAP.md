@@ -260,7 +260,8 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Resume voice and process missed messages while keeping the UDP connection and DAVE session
 - [ ] Start a fresh join if the session has expired
 - [ ] Move channels with a fresh session even if the server address stays the same
-- [ ] Leave the channel and cancel pending joins and reconnects
+- [x] Request a channel leave and cancel pending joins
+- [ ] Cancel voice reconnects when leaving the channel
 - [x] Signal speaking before audio and send five frames of silence before stopping
 - [ ] Encrypt and send Opus frames when DAVE is ready, paced by frame duration
 - [x] Match each audio stream to its speaker and forget it when they leave
