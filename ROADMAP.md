@@ -71,7 +71,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Decode entitlement changes
 - [x] Decode subscription changes
 
-### Remaining typed events from the fork
+### Typed gateway events from the fork
 
 - [x] Decode voice states on server creation and updates, including nested member server IDs, without requiring the cache
 - [ ] Decode voice server changes with a redacted token, voice channel effects, status and start time
@@ -79,7 +79,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Decode thread list syncs, member updates and membership changes
 - [ ] Decode stage and scheduled event changes, including attendance
 - [ ] Decode emoji, sticker and soundboard changes
-- [ ] Decode channel pin updates
+- [x] Decode channel pin updates
 - [ ] Decode session resumes and legacy presence replacements
 - [ ] Use the library's typed decoders for every event counted in the benchmark
 
@@ -197,6 +197,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Set bot-wide allowed mentions for channel sends, edits and uploads. Let callers override them or pass `AllowedMentions {}` to suppress all mentions
 - [x] Apply bot mention defaults and explicit overrides to forum posts and webhooks, including uploads
 - [x] Apply bot mention defaults and explicit overrides to interaction replies, updates and followups, including uploads
+- [x] Send explicit `allowed_mentions: null` in type 7 component updates, including uploads
 - [x] Keep or remove attachments on edits without uploading a file
 - [x] Send and edit webhook messages with files
 - [x] Create forum posts with files or components
@@ -333,6 +334,10 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 
 ## Before 0.1.0
 
+- [ ] Exercise typed user, channel, thread, member and role changes through fake dispatches
+- [ ] Run a bot against a local gateway and HTTP server through ordered updates, permissions, interaction replies, uploads, rate limits and deletion
+- [ ] Check the README from a fresh clone and run all tests, isolated stress and three benchmark passes per mode and workload
+- [ ] Verify the final build against fake Discord, including REST stubs, gateway faults, concurrent handlers and voice peers
 - [ ] A run against the real Discord with a test bot
 - [x] Examples for commands, components and moderation
 - [x] New benchmarks with typed events and the cache

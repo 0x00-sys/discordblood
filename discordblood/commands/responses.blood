@@ -23,20 +23,40 @@ pub fn Bot.defer_update(b: Bot, i: Interaction) needs { Io } fails { Error } {
     let _ = interaction_callback(b, i.id, i.token.expose(), 6, "")?
 }
 
-pub fn Bot.update_component_message(b: Bot, i: Interaction, edit: MessageEdit) needs { Io } fails { Error } {
-    let body = component_update_data(i, edit, b.options.allowed_mentions)?
+/// clear_mentions sends null instead of the bot's default. An explicit edit policy still wins.
+pub fn Bot.update_component_message(
+    b: Bot, i: Interaction, edit: MessageEdit, clear_mentions: bool = false,
+) needs { Io } fails { Error } {
+    let body = component_update_data(i, edit, b.options.allowed_mentions, clear_mentions)?
     let _ = interaction_callback(b, i.id, i.token.expose(), 7, body)?
 }
 
+@derive(std.Json)
+priv struct ComponentUpdate {
+    @std.Json(omit_empty) content: Option<Option<str>>,
+    @std.Json(omit_empty) embeds: Option<Option<Vec<Embed>>>,
+    @std.Json(omit_empty) components: Option<Vec<MessageComponent>>,
+    @std.Json(omit_empty) flags: Option<u64>,
+    allowed_mentions: Option<AllowedMentions>,
+    @std.Json(omit_empty) poll: Option<Option<PollCreate>>,
+    @std.Json(omit_empty) attachments: Option<Vec<AttachmentRequest>>,
+}
+
 priv fn component_update_data(
-    i: Interaction, edit: MessageEdit, defaults: AllowedMentions, keep: Vec<Id> = [], files: Vec<Upload> = [],
+    i: Interaction, edit: MessageEdit, defaults: AllowedMentions, clear_mentions: bool, keep: Vec<Id> = [], files: Vec<Upload> = [],
 ) -> str fails { Error } {
     check_update(i)?
-    if i.message is .Some(message) && (message.flags & MESSAGE_IS_COMPONENTS_V2) != 0 {
+    let data = if i.message is .Some(message) && (message.flags & MESSAGE_IS_COMPONENTS_V2) != 0 {
         let update = edit.clone()
         update.flags = .Some((edit.flags ?? (message.flags & MESSAGE_EDIT_FLAGS)) | MESSAGE_IS_COMPONENTS_V2)
-        response_edit(update, keep, files, .None, defaults)?
-    } else { response_edit(edit, keep, files, .None, defaults)? }
+        response_edit_payload(update, keep, files, .None, defaults)?
+    } else { response_edit_payload(edit, keep, files, .None, defaults)? }
+    let clear = clear_mentions && edit.allowed_mentions.inherit && suppresses_mentions(edit.allowed_mentions)
+    std.json.encode(ComponentUpdate {
+        content: data.content, embeds: data.embeds, components: data.components, flags: data.flags,
+        allowed_mentions: if clear { .None } else { .Some(data.allowed_mentions) },
+        poll: data.poll, attachments: data.attachments,
+    })
 }
 
 priv fn check_update(i: Interaction) fails { Error } {
@@ -114,6 +134,12 @@ priv fn response_edit(
     edit: MessageEdit, keep: Vec<Id> = [], files: Vec<Upload> = [], poll: Option<PollCreate> = .None,
     defaults: AllowedMentions = AllowedMentions {},
 ) -> str fails { Error } {
+    std.json.encode(response_edit_payload(edit, keep, files, poll, defaults)?)
+}
+
+priv fn response_edit_payload(
+    edit: MessageEdit, keep: Vec<Id>, files: Vec<Upload>, poll: Option<PollCreate>, defaults: AllowedMentions,
+) -> EditPayload fails { Error } {
     check_message_edit(edit, files, files.is_empty() || !keep.is_empty())?
     if edit.flags is .Some(flags) && (flags & MESSAGE_EPHEMERAL) != 0 {
         fail Error { reason: "an edit cannot make a message ephemeral" }
@@ -124,10 +150,10 @@ priv fn response_edit(
         check_poll(data)?
         message.poll = .Some(poll.clone())
     }
-    if files.is_empty() { return std.json.encode(message) }
+    if files.is_empty() { return message }
     if edit.attachments.is_some() { fail Error { reason: "use keep instead of attachments when uploading files" } }
     message.attachments = .Some(upload_attachments(keep, files)?)
-    std.json.encode(message)
+    message
 }
 
 pub fn Bot.original_response(b: Bot, i: Interaction) -> Message needs { Io } fails { Error } {

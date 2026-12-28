@@ -1,0 +1,12 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct ChannelPinsUpdate {
+    pub channel_id: Id,
+    pub guild_id: Option<Id> = .None,
+    pub last_pin_timestamp: Option<str> = .None,
+}
+
+pub fn Event.channel_pins_update(e: Event) -> Option<ChannelPinsUpdate> fails { Error } {
+    e.decode<ChannelPinsUpdate>("CHANNEL_PINS_UPDATE")?
+}
