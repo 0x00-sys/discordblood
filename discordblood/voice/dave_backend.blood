@@ -65,7 +65,7 @@ pub fn VoiceDaveGateway.next_message<B: ?Discard + VoiceDaveBackend>(mut g: Voic
     let response = receive_mls(mut g.backend, g.version, mut g.transitions, message)?
     match move response {
         .Some(.Binary(bytes)) => send_mls(mut g.gateway, bytes)?,
-        .Some(.Text(text)) => if !say(mut g.gateway.conn, text) {
+        .Some(.Text(text)) => if !say_voice(mut g.gateway, text) {
             fail Error { reason: "could not send DAVE transition ready" }
         },
         .None => (),

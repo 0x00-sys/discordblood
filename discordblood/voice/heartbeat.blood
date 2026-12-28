@@ -8,6 +8,7 @@ pub struct VoiceHeartbeat {
     nonce: u64 = 0,
     pending: bool = false,
     sequence: i64 = -1,
+    resuming: bool = false,
 }
 
 @derive(Eq, Show)
@@ -49,6 +50,15 @@ pub fn VoiceHeartbeat.receive(mut h: VoiceHeartbeat, text: str, now: u64) -> Voi
     if now >= h.deadline && (h.interval == 0 || h.pending) { return h.tick(now) }
     let f = std.json.decode<VoiceFrame>(text) catch {
         std.json.Bad { .. } => return .Reconnect { reason: "unreadable voice frame" }
+    }
+    if h.resuming {
+        if f.op == 2 || f.op == 4 { return .Reconnect { reason: "unexpected voice handshake during resume" } }
+        if f.op == 9 {
+            try { std.json.Cursor.new(text).field("d")?.as_null()? } catch {
+                std.json.Bad { .. } => return .Reconnect { reason: "invalid voice Resumed" }
+            }
+            h.resuming = false
+        }
     }
     match f.op {
         8 => {

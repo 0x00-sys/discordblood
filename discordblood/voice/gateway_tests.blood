@@ -134,7 +134,7 @@ test "voice gateway orders Identify, heartbeats and media sink wants across fres
             http.ws_encode_frame_into(mut batch, true, 8, payload, .None)
             peer.write_all(batch, deadline)?
             assert g.next_message(deadline)? == .Some(.Text(VOICE_ACK))
-            if g.conn.phase() is .Closed {
+            if g.conn is .Some(socket) && socket.phase() is .Closed {
                 g.heartbeat.deadline = 0
                 g.media_sink_wants(VoiceMediaSinkWants {})?
             }

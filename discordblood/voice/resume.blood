@@ -1,0 +1,104 @@
+namespace discordblood
+
+@derive(std.Json)
+priv struct VoiceResume {
+    server_id: Id,
+    session_id: str,
+    token: str,
+    seq_ack: i64,
+}
+
+/// Keep the UDP transport. Pass the original endpoint and handle each message through Resumed, then continue with next_message.
+pub fn VoiceGateway.resume(mut g: VoiceGateway, endpoint: str, replay: http.WsMessage -> ()) needs { Io } fails { Error } {
+    resume_voice(mut g, endpoint, replay, { url => try dial_voice(url) })?
+}
+
+/// The same backend processes replay before each callback. Keep the UDP transport and continue with next_message.
+pub fn VoiceDaveGateway.resume<B: ?Discard + VoiceDaveBackend>(mut g: VoiceDaveGateway<B>, endpoint: str,
+    replay: http.WsMessage -> ()) needs { Io } fails { Error } {
+    resume_dave_voice(mut g, endpoint, replay, { url => try dial_voice(url) })?
+}
+
+/// Use with next_with_participants so replay also updates the same speaker map and DAVE membership.
+pub fn VoiceDaveGateway.resume_with_participants<B: ?Discard + VoiceDaveBackend + VoiceDaveParticipants>(
+    mut g: VoiceDaveGateway<B>, endpoint: str, mut speakers: VoiceSpeakers,
+    replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> ()) needs { Io } fails { Error } {
+    resume_voice_participants(mut g, endpoint, mut speakers, replay, { url => try dial_voice(url) })?
+}
+
+priv fn resume_voice_participants<B: ?Discard + VoiceDaveBackend + VoiceDaveParticipants>(
+    mut g: VoiceDaveGateway<B>, endpoint: str, mut speakers: VoiceSpeakers,
+    replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> (), dial: str -> Result<http.WsConn, Error>) needs { Io } fails { Error } {
+    if g.failed { fail Error { reason: "DAVE session failed" } }
+    let deadline = begin_voice_resume(mut g.gateway, endpoint, dial)?
+    errdefer fail_voice_resume(mut g.gateway)
+    while g.gateway.heartbeat.resuming {
+        let .Some((message, update)) = g.next_with_participants(mut speakers, deadline)? else {
+            fail Error { reason: "voice resume timed out" }
+        }
+        replay(message, update)
+    }
+}
+
+priv fn resume_voice(mut g: VoiceGateway, endpoint: str, replay: http.WsMessage -> (),
+    dial: str -> Result<http.WsConn, Error>) needs { Io } fails { Error } {
+    let deadline = begin_voice_resume(mut g, endpoint, dial)?
+    errdefer fail_voice_resume(mut g)
+    while g.heartbeat.resuming {
+        let .Some(message) = g.next_message(deadline)? else { fail Error { reason: "voice resume timed out" } }
+        replay(message)
+    }
+}
+
+priv fn resume_dave_voice<B: ?Discard + VoiceDaveBackend>(mut g: VoiceDaveGateway<B>, endpoint: str,
+    replay: http.WsMessage -> (), dial: str -> Result<http.WsConn, Error>) needs { Io } fails { Error } {
+    if g.failed { fail Error { reason: "DAVE session failed" } }
+    let deadline = begin_voice_resume(mut g.gateway, endpoint, dial)?
+    errdefer fail_voice_resume(mut g.gateway)
+    while g.gateway.heartbeat.resuming {
+        let .Some(message) = g.next_message(deadline)? else { fail Error { reason: "voice resume timed out" } }
+        replay(message)
+    }
+}
+
+priv fn begin_voice_resume(mut g: VoiceGateway, endpoint: str, dial: str -> Result<http.WsConn, Error>) -> u64
+    needs { Io } fails { Error } {
+    if g.recovery.action != .Some(.Resume) { fail Error { reason: "voice gateway cannot resume" } }
+    replace_voice_socket(mut g, .None)
+    g.recovery.code = .None
+    g.recovery.action = .Some(.Rejoin)
+    let url = voice_address(g.recovery.guild, g.recovery.user, g.session_id, endpoint, g.recovery.token)?
+    let conn = dial(url)?
+    if conn.phase() is .Closed {
+        defer conn.abort()
+        // The upgrade read can include a terminal close before Resume can be written.
+        while (try conn.next_event(std.sys.Clock.now())) is .Ok(.Some(event)) {
+            if event is .Closed(.Clean(.Status { code, .. })) {
+                let err = voice_closed(mut g.recovery, .Some(code), std.sys.Clock.now())
+                if g.recovery.action == .Some(.Resume) { g.recovery.action = .Some(.Rejoin) }
+                fail err
+            }
+        }
+        fail Error { reason: "could not send voice Resume" }
+    }
+    let data = VoiceResume {
+        server_id: g.recovery.guild, session_id: g.session_id.clone(), token: g.recovery.token.expose().to_owned(),
+        seq_ack: g.heartbeat.seq_ack(),
+    }
+    if !say(mut conn, "{\"op\":7,\"d\":${std.json.encode(data)}}") {
+        conn.abort()
+        fail Error { reason: "could not send voice Resume" }
+    }
+    replace_voice_socket(mut g, .Some(move conn))
+    g.recovery.action = .None
+    let now = std.sys.Clock.now()
+    g.heartbeat.opened(now)
+    g.heartbeat.resuming = true
+    g.reset_speaking = true
+    now.saturating_add(10 * SECOND)
+}
+
+priv fn fail_voice_resume(mut g: VoiceGateway) needs { Io } {
+    replace_voice_socket(mut g, .None)
+    if g.recovery.action.is_none() || g.recovery.action == .Some(.Resume) { g.recovery.action = .Some(.Rejoin) }
+}

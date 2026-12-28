@@ -8,7 +8,8 @@ pub trait VoiceDaveEncryptor {
 }
 
 priv fn VoiceDaveGateway.check_dave_ready<D: ?Discard + VoiceDaveEncryptor>(g: VoiceDaveGateway<D>) -> bool fails { Error } {
-    if g.gateway.conn.phase() is .Closed || g.gateway.recovery.action.is_some() {
+    let .Some(conn) = g.gateway.conn else { fail Error { reason: "voice gateway closed" } }
+    if conn.phase() is .Closed || g.gateway.recovery.action.is_some() {
         fail Error { reason: "voice gateway closed" }
     }
     !g.failed && g.dave_version() is .Some(version) && version != 0 && g.backend.ready_for_audio()
@@ -48,10 +49,14 @@ pub fn VoiceOpusSender.send<D: ?Discard + VoiceDaveEncryptor, B: ?Discard + Voic
     queues: VoiceOpusQueues, socket: std.os.Fd) -> VoiceSendStep needs { Io } fails { Error } {
     if !g.check_dave_ready()? || !transport.ready() { return .NotReady }
     if s.speaking.ssrc != transport.ssrc { fail Error { reason: "voice sender SSRC mismatch" } }
+    if g.gateway.reset_speaking {
+        s.speaking.state = .Idle
+        g.gateway.reset_speaking = false
+    }
     let step = transport.next(mut s.speaking, !s.held.is_empty() || queues.audio_ready())
     if step is .Nothing { return .Idle }
     if step is .Send(text) {
-        if !say(mut g.gateway.conn, text) { fail Error { reason: "could not send voice speaking update" } }
+        if !say_voice(mut g.gateway, text) { fail Error { reason: "could not send voice speaking update" } }
         s.speaking.sent()
         return .Speaking
     }
