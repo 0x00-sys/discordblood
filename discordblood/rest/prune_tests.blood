@@ -28,10 +28,12 @@ test "starting a prune sends role IDs as strings and distinguishes zero from a s
         http.ClientStubCtrl.on_post("/api/v10/guilds/12/prune", 200, r#"{"pruned":12}"#)
         assert b.start_prune(Id { value: 10 }, Prune { days: 1 })? == .Some(0)
         let prune = Prune { days: 30, include_roles: [Id { value: 20 }, Id { value: std.u64.MAX }] }
-        assert b.start_prune(Id { value: 11 }, prune, false)?.is_none()
+        assert b.start_prune(Id { value: 11 }, prune, false, "inactive 30d")?.is_none()
         assert b.start_prune(Id { value: 12 }, Prune { days: 7 })? == .Some(12)
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 3
+        assert seen[0].headers.get("x-audit-log-reason").is_none()
+        assert seen[1].headers.get("x-audit-log-reason") == .Some("inactive%2030d")
         assert seen[0].body == .Json { data: r#"{"days":1,"compute_prune_count":true}"# }
         assert seen[1].body == .Json { data: r#"{"days":30,"include_roles":["20","18446744073709551615"],"compute_prune_count":false}"# }
         let routes = b.limits.with { mut limits => limits.buckets.keys() }

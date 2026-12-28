@@ -159,7 +159,9 @@ pub fn Bot.scheduled_event(b: Bot, guild: Id, event: Id, with_user_count: bool =
     b.request(.Get, "$path/$event$query", "GET $path/:event", "")?.decode<ScheduledEvent>()?
 }
 
-pub fn Bot.create_scheduled_event(b: Bot, guild: Id, data: ScheduledEventCreate) -> ScheduledEvent needs { Io } fails { Error } {
+pub fn Bot.create_scheduled_event(
+    b: Bot, guild: Id, data: ScheduledEventCreate, audit_reason: str = "",
+) -> ScheduledEvent needs { Io } fails { Error } {
     check_event_name(data.name)?
     if data.scheduled_start_time.is_empty() || data.scheduled_end_time == .Some("") {
         fail Error { reason: "empty scheduled event time" }
@@ -177,10 +179,13 @@ pub fn Bot.create_scheduled_event(b: Bot, guild: Id, data: ScheduledEventCreate)
         fail Error { reason: "channel events need a channel without a location" }
     }
     let path = "/guilds/$guild/scheduled-events"
-    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<ScheduledEvent>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Post, path, "POST $path", std.json.encode(data), options)?.decode<ScheduledEvent>()?
 }
 
-pub fn Bot.edit_scheduled_event(b: Bot, guild: Id, event: Id, edit: ScheduledEventEdit) -> ScheduledEvent needs { Io } fails { Error } {
+pub fn Bot.edit_scheduled_event(
+    b: Bot, guild: Id, event: Id, edit: ScheduledEventEdit, audit_reason: str = "",
+) -> ScheduledEvent needs { Io } fails { Error } {
     if edit.name is .Some(name) { check_event_name(name)? }
     if edit.scheduled_start_time == .Some("") || edit.scheduled_end_time is .Set("") {
         fail Error { reason: "empty scheduled event time" }
@@ -203,7 +208,8 @@ pub fn Bot.edit_scheduled_event(b: Bot, guild: Id, event: Id, edit: ScheduledEve
         std.json.encode(ScheduledEventEdit { channel_id: .Clear, ..edit.clone() })
     } else { std.json.encode(edit) }
     let path = "/guilds/$guild/scheduled-events"
-    b.request(.Patch, "$path/$event", "PATCH $path/:event", body)?.decode<ScheduledEvent>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, "$path/$event", "PATCH $path/:event", body, options)?.decode<ScheduledEvent>()?
 }
 
 pub fn Bot.delete_scheduled_event(b: Bot, guild: Id, event: Id) needs { Io } fails { Error } {
