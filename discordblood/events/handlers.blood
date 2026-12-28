@@ -4,7 +4,7 @@ namespace discordblood
 @derive(Copy, Eq)
 pub struct HandlerId { value: u64 }
 
-priv struct Registration<T> { id: HandlerId, name: str, handler: T }
+priv struct Registration<T> { id: HandlerId, name: str, handler: T, once: bool }
 
 priv struct HandlerList<T> {
     next: u64 = 0,
@@ -25,10 +25,19 @@ pub fn Handlers.close<T: std.Portable>(move handlers: Handlers<T>) {
 
 /// Use a Gateway event name or "*" for all events.
 pub fn Handlers.add<T: std.Portable + std.Clone + std.Storable>(handlers: Handlers<T>, name: str, handler: T) -> HandlerId {
+    handlers.register(name, handler, false)
+}
+
+/// Only the first matching dispatch takes this handler, even when dispatches overlap.
+pub fn Handlers.add_once<T: std.Portable + std.Clone + std.Storable>(handlers: Handlers<T>, name: str, handler: T) -> HandlerId {
+    handlers.register(name, handler, true)
+}
+
+priv fn Handlers.register<T: std.Portable + std.Clone + std.Storable>(handlers: Handlers<T>, name: str, handler: T, once: bool) -> HandlerId {
     handlers.list.with { mut list =>
         let id = HandlerId { value: list.next }
         list.next += 1
-        list.entries.push(Registration<T> { id, name: name.clone(), handler: handler.clone() })
+        list.entries.push(Registration<T> { id, name: name.clone(), handler: handler.clone(), once })
         id
     }
 }
@@ -44,8 +53,15 @@ pub fn Handlers.dispatch<T: std.Portable + std.Clone + std.Storable>(handlers: H
         for entry in list.entries {
             if entry.name == "*" { matches.push((entry.id, entry.handler.clone())) }
         }
-        for entry in list.entries {
-            if entry.name != "*" && entry.name == event.name { matches.push((entry.id, entry.handler.clone())) }
+        list.entries.retain { entry =>
+            if entry.name == "*" {
+                !entry.once
+            } else if entry.name == event.name {
+                matches.push((entry.id, entry.handler.clone()))
+                !entry.once
+            } else {
+                true
+            }
         }
         matches
     }

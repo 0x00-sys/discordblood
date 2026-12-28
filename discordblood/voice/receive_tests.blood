@@ -11,11 +11,66 @@ priv fn voice_udp_pair() -> (std.os.Fd, std.os.Fd, std.sys.SocketAddr)
     (move server, move client, local)
 }
 
-priv fn receive_session() -> VoiceTransportSession<TransportSpy> {
+priv fn receive_session(version: u16 = 1) -> VoiceTransportSession<TransportSpy> {
     let s = VoiceTransportSession.new(TransportSpy {}, 1)
     select_spy(mut s)
-    assert s.receive(voice_description(VOICE_XCHACHA)) is .Described { .. }
+    assert s.receive(voice_description(VOICE_XCHACHA, VOICE_TEST_KEY, version)) == .Described { dave_version: version }
     move s
+}
+
+test "voice protocol zero rejects broken DAVE trailers and checks only the end of the frame" {
+    assert !needs_dave(b"\xfa", .Some(0))?
+    assert !needs_dave(b"\x03\xfa\xfa\x00", .Some(0))?
+    assert !needs_dave(b"\x03\xfa\xfb", .Some(0))?
+    assert needs_dave(b"\x01\x04\xfa\xfa", .Some(0))?
+    assert needs_dave(b"\x01\x03\xfa\xfa", .Some(0))?
+    for bad in [b"\xfa\xfa".to_vec(), b"\x02\xfa\xfa".to_vec(), b"\x04\xfa\xfa".to_vec()] {
+        assert (try needs_dave(bad, .Some(0))) is .Err(.DecryptionFailed)
+    }
+}
+
+test "voice UDP routes early DAVE frames by speaker while protocol zero still accepts unmarked Opus" {
+    provide { std.sys.Host } {
+        let (server, client, local) = voice_udp_pair()?
+        defer std.sys.Net.close_quiet(move server)
+        defer std.sys.Net.close_quiet(move client)
+        let session = receive_session(0)
+        defer session.close()
+        let speakers = VoiceSpeakers.new()
+        speakers.receive(r#"{"op":5,"d":{"user_id":"7","ssrc":42,"speaking":1}}"#)?
+        let q = VoiceOpusQueues.new(false)
+        defer q.release()
+        let receiver = VoiceOpusReceiver.new()
+        let wire = rtp_packet(0xb0, b"\xbe\xde\x00\x01", 11)
+        wire.put_u32_be(8, 42)
+        let calls: u64 = 0
+        session.backend.opened = .Some(b"ext!plain\x00\x02".to_vec())
+        let _ = std.sys.Net.send_to(server, local, wire)?
+        assert receiver.read(client, mut session, speakers, q, { _, _ => calls += 1; .None }, .Some(0))? == .Delivered
+        assert calls == 0 && q.receive()?.opus == b"plain".to_vec()
+        session.backend.opened = .Some(b"ext!ab\x03\xfa\xfa\x00\x02".to_vec())
+        let _ = std.sys.Net.send_to(server, local, wire)?
+        let step = receiver.read(client, mut session, speakers, q, { user, media =>
+            calls += 1
+            assert user.value == 7 && media.eq(b"ab\x03\xfa\xfa")
+            .Some([1, 2])
+        }, .Some(0))?
+        assert step == .Delivered && calls == 1
+        let audio = q.receive()?
+        assert audio.user_id.value == 7 && audio.ssrc == 42 && audio.opus == [1, 2]
+
+        let failures: Vec<Option<Vec<u8>>> = [.None, .Some([]), .Some(b"ab\x03\xfa\xfa".to_vec())]
+        for reply in failures {
+            let _ = std.sys.Net.send_to(server, local, wire)?
+            assert receiver.read(client, mut session, speakers, q, { _, _ => reply.clone() }, .Some(0))? is .Dropped(_)
+        }
+        session.backend.opened = .Some(b"ext!plain\x00\x02".to_vec())
+        let _ = std.sys.Net.send_to(server, local, wire)?
+        assert receiver.read(client, mut session, speakers, q, { _, _ => calls += 1; .None }, .Some(1))? is .Dropped(_)
+        assert calls == 2
+        q.close()
+        assert (try q.receive()).is_err()
+    }
 }
 
 test "voice UDP delivers each speaker's decrypted Opus with the original RTP timing" {

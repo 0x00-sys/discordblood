@@ -129,6 +129,8 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
             cache_remove(mut c, .Role(change.role_id))
         },
         "MESSAGE_CREATE" | "MESSAGE_UPDATE" => cache_message(mut c, e)?,
+        "MESSAGE_REACTION_ADD" | "MESSAGE_REACTION_REMOVE" |
+        "MESSAGE_REACTION_REMOVE_EMOJI" | "MESSAGE_REACTION_REMOVE_ALL" => cache_reaction(mut c, e)?,
         "MESSAGE_DELETE" => {
             let m = std.json.decode<MessageDelete>(e.json)?
             cache_remove(mut c, .Message(m.id))
