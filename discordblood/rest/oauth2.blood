@@ -1,0 +1,28 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct OAuth2Authorization {
+    pub application: Application,
+    pub scopes: Vec<str>,
+    pub expires: str,
+    pub user: Option<User> = .None,
+}
+
+priv fn bearer_request(
+    b: Bot, token: std.Redacted<str>, method: http.Method, path: str, route: str, json: str = "",
+) -> Reply needs { Io } fails { Error } {
+    if token.expose().is_empty() { fail Error { reason: "invalid OAuth2 access token" } }
+    for c in token.expose().chars() {
+        if c <= 32 || c >= 127 { fail Error { reason: "invalid OAuth2 access token" } }
+    }
+    let body: http.ClientBody = if json.is_empty() { .Empty } else { .Json { data: json.clone() } }
+    request_body(b, method, path, "Bearer $route", move body, "", .Some(token.clone()))?
+}
+
+/// Pass the access token without the Bearer prefix.
+pub fn Bot.oauth2_current_authorization(b: Bot, token: std.Redacted<str>) -> OAuth2Authorization needs { Io } fails { Error } {
+    let reply = bearer_request(b, token, .Get, "/oauth2/@me", "GET /oauth2/@me")?
+    let auth = reply.decode<OAuth2Authorization>()?
+    let _ = std.time.parse_rfc3339(auth.expires) catch { _ => fail Error { reason: "invalid OAuth2 expiry" } }
+    auth
+}
