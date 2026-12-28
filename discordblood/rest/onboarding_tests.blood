@@ -1,0 +1,133 @@
+namespace discordblood
+
+test "guild onboarding keeps unknown modes and prompt types and reads both emoji forms" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/onboarding", 200,
+            r#"{"guild_id":"10","enabled":true,"mode":9,"default_channel_ids":["11"],"prompts":[{"id":"20","type":8,"title":"Where?","single_select":true,"required":true,"in_onboarding":false,"options":[{"id":"30","title":"Chat","description":null,"channel_ids":["40"],"role_ids":[],"emoji":{"id":"50","name":"chat","animated":true}},{"id":"31","title":"News","description":"Updates","channel_ids":[],"role_ids":["60"],"emoji":{"id":null,"name":"★"}}]}]}"#)
+        let config = b.guild_onboarding(Id { value: 10 })?
+        assert config.guild_id.value == 10 && config.enabled && config.mode == 9
+        assert config.default_channel_ids == [Id { value: 11 }]
+        let prompt = config.prompts[0]
+        assert prompt.id.value == 20 && prompt.kind == 8 && prompt.title == "Where?"
+        assert prompt.single_select && prompt.required && !prompt.in_onboarding
+        let chat = prompt.options[0]
+        assert chat.id.value == 30 && chat.description.is_none() && chat.channel_ids == [Id { value: 40 }]
+        assert chat.emoji is .Some(e) && e.id == .Some(Id { value: 50 }) && e.animated
+        let news = prompt.options[1]
+        assert news.description == .Some("Updates") && news.role_ids == [Id { value: 60 }]
+        assert news.emoji is .Some(e) && e.id.is_none() && e.name == .Some("★")
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body.is_empty() && seen[0].headers.get("authorization") == .Some("Bot test")
+        assert b.limits.with { mut l => l.buckets.contains("GET /guilds/10/onboarding") }
+    }
+}
+
+test "guild onboarding edits distinguish omitted fields from empty lists, false and zero" {
+    assert std.json.encode(GuildOnboardingEdit {}) == "{}"
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_put("/api/v10/guilds/10/onboarding", 200,
+            r#"{"guild_id":"10","enabled":false,"default_channel_ids":[],"prompts":[]}"#)
+        let config = b.edit_guild_onboarding(Id { value: 10 }, GuildOnboardingEdit {
+            prompts: .Some([]), default_channel_ids: .Some([]), enabled: .Some(false), mode: .Some(ONBOARDING_DEFAULT),
+        })?
+        assert !config.enabled && config.prompts.is_empty() && config.mode == ONBOARDING_DEFAULT
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body == .Json { data: r#"{"prompts":[],"default_channel_ids":[],"enabled":false,"mode":0}"# }
+        assert seen[0].headers.get("authorization") == .Some("Bot test")
+        assert b.limits.with { mut l => l.buckets.contains("PUT /guilds/10/onboarding") }
+    }
+}
+
+test "guild onboarding sends prompt IDs and flat emoji fields and reads assigned IDs" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_put("/api/v10/guilds/10/onboarding", 200,
+            r#"{"guild_id":"10","enabled":true,"mode":1,"default_channel_ids":["11"],"prompts":[{"id":"20","type":1,"title":"Where?","single_select":false,"required":false,"in_onboarding":true,"options":[{"id":"30","title":"Chat","description":null,"channel_ids":["40"],"role_ids":[],"emoji":{"id":"50","name":"chat","animated":false}}]}]}"#)
+        let config = b.edit_guild_onboarding(Id { value: 10 }, GuildOnboardingEdit {
+            prompts: .Some([OnboardingPromptEdit {
+                id: Id { value: 0 }, title: "Where?", kind: ONBOARDING_DROPDOWN,
+                options: [OnboardingOptionEdit {
+                    title: "Chat", channel_ids: [Id { value: 40 }], emoji_id: .Some(Id { value: 50 }),
+                    emoji_name: .Some("chat"), emoji_animated: .Some(false),
+                }],
+            }]),
+        })?
+        assert config.mode == ONBOARDING_ADVANCED && config.prompts[0].id.value == 20
+        assert config.prompts[0].options[0].id.value == 30
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body is .Json { data } &&
+            data == r#"{"prompts":[{"id":"0","type":1,"title":"Where?","options":[{"title":"Chat","description":null,"channel_ids":["40"],"role_ids":[],"emoji_id":"50","emoji_name":"chat","emoji_animated":false}],"single_select":false,"required":false,"in_onboarding":true}]}"#
+    }
+}
+
+test "guild onboarding preserves existing IDs when replacing prompts and default channels" {
+    let edit = GuildOnboardingEdit {
+        default_channel_ids: .Some([Id { value: 11 }]),
+        prompts: .Some([OnboardingPromptEdit {
+            id: Id { value: 20 }, title: "Where?", single_select: true, in_onboarding: false,
+            options: [OnboardingOptionEdit {
+                id: .Some(Id { value: 30 }), title: "News", description: .Some("Updates"),
+                role_ids: [Id { value: 60 }], emoji_name: .Some("★"),
+            }],
+        }]),
+    }
+    assert std.json.encode(edit) ==
+        r#"{"prompts":[{"id":"20","type":0,"title":"Where?","options":[{"id":"30","title":"News","description":"Updates","channel_ids":[],"role_ids":["60"],"emoji_name":"★"}],"single_select":true,"required":false,"in_onboarding":false}],"default_channel_ids":["11"]}"#
+}
+
+test "invalid guild onboarding edits fail before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 10 }
+        let option = OnboardingOptionEdit { title: "Chat" }
+        let prompt = OnboardingPromptEdit { id, title: "Where?", options: [option.clone()] }
+        assert (try b.edit_guild_onboarding(id, GuildOnboardingEdit { mode: .Some(2) })).is_err()
+        assert (try b.edit_guild_onboarding(id, GuildOnboardingEdit { default_channel_ids: .Some(Vec.filled(501, id)) })).is_err()
+        assert (try b.edit_guild_onboarding(id, GuildOnboardingEdit { prompts: .Some(Vec.filled(16, prompt.clone())) })).is_err()
+        prompt.kind = 2
+        assert (try b.edit_guild_onboarding(id, GuildOnboardingEdit { prompts: .Some([prompt.clone()]) })).is_err()
+        prompt.kind = ONBOARDING_MULTIPLE_CHOICE
+        prompt.title = ""
+        assert (try b.edit_guild_onboarding(id, GuildOnboardingEdit { prompts: .Some([prompt.clone()]) })).is_err()
+        prompt.title = std.text.repeat("é", 100)
+        prompt.options = []
+        assert (try b.edit_guild_onboarding(id, GuildOnboardingEdit { prompts: .Some([prompt.clone()]) })).is_err()
+        prompt.options = Vec.filled(51, option.clone())
+        assert (try b.edit_guild_onboarding(id, GuildOnboardingEdit { prompts: .Some([prompt.clone()]) })).is_err()
+        for invalid in [
+            OnboardingOptionEdit { title: "" },
+            OnboardingOptionEdit { title: std.text.repeat("a", 51) },
+            OnboardingOptionEdit { title: "Chat", description: .Some(std.text.repeat("a", 101)) },
+            OnboardingOptionEdit { title: "Chat", emoji_name: .Some(std.text.repeat("a", 101)) },
+            OnboardingOptionEdit { title: "Chat", channel_ids: Vec.filled(51, id) },
+            OnboardingOptionEdit { title: "Chat", role_ids: Vec.filled(51, id) },
+        ] {
+            prompt.options = [invalid.clone()]
+            assert (try b.edit_guild_onboarding(id, GuildOnboardingEdit { prompts: .Some([prompt.clone()]) })).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        prompt.options = [option]
+        http.ClientStubCtrl.on_put("/api/v10/guilds/10/onboarding", 200,
+            r#"{"guild_id":"10","enabled":false,"default_channel_ids":[],"prompts":[],"mode":0}"#)
+        let _ = b.edit_guild_onboarding(id, GuildOnboardingEdit { prompts: .Some([prompt]) })?
+    }
+}
+
+test "guild onboarding propagates Discord errors and rejects malformed replies" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 10 }
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/onboarding", 200, r#"{"guild_id":"invalid"}"#)
+        http.ClientStubCtrl.on_put("/api/v10/guilds/10/onboarding", 400, r#"{"code":350000}"#)
+        assert (try b.guild_onboarding(id)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.edit_guild_onboarding(id, GuildOnboardingEdit { enabled: .Some(true) })) is
+            .Err(Error { reason: "Discord returned HTTP 400 (code 350000)" })
+    }
+}
