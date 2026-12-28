@@ -1,0 +1,36 @@
+namespace discordblood
+
+/// On Rejoin, queue once and close this gateway. Retry a full queue before closing. Use take_voice_credentials on both updates.
+pub fn VoiceGateway.request_rejoin(mut g: VoiceGateway, b: Bot) -> bool needs { std.sys.Clock } fails { Error } {
+    if g.recovery.action != .Some(.Rejoin) { return false }
+    let queued = request_voice_recovery(b, g.recovery.guild, true, { join =>
+        if join.pending || !join.sent || join.generation != join.issued_generation || join.server.is_some() { return false }
+        if join.change is .Ready && !join.moving { return false }
+        let .Some(issued) = join.issued else { return false }
+        issued.user_id == g.recovery.user && issued.session_id == g.session_id && issued.token.expose() == g.recovery.token.expose()
+    })?
+    if queued { g.recovery.action = .Some(.Stop) }
+    queued
+}
+
+/// Close this gateway after queueing and create a fresh backend with the new credentials.
+pub fn VoiceDaveGateway.request_rejoin<B: ?Discard>(mut g: VoiceDaveGateway<B>, b: Bot) -> bool
+    needs { std.sys.Clock } fails { Error } {
+    g.gateway.request_rejoin(b)?
+}
+
+priv fn request_voice_recovery(b: Bot, guild: Id, expired: bool, current: VoiceJoin -> bool) -> bool
+    needs { std.sys.Clock } fails { Error } {
+    if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
+    let queued: Option<bool> = b.requests.with { mut q =>
+        let now = std.sys.Clock.now()
+        expire_voice_joins(mut q, now)
+        let .Some(join) = q.joins.get_view(guild) else { return .Some(false) }
+        if !current(join) { return .Some(false) }
+        let request = join.request
+        if !queue_voice_join(mut q, request, now, b.options.queue, expired) { return .None }
+        .Some(true)
+    }
+    let .Some(result) = queued else { fail Error { reason: "voice join queue full" } }
+    result
+}

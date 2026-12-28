@@ -41,17 +41,8 @@ priv fn voice_ready_session(mut q: GatewayRequests, e: Event, shards: u64) {
 /// Call per guild on READY. If queued, use apply_voice_move on both voice updates. Retry a full queue with the same event.
 pub fn Bot.restore_voice_connection(b: Bot, guild: Id, e: Event) -> bool needs { std.sys.Clock } fails { Error } {
     let .Some(ready) = e.decode<Ready>("READY")? else { return false }
-    if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
     let session = VoiceRestore { shard: e.shard, session_id: ready.session_id.clone() }
-    let queued: Option<bool> = b.requests.with { mut q =>
-        let now = std.sys.Clock.now()
-        expire_voice_joins(mut q, now)
-        let .Some(join) = q.joins.get_view(guild) else { return .Some(false) }
-        if !(join.change is .Restore) || join.restore != .Some(session.clone()) { return .Some(false) }
-        let request = join.request
-        if !queue_voice_join(mut q, request, now, b.options.queue) { return .None }
-        .Some(true)
-    }
-    let .Some(result) = queued else { fail Error { reason: "voice join queue full" } }
-    result
+    request_voice_recovery(b, guild, false, { join =>
+        join.change is .Restore && join.restore == .Some(session.clone())
+    })?
 }
