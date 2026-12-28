@@ -1,5 +1,18 @@
 namespace discordblood
 
+test "component link previews retain nested and unknown items only on reads" {
+    let json = r#"{"id":"4","channel_id":"5","embeds":[{"type":"components","url":"https://example.com","components":[{"type":17,"components":[{"type":10,"content":"Preview"},{"type":99,"future":true}]}]},{"title":"plain"}]}"#
+    let event = Event { shard: 0, name: "MESSAGE_CREATE", json: json.clone() }
+    let .Some(msg) = event.message_create()? else { assert false; return }
+    let preview = msg.embeds[0]
+    assert preview.kind == "components" && msg.embeds[1].components.is_empty()
+    let .Container(box) = preview.components[0] else { assert false; return }
+    assert box.components[0] is .Text(text) && text.content == "Preview"
+    assert box.components[1] is .Unknown(value) && value.encode() == r#"{"type":99,"future":true}"#
+    assert std.json.encode(preview) == r#"{"url":"https://example.com"}"#
+    assert event.json == json
+}
+
 test "embeds omit empty fields and keep explicit black and inline fields" {
     let embed = Embed { color: .Some(0), fields: [EmbedField { name: "One", value: "Two", inline_field: true }] }
     let text = std.json.encode(embed)

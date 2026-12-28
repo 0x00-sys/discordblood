@@ -31,3 +31,15 @@ pub fn Bot.command_permissions(b: Bot, app: Id, guild: Id, command: Id) -> Guild
     let route = "GET /applications/:app/guilds/$guild/commands/:command/permissions"
     b.request(.Get, path, route, "")?.decode<GuildCommandPermissions>()?
 }
+
+/// Replaces all overrides for this command. An empty list clears them.
+/// Pass an OAuth2 access token with the applications.commands.permissions.update scope, without the Bearer prefix.
+pub fn Bot.edit_command_permissions(
+    b: Bot, app: Id, guild: Id, command: Id, token: std.Redacted<str>, permissions: Vec<CommandPermission>,
+) -> GuildCommandPermissions needs { Io } fails { Error } {
+    if permissions.len() > 100 { fail Error { reason: "a command allows at most 100 permission overrides" } }
+    let path = "/applications/$app/guilds/$guild/commands/$command/permissions"
+    let route = "PUT /applications/:app/guilds/$guild/commands/:command/permissions"
+    let body = "{\"permissions\":${std.json.encode(permissions)}}"
+    bearer_request(b, token, .Put, path, route, body)?.decode<GuildCommandPermissions>()?
+}

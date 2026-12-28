@@ -25,7 +25,13 @@ pub struct Options {
 
 pub struct Event { pub shard: u64, pub name: str, pub json: str }
 
-pub struct Error { pub reason: str }
+pub struct Error {
+    pub reason: str,
+    pub status: Option<u64> = .None,
+    pub code: Option<u32> = .None,
+    /// Nanoseconds to wait after a rate limit.
+    pub retry_after: Option<u64> = .None,
+}
 impl std.Show for Error { fn show(x: Self, mut s: str) { s.push(x.reason) } }
 
 pub struct Bot {

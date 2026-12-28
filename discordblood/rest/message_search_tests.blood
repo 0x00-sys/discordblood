@@ -1,0 +1,86 @@
+namespace discordblood
+
+test "message search encodes filters and keeps message groups and thread details" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let filters = MessageSearch {
+            limit: 25, offset: 50, max_id: .Some(Id { value: 200 }), min_id: .Some(Id { value: 100 }),
+            content: "café + 50%&pinned=true#?", slop: .Some(0),
+            channel_ids: [Id { value: 11 }, Id { value: 12 }], author_types: ["user", "-webhook"],
+            author_ids: [Id { value: 13 }], mentions: [Id { value: 14 }], mention_role_ids: [Id { value: 15 }],
+            mention_everyone: .Some(false), replied_to_user_ids: [Id { value: 16 }],
+            replied_to_message_ids: [Id { value: 17 }], pinned: .Some(false), has: ["file", "-embed"],
+            embed_types: ["gif"], embed_providers: ["A&B", "Tenor"], link_hostnames: ["example.org"],
+            attachment_filenames: ["a/b ?.png"], attachment_extensions: ["png"], sort: .Oldest, include_nsfw: .Some(true),
+        }
+        let target = "/api/v10/guilds/10/messages/search?limit=25&offset=50&max_id=200&min_id=100"
+        target.push("&content=caf%C3%A9%20%2B%2050%25%26pinned%3Dtrue%23%3F&slop=0")
+        target.push("&channel_id=11&channel_id=12&author_type=user&author_type=-webhook&author_id=13")
+        target.push("&mentions=14&mentions_role_id=15&mention_everyone=false&replied_to_user_id=16&replied_to_message_id=17")
+        target.push("&pinned=false&has=file&has=-embed&embed_type=gif&embed_provider=A%26B&embed_provider=Tenor")
+        target.push("&link_hostname=example.org&attachment_filename=a%2Fb%20%3F.png&attachment_extension=png")
+        target.push("&sort_by=timestamp&sort_order=asc&include_nsfw=true")
+        http.ClientStubCtrl.on(.Get, .Target { target }, 200, r#"{
+            "doing_deep_historical_index":true,"documents_indexed":800,"total_results":90,
+            "messages":[[{"id":"150","channel_id":"11","content":"first"}],[{"id":"151","channel_id":"12"}]],
+            "threads":[{"id":"11","type":11,"name":"release"}],
+            "members":[{"id":"11","user_id":"18","join_timestamp":"2026-01-01T00:00:00Z","flags":0}]
+        }"#)
+        let .Ready(page) = b.search_messages(Id { value: 10 }, filters)? else { assert false; return }
+        assert page.doing_deep_historical_index && page.documents_indexed == .Some(800)
+        assert page.total_results == 90 && page.messages.len() == 2
+        assert page.messages[0][0].content == "first" && page.messages[1][0].id.value == 151
+        assert page.threads[0].name == .Some("release") && page.members[0].user_id.value == 18
+    }
+}
+
+test "message search omits defaults and accepts empty pages through the last offset" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let path = "/api/v10/guilds/10/messages/search"
+        http.ClientStubCtrl.on(.Get, .Target { target: path.clone() }, 200,
+            r#"{"doing_deep_historical_index":false,"total_results":0,"messages":[]}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?limit=1&offset=9975&slop=100&sort_by=relevance&include_nsfw=false" }, 200,
+            r#"{"doing_deep_historical_index":false,"total_results":3,"messages":[]}"#)
+        let .Ready(first) = b.search_messages(guild)? else { assert false; return }
+        assert first.total_results == 0 && first.messages.is_empty() && first.documents_indexed.is_none()
+        assert first.threads.is_empty() && first.members.is_empty()
+        let filters = MessageSearch { limit: 1, offset: 9975, slop: .Some(100), sort: .Relevance, include_nsfw: .Some(false) }
+        let .Ready(last) = b.search_messages(guild, filters)? else { assert false; return }
+        assert last.total_results == 3 && last.messages.is_empty()
+    }
+}
+
+test "message search returns indexing progress without retrying" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on(.Get, .Target { target: "/api/v10/guilds/10/messages/search?offset=25" }, 202,
+            r#"{"message":"Try again later","code":110000,"documents_indexed":42,"retry_after":2}"#)
+        let result = b.search_messages(Id { value: 10 }, MessageSearch { offset: 25 })?
+        assert result is .Indexing(progress) && progress.documents_indexed == 42 && progress.retry_after == 2
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "message search checks page bounds and counts characters in text filters" {
+    let id = Id { value: 1 }
+    for filters in [
+        MessageSearch { limit: 26 },
+        MessageSearch { offset: 9976 },
+        MessageSearch { slop: .Some(101) },
+        MessageSearch { content: std.text.repeat("é", 1025) },
+        MessageSearch { channel_ids: Vec.filled(501, id) },
+        MessageSearch { mentions: Vec.filled(101, id) },
+        MessageSearch { embed_providers: Vec.filled(101, "Tenor") },
+        MessageSearch { link_hostnames: [std.text.repeat("x", 257)] },
+        MessageSearch { attachment_filenames: [std.text.repeat("x", 1025)] },
+    ] {
+        assert (try message_search_query(filters)).is_err()
+    }
+    let filters = MessageSearch { content: std.text.repeat("é", 1024), attachment_filenames: [std.text.repeat("é", 1024)] }
+    assert message_search_query(filters)?.contains("&attachment_filename=")
+}
