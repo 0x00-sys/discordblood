@@ -1,0 +1,45 @@
+namespace discordblood
+
+/// Pass .None for global commands. Registering the same name and kind replaces the command.
+pub fn Bot.register_command(b: Bot, app: Id, guild: Option<Id>, command: Command) -> RegisteredCommand needs { Io } fails { Error } {
+    let r = b.command_request(.Post, app, guild, .None, std.json.encode(command))?
+    r.decode<RegisteredCommand>()?
+}
+
+pub fn Bot.command(b: Bot, app: Id, guild: Option<Id>, id: Id) -> RegisteredCommand needs { Io } fails { Error } {
+    let r = b.command_request(.Get, app, guild, .Some(id), "")?
+    r.decode<RegisteredCommand>()?
+}
+
+pub fn Bot.commands(b: Bot, app: Id, guild: Option<Id>) -> Vec<RegisteredCommand> needs { Io } fails { Error } {
+    let r = b.command_request(.Get, app, guild, .None, "")?
+    r.decode<Vec<RegisteredCommand>>()?
+}
+
+pub fn Bot.edit_command(b: Bot, app: Id, guild: Option<Id>, id: Id, edit: CommandEdit) -> RegisteredCommand needs { Io } fails { Error } {
+    let r = b.command_request(.Patch, app, guild, .Some(id), std.json.encode(edit))?
+    r.decode<RegisteredCommand>()?
+}
+
+pub fn Bot.delete_command(b: Bot, app: Id, guild: Option<Id>, id: Id) needs { Io } fails { Error } {
+    let _ = b.command_request(.Delete, app, guild, .Some(id), "")?
+}
+
+/// Replaces every command in this scope, across all kinds. An empty list deletes them all.
+pub fn Bot.overwrite_commands(b: Bot, app: Id, guild: Option<Id>, commands: Vec<Command>) -> Vec<RegisteredCommand> needs { Io } fails { Error } {
+    let r = b.command_request(.Put, app, guild, .None, std.json.encode(commands))?
+    r.decode<Vec<RegisteredCommand>>()?
+}
+
+priv fn Bot.command_request(b: Bot, method: http.Method, app: Id, guild: Option<Id>, id: Option<Id>, body: str) -> Reply needs { Io } fails { Error } {
+    let scope = if guild is .Some(g) { "/guilds/$g" } else { "" }
+    let path = "/applications/$app$scope/commands"
+    let route = "${http.method_name(method)} /applications/:app$scope/commands"
+    if id is .Some(command) {
+        path.push("/$command")
+        route.push("/:command")
+    } else if method is .Get {
+        path.push("?with_localizations=true")
+    }
+    b.request(method, path, route, body)?
+}
