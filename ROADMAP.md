@@ -76,7 +76,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Connect to Voice Gateway v8 and advertise the supported DAVE version
 - [x] Send heartbeats with the last sequence number and detect missed replies
 - [x] Discover the public IP address and port over UDP
-- [ ] Select the transport mode once per session and check the session description
+- [x] Select the transport mode once per session and check the session description
 - [ ] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`
 - [ ] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
 - [ ] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE
