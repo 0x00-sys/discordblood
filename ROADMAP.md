@@ -157,7 +157,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Send URL-encoded audit log reasons in the `X-Audit-Log-Reason` header on raw authenticated requests
 - [x] Add audit log reasons for server settings, integration removal, AutoMod rules, stages and scheduled event creation and edits
 - [x] Add audit log reasons for member edits, kicks, bans, pruning and role changes
-- [ ] Add audit log reasons for channels, permission overwrites, voice status, announcement follows and bot-authenticated webhooks
+- [x] Add audit log reasons for channels, permission overwrites, voice status, announcement follows and bot-authenticated webhooks
 - [x] Add audit log reasons for bulk message deletion, pins, threads, invites and forum posts, including uploads
 - [x] Add audit log reasons for server emojis, stickers and soundboard sounds, including sticker uploads
 
@@ -291,7 +291,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Apply voice server updates in order after joining. Disconnect on a null endpoint and wait for its replacement
 - [x] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
 - [x] Cancel in-flight handshakes and UDP discovery on close
-- [ ] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
+- [x] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
 - [ ] Apply the voice message size limit during resume and back off after repeated oversized messages
 - [x] Send UDP keepalives and recover from write failures only if the socket is still current
 - [ ] Replace a pending WebSocket resume with one fresh join on UDP failure

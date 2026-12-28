@@ -29,10 +29,11 @@ test "guild channels return typed lists and creation only sends supplied setting
         let created = b.create_channel(guild, ChannelCreate {
             name: "updates", kind: .Some(0), position: .Some(0), permission_overwrites: .Some([overwrite]),
             parent_id: .Some(channels[0].id),
-        })?
+        }, "release + news")?
         assert created.id.value == 14 && created.name == .Some("updates") && created.guild_id == .Some(guild)
         let seen = http.ClientStubCtrl.requests()
         assert seen[0].body.is_empty()
+        assert seen[1].headers.get("x-audit-log-reason") == .Some("release%20%2B%20news")
         assert seen[1].body == .Json { data: r#"{"name":"updates","type":0,"position":0,"permission_overwrites":[{"id":"11","type":0,"allow":"0","deny":"1024"}],"parent_id":"12"}"# }
     }
 }
@@ -49,10 +50,13 @@ test "get edit and delete return the channel from Discord" {
         assert b.channel(id)?.topic == .Some("old")
         let updated = b.edit_channel(id, ChannelEdit {
             kind: .Some(0), topic: .Clear, nsfw: .Set(false), user_limit: .Set(0), parent_id: .Clear, flags: .Some(2097152),
-        })?
+        }, "reset settings")?
         assert updated.kind == 0 && updated.topic.is_none() && updated.flags == 2097152
-        assert b.delete_channel(id)?.name == .Some("deleted")
+        assert b.delete_channel(id, "event ended")?.name == .Some("deleted")
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason").is_none()
+        assert seen[1].headers.get("x-audit-log-reason") == .Some("reset%20settings")
+        assert seen[2].headers.get("x-audit-log-reason") == .Some("event%20ended")
         assert seen[1].body == .Json { data: r#"{"type":0,"topic":null,"nsfw":false,"user_limit":0,"parent_id":null,"flags":2097152}"# }
         assert seen[0].body.is_empty() && seen[2].body.is_empty()
         assert b.limits.with({ mut l => l.buckets.len() }) == 3
@@ -68,11 +72,12 @@ test "reordering sends a list and permits one parent change including removal" {
         let second = ChannelPosition { id: Id { value: 8 }, parent_id: .Clear, lock_permissions: .Set(false) }
         http.ClientStubCtrl.on_patch("/api/v10/guilds/11/channels", 204, "")
         let positions: Vec<ChannelPosition> = [first, second]
-        b.reorder_channels(guild, positions)?
+        b.reorder_channels(guild, positions, "move channels")?
         positions[0].parent_id = .Set(Id { value: 9 })
         assert (try b.reorder_channels(guild, positions)).is_err()
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 1
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("move%20channels")
         assert seen[0].body == .Json { data: r#"[{"id":"7","position":0},{"id":"8","lock_permissions":false,"parent_id":null}]"# }
     }
 }
@@ -86,10 +91,13 @@ test "permission overwrites keep the target out of the body and bucket" {
             let path = "/api/v10/channels/7/permissions/$target"
             http.ClientStubCtrl.on_put(path, 204, "")
             http.ClientStubCtrl.on_delete(path, 204, "")
-            b.set_channel_permission(channel, PermissionOverwrite { id: target, kind: 1, allow: "1024", deny: "0" })?
-            b.delete_channel_permission(channel, target)?
+            let overwrite = PermissionOverwrite { id: target, kind: 1, allow: "1024", deny: "0" }
+            b.set_channel_permission(channel, overwrite, "grant access")?
+            b.delete_channel_permission(channel, target, "access expired")?
         }
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("grant%20access")
+        assert seen[1].headers.get("x-audit-log-reason") == .Some("access%20expired")
         assert seen[0].body == .Json { data: r#"{"type":1,"allow":"1024","deny":"0"}"# }
         assert seen[1].body.is_empty()
         let routes = b.limits.with { mut limits => limits.buckets.keys() }

@@ -56,7 +56,7 @@ pub fn VoiceOpusSender.send<D: ?Discard + VoiceDaveEncryptor, B: ?Discard + Voic
     let step = transport.next(mut s.speaking, !s.held.is_empty() || queues.audio_ready())
     if step is .Nothing { return .Idle }
     if step is .Send(text) {
-        if !say_voice(mut g.gateway, text) { fail Error { reason: "could not send voice speaking update" } }
+        if !say_voice(mut g.gateway, text, .Resume) { fail Error { reason: "could not send voice speaking update" } }
         s.speaking.sent()
         return .Speaking
     }

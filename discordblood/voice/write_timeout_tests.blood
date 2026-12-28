@@ -1,0 +1,144 @@
+namespace discordblood
+
+// Fill the real loopback socket after the first heartbeat. The peer leaves it unread.
+priv layer FillVoiceSocket: std.sys.Net needs { std.sys.Net } {
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        let n = std.sys.Net.send_from(fd, tx, from)?
+        if from + n == tx.len() {
+            let padding = std.bytes.Bytes.from_vec(Vec.filled<u8>(65536, 0))
+            loop {
+                let _ = std.sys.Net.send_from(fd, padding, 0) catch {
+                    std.sys.IoError { kind: .WouldBlock, .. } => break,
+                    e => fail e,
+                }
+            }
+        }
+        n
+    }
+    ..
+}
+
+priv fn stall_voice_writes(mut g: VoiceGateway, mut peer: http.Socket, interval: u64) needs { Io } fails { Error } {
+    let deadline = std.sys.Clock.now() + 5 * SECOND
+    let frames = std.bytes.Bytes.new()
+    let hello = "{\"op\":8,\"d\":{\"heartbeat_interval\":$interval}}"
+    http.ws_encode_frame_into(mut frames, true, 1, hello, .None)
+    http.ws_encode_frame_into(mut frames, true, 1, VOICE_ACK, .None)
+    peer.write_all(frames, deadline) catch { _ => fail Error { reason: "could not send test hello" } }
+    provide { FillVoiceSocket } {
+        assert g.next_message(deadline)? == .Some(.Text(hello.clone()))
+    }
+    assert g.next_message(deadline)? == .Some(.Text(VOICE_ACK))
+}
+
+test "stalled voice speaking times out at the heartbeat and preserves queued audio for resume" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let (conn, peer) = fake_voice_gateway(deadline, [])?
+        defer peer.close_before(0)
+        let g = send_gateway(move conn)?
+        defer g.close()
+        let t = send_transport()
+        defer t.close()
+        let q = VoiceOpusQueues.new(true)
+        defer q.release()
+        let socket = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move socket)
+        let s = VoiceOpusSender.new(std.u32.MAX)?
+        assert q.send([0x80, 1, 2]).is_ok()
+        stall_voice_writes(mut g.gateway, mut peer, 300)?
+        let wake = g.gateway.heartbeat.wake_at()
+        assert std.sys.Clock.now() < wake
+        let .Err(err) = try s.send(mut g, mut t, q, socket) else { assert false; return }
+        assert err.reason == "could not send voice speaking update"
+        assert std.sys.Clock.now() >= wake && std.sys.Clock.now() < wake + 500 * MS
+        assert g.gateway.conn.is_none() && g.recovery() == .Some(.Resume)
+        assert q.audio_ready() && s.speaking.state is .Idle && g.backend.frames.is_empty()
+        assert (try g.next_message(deadline)).is_err()
+        let frames = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut frames, true, 1, VOICE_HELLO, .None)
+        http.ws_encode_frame_into(mut frames, true, 1, r#"{"op":6,"d":{"t":2}}"#, .None)
+        http.ws_encode_frame_into(mut frames, true, 1, VOICE_RESUMED, .None)
+        let (fresh, remote) = fake_voice_gateway(deadline, frames)?
+        defer remote.close_before(0)
+        let pending: Option<http.WsConn> = .Some(move fresh)
+        defer { if move pending is .Some(unused) { unused.abort() } }
+        resume_dave_voice(mut g, "voice.discord.media", { _ => () }, { url => resume_socket(mut pending, url) })?
+        g.gateway.heartbeat.deadline = 0
+        assert s.send(mut g, mut t, q, socket)? == .Speaking
+        assert q.audio_ready() && g.recovery().is_none()
+        check_resume_frames(mut remote, deadline, [
+            .Text(r#"{"op":7,"d":{"server_id":"123","session_id":"session","token":"fake","seq_ack":-1}}"#),
+            .Text(r#"{"op":3,"d":{"t":2,"seq_ack":-1}}"#),
+            .Text(r#"{"op":3,"d":{"t":3,"seq_ack":0}}"#),
+            .Text(r#"{"op":5,"d":{"speaking":1,"delay":0,"ssrc":4294967295}}"#),
+        ])?
+        g.gateway.heartbeat.deadline = 0
+        assert !say_voice(mut g.gateway, "late", .Resume)
+        assert g.recovery() == .Some(.Resume) && g.gateway.conn.is_none()
+        let rx = std.bytes.Bytes.new()
+        assert remote.read(mut rx, 4096, deadline)? == 0
+    }
+}
+
+test "stalled voice DAVE binary and text replies retire the socket and require a fresh session" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for binary in [true, false] {
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let (conn, peer) = fake_voice_gateway(deadline, [])?
+            defer peer.close_before(0)
+            let c = dave_credentials()
+            let gateway = identify_voice(move conn, c.guild_id, c.user_id, c.session_id, c.token, VoiceSinks.new(), 1)?
+            let closed = std.sync.Shared.new_mutex<Vec<u16>>([])
+            defer closed.release_mutex()
+            let backend = TestDave { version: 1, closed: closed.share() }
+            let g = VoiceDaveGateway { gateway, backend, version: 1, transitions: DaveTransitions { active: .Some(1) } }
+            let start = {
+                defer g.close()
+                stall_voice_writes(mut g.gateway, mut peer, if binary { 300 } else { 5000 })?
+                let frames = std.bytes.Bytes.new()
+                if binary {
+                    http.ws_encode_frame_into(mut frames, true, 2, b"\x00\x07\x1b\x00\x01\x08", .None)
+                } else {
+                    http.ws_encode_frame_into(mut frames, true, 1, r#"{"op":21,"d":{"transition_id":2,"protocol_version":1}}"#, .None)
+                }
+                peer.write_all(frames, deadline)?
+                let before_write = std.sys.Clock.now()
+                let wake = g.gateway.heartbeat.wake_at()
+                assert before_write < wake
+                let .Err(err) = try g.next_message(deadline) else { assert false; return }
+                if binary {
+                    assert err.reason == "could not send DAVE MLS message" && g.backend.proposals_seen == [[0, 1, 8]]
+                    assert std.sys.Clock.now() >= wake && std.sys.Clock.now() < wake + 500 * MS
+                } else {
+                    assert err.reason == "could not send DAVE transition ready" && g.backend.prepared == [(2, 1)]
+                    assert std.sys.Clock.now() >= before_write + SECOND
+                }
+                assert g.gateway.conn.is_none() && g.recovery() == .Some(.Rejoin) && g.failed
+                assert (try g.next_message(deadline)).is_err()
+                before_write
+            }
+            assert std.sys.Clock.now() - start < 2 * SECOND
+            assert closed.with_mutex({ versions => versions.clone() }) == [1]
+        }
+    }
+}
+
+test "a DAVE write cannot replace a queued terminal voice close with a retry" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let frames = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut frames, true, 2, b"\x00\x07\x1b\x00\x01\x08", .None)
+        http.ws_encode_frame_into(mut frames, true, 8, b"\x0f\xb1", .None)
+        let (conn, peer) = fake_voice_gateway(deadline, frames)?
+        defer peer.close_before(0)
+        let heartbeat = VoiceHeartbeat.new()
+        heartbeat.opened(std.sys.Clock.now())
+        let gateway = VoiceGateway { conn: .Some(move conn), session_id: "session", heartbeat, recovery: voice_recovery(), sinks: VoiceSinks.new() }
+        let backend = TestDave { version: 1, closed: std.sync.Shared.new_mutex<Vec<u16>>([]) }
+        let g = VoiceDaveGateway { gateway, backend, version: 1 }
+        defer g.close()
+        assert (try g.next_message(deadline)).is_err()
+        assert g.recovery() == .Some(.Stop) && g.gateway.recovery.code == .Some(4017)
+    }
+}
