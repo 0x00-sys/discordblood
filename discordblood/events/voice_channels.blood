@@ -1,0 +1,70 @@
+namespace discordblood
+
+pub struct VoiceServerUpdateEvent {
+    pub guild_id: Id,
+    /// None while Discord allocates a replacement voice server.
+    pub endpoint: Option<str>,
+    pub token: std.Redacted<str>,
+}
+
+@derive(std.Json)
+pub struct VoiceChannelEffectSend {
+    pub channel_id: Id,
+    pub guild_id: Id,
+    pub user_id: Id,
+    pub emoji: Option<ReactionEmoji> = .None,
+    pub animation_type: Option<u64> = .None,
+    pub animation_id: Option<u64> = .None,
+    pub sound_id: Option<Id> = .None,
+    pub sound_volume: Option<f64> = .None,
+}
+
+@derive(std.Json)
+pub struct VoiceChannelStatusUpdate {
+    pub id: Id,
+    pub guild_id: Id,
+    pub status: Option<str>,
+}
+
+@derive(Copy, std.Json)
+pub struct VoiceChannelStartTimeUpdate {
+    pub id: Id,
+    pub guild_id: Id,
+    /// Unix time in seconds.
+    pub voice_start_time: Option<i64> = .None,
+}
+
+pub fn Event.voice_server_update(e: Event) -> Option<VoiceServerUpdateEvent> fails { Error } {
+    let .Some(server) = e.decode<VoiceServerUpdate>("VOICE_SERVER_UPDATE")? else { return .None }
+    let VoiceServerUpdate { guild_id, endpoint, token } = move server
+    if endpoint.is_none() && (try std.json.Cursor.new(e.json).field("endpoint")).is_err() {
+        fail Error { reason: "unreadable event payload" }
+    }
+    if endpoint is .Some(host) && (host.is_empty() || token.is_empty()) {
+        fail Error { reason: "unreadable event payload" }
+    }
+    .Some(VoiceServerUpdateEvent { guild_id, endpoint, token: std.Redacted.new(move token) })
+}
+
+pub fn Event.voice_channel_effect_send(e: Event) -> Option<VoiceChannelEffectSend> fails { Error } {
+    let .Some(effect) = e.decode<VoiceChannelEffectSend>("VOICE_CHANNEL_EFFECT_SEND")? else { return .None }
+    if effect.emoji is .Some(emoji) && emoji.id.is_none() && !(emoji.name is .Some(name) && !name.is_empty()) {
+        fail Error { reason: "unreadable event payload" }
+    }
+    if effect.sound_volume is .Some(volume) && (volume < 0.0 || volume > 1.0) {
+        fail Error { reason: "unreadable event payload" }
+    }
+    .Some(move effect)
+}
+
+pub fn Event.voice_channel_status_update(e: Event) -> Option<VoiceChannelStatusUpdate> fails { Error } {
+    let .Some(update) = e.decode<VoiceChannelStatusUpdate>("VOICE_CHANNEL_STATUS_UPDATE")? else { return .None }
+    if update.status.is_none() && (try std.json.Cursor.new(e.json).field("status")).is_err() {
+        fail Error { reason: "unreadable event payload" }
+    }
+    .Some(move update)
+}
+
+pub fn Event.voice_channel_start_time_update(e: Event) -> Option<VoiceChannelStartTimeUpdate> fails { Error } {
+    e.decode<VoiceChannelStartTimeUpdate>("VOICE_CHANNEL_START_TIME_UPDATE")?
+}
