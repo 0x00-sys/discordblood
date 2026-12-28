@@ -138,11 +138,15 @@ Use `bot.cached_guild(id)` for server metadata, `bot.cached_channel(id)` for a c
 
 Use `bot.cached_user(id)` for a user from Ready, a user update or a member record. Use `bot.cached_member(guild, user)` for a server membership. Each takes one slot. Enable the Guild Members intent for membership updates. A cache miss tells you nothing about whether a user belongs to a server.
 
+Use `bot.cached_voice_state(guild, user)` for a user's voice state. Enable the Guild Voice States intent for updates. Each connected user takes one `.VoiceState` slot per server. The lookup returns `None` after a disconnect or eviction.
+
 ## Voice
 
 Voice signaling and recovery have been tested with local peers and test backends. Encrypted audio has not been verified on Discord.
 
 Enable the Guild Voice States intent. After `bot.request_voice_join`, call [`bot.complete_voice_join`](discordblood/voice/secure_join.blood) on both voice updates. It returns `None` until the matching state and server are available.
+
+Keep the `issuance` field on credentials from the bot. `VoiceSetup.connect` and DAVE setup use it to reject stale connections even when Discord reuses credentials. A standalone `VoiceGateway.connect` starts with raw credentials and cannot distinguish identical joins.
 
 For a send-only bot, omit the receive queue. Set `self_deaf: true` in the `VoiceJoinRequest` you pass to `bot.request_voice_join`. Use `discordblood.VoiceOpusQueues.new(true)` to create only the send queue. With these queues, `VoiceOpusReceiver.read` returns `.Closed` without reading a UDP packet.
 

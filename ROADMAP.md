@@ -46,7 +46,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Give handlers the previous cached channel or thread on update or deletion, including thread archival
 - [ ] Give handlers the previous cached server on GUILD_DELETE, including outages, and the previous cached role on update or deletion
 - [x] Give handlers the previous cached stage instance, scheduled event or soundboard sound on update or deletion
-- [ ] Cache voice states by server and user from GUILD_CREATE and VOICE_STATE_UPDATE and remove them on disconnect
+- [x] Cache voice states by server and user from GUILD_CREATE and VOICE_STATE_UPDATE and remove them on disconnect
 - [ ] Give handlers the previous cached voice state on VOICE_STATE_UPDATE, including disconnects
 - [x] Update last message IDs for messages and new forum or media posts
 - [x] Update or clear the last pin time on CHANNEL_PINS_UPDATE
@@ -303,7 +303,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Apply the voice message size limit during resume and back off after repeated oversized messages
 - [x] Send UDP keepalives and recover from write failures only if the socket is still current
 - [x] Replace a pending WebSocket resume with one fresh join on UDP failure
-- [ ] Ignore stale events, retries and teardown from a previous connection or join
+- [x] Ignore stale events, retries and teardown from a previous connection or join
 - [x] Restore active voice connections after a shard reconnect with the latest channel, mute and deaf settings
 - [x] Create a DAVE backend per fresh session and advertise its supported version in Identify
 - [x] Tell DAVE the local SSRC and report each remote participant joining or leaving once

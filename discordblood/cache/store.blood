@@ -6,6 +6,7 @@ priv enum CacheKey {
     Emojis(Id), Stickers(Id), StageInstance(Id), ScheduledEvent(Id), SoundboardSound(Id),
     Member { guild: Id, user: Id },
     Presence { guild: Id, user: Id },
+    VoiceState { guild: Id, user: Id },
     ThreadMember { thread: Id, user: Id },
 }
 
@@ -37,7 +38,8 @@ priv struct GuildSize {
 
 priv fn owns_guild(key: CacheKey) -> bool {
     match key {
-        .Guild(_) | .Emojis(_) | .Stickers(_) | .StageInstance(_) | .ScheduledEvent(_) | .SoundboardSound(_) => true,
+        .Guild(_) | .Emojis(_) | .Stickers(_) | .StageInstance(_) | .ScheduledEvent(_) |
+        .SoundboardSound(_) | .VoiceState { .. } => true,
         _ => false,
     }
 }
@@ -142,6 +144,7 @@ priv fn update_cache(mut c: Cache, mut e: Event) fails { std.json.Bad } {
             cache_members_and_presences(mut c, e, chunk.guild_id, chunk.members)?
         },
         "PRESENCE_UPDATE" if tracks(c, .Presence) => cache_presence(mut c, e.shard, .None, std.json.Cursor.new(e.json)),
+        "VOICE_STATE_UPDATE" if tracks(c, .VoiceState) => cache_voice_update(mut c, e)?,
         "GUILD_CREATE" | "GUILD_UPDATE" => {
             if c.types.is_none() { cache_guild(mut c, e)? }
             else {

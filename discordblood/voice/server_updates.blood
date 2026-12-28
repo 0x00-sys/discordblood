@@ -19,12 +19,15 @@ priv fn update_voice_server(mut join: VoiceJoin, server: VoiceServerUpdate) {
 }
 
 priv fn begin_voice_server_change(b: Bot, guild: Id, moves_only: bool = false, expected: Option<u64> = .None) -> Option<u64> {
+    claim_voice_server_change(b, guild, moves_only, { join => expected.is_none() || expected == .Some(join.generation) })
+}
+
+priv fn claim_voice_server_change(b: Bot, guild: Id, moves_only: bool, current: VoiceJoin -> bool) -> Option<u64> {
     b.requests.with { mut q =>
         let generation: Option<u64> = .None
         let next = q.voice_generation.wrapping_add(1)
         let _ = q.joins.modify(guild) { mut join =>
-            if !(join.change is .Ready) { return }
-            if expected is .Some(id) && join.generation != id { return }
+            if !(join.change is .Ready) || !current(join) { return }
             if join.server.is_some() && (join.state.is_none() || (moves_only && !join.moving)) { return }
             join.change = .Closing
             // A null endpoint can finish teardown without replacing the issued credentials.
@@ -43,6 +46,11 @@ priv fn finish_voice_server_change(b: Bot, guild: Id, generation: u64) -> Option
             if join.generation != generation || !(join.change is .Closing) { return }
             join.change = .Idle
             result = voice_credentials(mut join)
+            if result.is_none() && join.issued.take() is .Some(old) {
+                // Keep the previous token for move checks after its gateway has closed.
+                old.issuance = .None
+                join.issued = .Some(move old)
+            }
         }
         result
     }
@@ -54,8 +62,12 @@ pub fn Bot.apply_voice_server_update(b: Bot, guild: Id, mut gateway: Option<Voic
 }
 
 priv fn apply_voice_change(b: Bot, guild: Id, mut gateway: Option<VoiceGateway>, moves_only: bool) -> Option<VoiceCredentials> needs { Io } {
-    if gateway is .Some(g) && g.recovery.guild != guild { return .None }
-    let .Some(generation) = begin_voice_server_change(b, guild, moves_only) else { return .None }
+    let .Some(generation) = claim_voice_server_change(b, guild, moves_only, { join =>
+        let .Some(issued) = join.issued else { return gateway.is_none() }
+        if issued.issuance.is_none() { return gateway.is_none() }
+        let .Some(g) = gateway else { return false }
+        voice_gateway_matches(g, issued)
+    }) else { return .None }
     if std.mem.replace(mut gateway, .None) is .Some(old) { old.close() }
     // A replacement may arrive while the old socket closes.
     finish_voice_server_change(b, guild, generation)
