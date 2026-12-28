@@ -1,0 +1,76 @@
+namespace discordblood
+
+@derive(Copy)
+pub enum MessageCursor { Latest, Before(Id), After(Id), Around(Id) }
+
+@derive(std.Json)
+pub struct MessagePin { pub pinned_at: str, pub message: Message }
+
+@derive(std.Json)
+pub struct MessagePins { pub items: Vec<MessagePin>, pub has_more: bool }
+
+priv fn add_history_limit(mut query: str, limit: u64) {
+    if limit == 0 { return }
+    let separator = if query.is_empty() { "?" } else { "&" }
+    query.push("${separator}limit=$limit")
+}
+
+/// Newest first. A limit of 0 uses Discord's default of 50.
+pub fn Bot.messages(b: Bot, channel: Id, cursor: MessageCursor = .Latest, limit: u64 = 0) -> Vec<Message> needs { Io } fails { Error } {
+    if limit > 100 { fail Error { reason: "a page holds at most 100 messages" } }
+    let path = "/channels/$channel/messages"
+    let query = match cursor {
+        .Latest => "",
+        .Before(id) => "?before=$id",
+        .After(id) => "?after=$id",
+        .Around(id) => "?around=$id",
+    }
+    add_history_limit(mut query, limit)
+    b.request(.Get, "$path$query", "GET $path", "")?.decode<Vec<Message>>()?
+}
+
+pub fn Bot.message(b: Bot, channel: Id, message: Id) -> Message needs { Io } fails { Error } {
+    let path = "/channels/$channel/messages"
+    b.request(.Get, "$path/$message", "GET $path/:id", "")?.decode<Message>()?
+}
+
+pub fn Bot.delete_message(b: Bot, channel: Id, message: Id) needs { Io } fails { Error } {
+    let path = "/channels/$channel/messages"
+    let _ = b.request(.Delete, "$path/$message", "DELETE $path/:id", "")?
+}
+
+/// One ID uses ordinary deletion. Discord rejects a batch containing messages older than two weeks.
+pub fn Bot.delete_messages(b: Bot, channel: Id, messages: Vec<Id>) needs { Io } fails { Error } {
+    if messages.is_empty() { return }
+    if messages.len() == 1 { return b.delete_message(channel, messages[0])? }
+    if messages.len() > 100 { fail Error { reason: "cannot delete more than 100 messages at once" } }
+    let seen: Set<Id> = Set.new()
+    for id in messages {
+        if !seen.insert(id) { fail Error { reason: "duplicate message ID" } }
+    }
+    let path = "/channels/$channel/messages/bulk-delete"
+    let _ = b.request(.Post, path, "POST $path", "{\"messages\":${std.json.encode(messages)}}")?
+}
+
+/// When has_more is true, pass the last pin's pinned_at as before. A limit of 0 uses Discord's default of 50.
+pub fn Bot.pins(b: Bot, channel: Id, before: str = "", limit: u64 = 0) -> MessagePins needs { Io } fails { Error } {
+    if limit > 50 { fail Error { reason: "a page holds at most 50 pins" } }
+    let path = "/channels/$channel/messages/pins"
+    let query = ""
+    if !before.is_empty() {
+        query.push("?before=")
+        std.url.encode_component(mut query, before)
+    }
+    add_history_limit(mut query, limit)
+    b.request(.Get, "$path$query", "GET $path", "")?.decode<MessagePins>()?
+}
+
+pub fn Bot.pin_message(b: Bot, channel: Id, message: Id) needs { Io } fails { Error } {
+    let path = "/channels/$channel/messages/pins"
+    let _ = b.request(.Put, "$path/$message", "PUT $path/:id", "")?
+}
+
+pub fn Bot.unpin_message(b: Bot, channel: Id, message: Id) needs { Io } fails { Error } {
+    let path = "/channels/$channel/messages/pins"
+    let _ = b.request(.Delete, "$path/$message", "DELETE $path/:id", "")?
+}

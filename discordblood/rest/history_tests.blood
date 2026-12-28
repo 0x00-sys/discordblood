@@ -1,0 +1,112 @@
+namespace discordblood
+
+test "message history uses one cursor and one route across pages" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 7 }
+        let path = "/api/v10/channels/7/messages"
+        http.ClientStubCtrl.on(.Get, .Target { target: path.clone() }, 200,
+            r#"[{"id":"12","channel_id":"7","content":"new"},{"id":"11","channel_id":"7"}]"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?before=11&limit=100" }, 200, "[]")
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?after=12" }, 200, "[]")
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?around=12&limit=1" }, 200, "[]")
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?limit=5" }, 200, "[]")
+        let page = b.messages(channel)?
+        assert page.len() == 2 && page[0].content == "new"
+        assert b.messages(channel, .Before(page[1].id), 100)?.is_empty()
+        assert b.messages(channel, .After(page[0].id))?.is_empty()
+        assert b.messages(channel, .Around(page[0].id), 1)?.is_empty()
+        assert b.messages(channel, .Latest, 5)?.is_empty()
+        assert b.limits.with({ mut l => l.buckets.len() == 1 && l.buckets.contains("GET /channels/7/messages") })
+    }
+}
+
+test "single messages share a route across IDs and keep Discord errors private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 7 }
+        http.ClientStubCtrl.on_get("/api/v10/channels/7/messages/11", 200, r#"{"id":"11","channel_id":"7","embeds":[{"title":"hello"}]}"#)
+        http.ClientStubCtrl.on_get("/api/v10/channels/7/messages/12", 404, r#"{"code":10008,"message":"private"}"#)
+        assert b.message(channel, Id { value: 11 })?.embeds[0].title == "hello"
+        assert (try b.message(channel, Id { value: 12 })) is .Err(Error { reason: "Discord returned HTTP 404 (code 10008)" })
+        assert b.limits.with({ mut l => l.buckets.len() == 1 && l.buckets.contains("GET /channels/7/messages/:id") })
+    }
+}
+
+test "deletion skips empty batches, deletes one directly and posts string IDs for a batch" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 7 }
+        let id = Id { value: 11 }
+        b.delete_messages(channel, [])?
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_delete("/api/v10/channels/7/messages/11", 204, "")
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/messages/bulk-delete", 204, "")
+        b.delete_messages(channel, [id])?
+        b.delete_messages(channel, [id, Id { value: std.u64.MAX }])?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && seen[0].body == .Empty
+        assert seen[1].body == .Json { data: r#"{"messages":["11","18446744073709551615"]}"# }
+        assert b.limits.with({ mut l => l.buckets.contains("DELETE /channels/7/messages/:id") &&
+            l.buckets.contains("POST /channels/7/messages/bulk-delete") })
+    }
+}
+
+test "invalid page sizes and deletion batches send no request" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 7 }
+        assert (try b.messages(channel, .Latest, 101)).is_err()
+        assert (try b.pins(channel, "", 51)).is_err()
+        let ids: Vec<Id> = []
+        for i in 1..=101 { ids.push(Id { value: i }) }
+        assert (try b.delete_messages(channel, ids)).is_err()
+        assert (try b.delete_messages(channel, [ids[0], ids[1], ids[0]])).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/messages/bulk-delete", 204, "")
+        b.delete_messages(channel, ids.slice(0, 100))?
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "pins page by the exact pin time and keep one route per channel" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 7 }
+        let path = "/api/v10/channels/7/messages/pins"
+        let empty = r#"{"items":[],"has_more":false}"#
+        http.ClientStubCtrl.on(.Get, .Target { target: path.clone() }, 200,
+            r#"{"items":[{"pinned_at":"2026-10-30T12:34:56.123456+01:00","message":{"id":"11","channel_id":"7"}}],"has_more":true}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?before=2026-10-30T12%3A34%3A56.123456%2B01%3A00&limit=50" }, 200, empty)
+        http.ClientStubCtrl.on(.Get, .Target { target: "/api/v10/channels/8/messages/pins?limit=1" }, 200, empty)
+        let page = b.pins(channel)?
+        assert page.has_more && page.items.len() == 1 && page.items[0].message.id.value == 11
+        let next = b.pins(channel, page.items[0].pinned_at, 50)?
+        assert !next.has_more && next.items.is_empty()
+        assert b.pins(Id { value: 8 }, "", 1)?.items.is_empty()
+        assert b.limits.with({ mut l => l.buckets.len() == 2 && l.buckets.contains("GET /channels/7/messages/pins") &&
+            l.buckets.contains("GET /channels/8/messages/pins") })
+    }
+}
+
+test "pin and unpin use separate methods and accept empty responses" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let path = "/api/v10/channels/7/messages/pins/11"
+        http.ClientStubCtrl.on_put(path, 204, "")
+        http.ClientStubCtrl.on_delete(path, 204, "")
+        b.pin_message(Id { value: 7 }, Id { value: 11 })?
+        b.unpin_message(Id { value: 7 }, Id { value: 11 })?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && seen[0].method == .Put && seen[1].method == .Delete
+        assert seen[0].body == .Empty && seen[1].body == .Empty
+        assert b.limits.with({ mut l => l.buckets.contains("PUT /channels/7/messages/pins/:id") &&
+            l.buckets.contains("DELETE /channels/7/messages/pins/:id") })
+    }
+}
