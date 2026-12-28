@@ -90,3 +90,26 @@ test "application identity errors keep credentials, identifiers and response bod
         })
     }
 }
+
+test "only external identity fields accept escaped path delimiters" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 1 }
+        let external = "CUSTOM%2Ftype/player%2Fone%20%3F%23%25%2B"
+        http.ClientStubCtrl.on(.Get, .Target { target: "/api/v10/applications/1/application-identities/$external" },
+            200, r#"{"identities":[]}"#)
+        http.ClientStubCtrl.on(.Post, .Target { target: "/api/v10/users/2/application-identities/1/$external/delete" }, 204, "")
+        assert b.application_identities(app, "CUSTOM/type", "player/one ?#%+")?.is_empty()
+        b.delete_application_identity(app, ApplicationIdentity {
+            user_id: Id { value: 2 }, provider_type: "CUSTOM/type", provider_issued_user_id: "player/one ?#%+",
+        })?
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+    assert valid_rest_path("/applications/1/users/2/identities/player%2Fone/profile")
+    for path in [
+        "/applications/1%2F2/application-identities/custom/id", "/users/1/application-identities/1%2F2/custom/id/delete",
+        "/applications/1/application-identities/custom/id%2Fname/more", "/channels/1/identities/player%2Fone/profile",
+        "/applications/1/users/2/identities/a%2F..%2Fb/profile", "/applications/1/application-identities/custom/a%25252Fb",
+    ] { assert !valid_rest_path(path) }
+}
