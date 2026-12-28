@@ -1,5 +1,44 @@
 namespace discordblood
 
+test "legacy presence replacements keep order and allow partial users without a guild" {
+    let json = r#"[
+        {"user":{"id":"9"}},
+        {"guild_id":"7","user":{"id":"8","username":"Sam"},"status":"future","since":1234,
+         "activities":[{"name":"New","type":999,"application_id":"42"}],
+         "client_status":{"console":"busy"},"future":true},
+        {"guild_id":null,"user":{"id":"6"},"since":null}
+    ]"#
+    let e = Event { shard: 0, name: "PRESENCES_REPLACE", json: json.clone() }
+    let items = e.presences_replace()?.get()?
+    assert items.len() == 3 && e.json == json
+    assert items[0].user.id.value == 9 && items[0].guild_id.is_none()
+    assert items[0].status.is_empty() && items[0].since.is_none()
+    assert items[0].activities.is_empty() && items[0].client_status.is_empty()
+    let p = items[1]
+    assert p.guild_id.get()?.value == 7 && p.user.username == "Sam"
+    assert p.status == "future" && p.since == .Some(1234)
+    assert p.activities.len() == 1 && p.activities[0].kind == 999
+    assert p.activities[0].application_id.get()?.value == 42 && p.client_status.lookup("console") == .Some("busy")
+    assert items[2].guild_id.is_none() && items[2].since.is_none()
+    e.json = "[]"
+    assert e.presences_replace()?.get()?.is_empty()
+}
+
+test "legacy presence replacements skip other events and reject malformed entries" {
+    let e = Event { shard: 0, name: "PRESENCE_UPDATE", json: "not JSON" }
+    assert e.presences_replace()?.is_none()
+    e.name = "PRESENCES_REPLACE"
+    for json in [
+        "{}", "not JSON", "[{}]", r#"[{"user":{"id":"1"}},{"user":{}}]"#,
+        r#"[{"user":{"id":"9"},"guild_id":"bad"}]"#,
+        r#"[{"user":{"id":"9"},"activities":[{"name":"a","type":"bad"}]}]"#,
+    ] {
+        e.json = json.clone()
+        assert (try e.presences_replace()) is .Err(Error { reason: "unreadable event payload" })
+        assert e.json == json
+    }
+}
+
 test "presence updates keep partial users, unknown kinds and numeric application IDs" {
     let json = r#"{
         "guild_id":"7","user":{"id":"9"},"status":"future","client_status":{"console":"busy"},
