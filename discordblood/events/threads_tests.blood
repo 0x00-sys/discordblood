@@ -1,0 +1,89 @@
+namespace discordblood
+
+test "thread list sync distinguishes all parents from none and keeps parents without threads" {
+    let event = Event { shard: 0, name: "THREAD_LIST_SYNC", json: r#"{"guild_id":"7","threads":[],"members":[]}"# }
+    assert event.thread_list_sync()? is .Some(all) && all.channel_ids.is_none()
+    event.json = r#"{"guild_id":"7","channel_ids":[],"threads":[]}"#
+    let .Some(empty) = event.thread_list_sync()? else { assert false; return }
+    assert empty.channel_ids is .Some(ids) && ids.is_empty() && empty.members.is_empty()
+
+    let json = r#"{"guild_id":"7","channel_ids":["2",3],"threads":[{"id":"4","parent_id":"2","type":999}],
+        "members":[{"id":"4","user_id":"9","join_timestamp":"now","flags":8,"member":{"nick":"Sam"}}],"future":true}"#
+    event.json = json.clone()
+    let .Some(sync) = event.thread_list_sync()? else { assert false; return }
+    assert sync.guild_id.value == 7 && sync.channel_ids is .Some(ids) && ids == [Id { value: 2 }, Id { value: 3 }]
+    assert sync.threads[0].guild_id == .Some(sync.guild_id) && sync.threads[0].kind == 999
+    assert sync.members[0].id == sync.threads[0].id && sync.members[0].user_id.value == 9
+    assert sync.members[0].member is .Some(m) && m.guild_id == .Some(sync.guild_id)
+    assert event.json == json
+}
+
+test "thread member update reads the current membership without the cache" {
+    let json = r#"{"guild_id":"7","id":"4","user_id":"9","join_timestamp":"now","flags":64,"extra":{}}"#
+    let event = Event { shard: 1, name: "THREAD_MEMBER_UPDATE", json: json.clone() }
+    let .Some(update) = event.thread_member_update()? else { assert false; return }
+    assert update.guild_id.value == 7 && update.thread_member.id.value == 4 && update.thread_member.user_id.value == 9
+    assert update.thread_member.flags == 64 && update.thread_member.join_timestamp == "now"
+    assert update.thread_member.member.is_none() && event.thread_members_update()?.is_none() && event.json == json
+}
+
+test "thread membership changes fill nested IDs and retain rich presences and removals" {
+    let json = r#"{"id":"4","guild_id":"7","member_count":50,"added_members":[
+        {"join_timestamp":"now","flags":1,"member":{"user":{"id":"8"},"nick":"Sam"},
+         "presence":{"user":{"id":"8"},"status":"idle","client_status":{"web":"idle"},
+            "activities":[{"type":99,"name":"Game","application_id":"22"}],"future":true}},
+        {"id":"4","user_id":"9","join_timestamp":"later","flags":0,"presence":null},
+        {"user_id":"10","join_timestamp":"last","flags":2,"member":null}
+    ],"removed_member_ids":["11",12],"unknown":true}"#
+    let event = Event { shard: 0, name: "THREAD_MEMBERS_UPDATE", json: json.clone() }
+    let .Some(change) = event.thread_members_update()? else { assert false; return }
+    assert change.id.value == 4 && change.guild_id.value == 7 && change.member_count == 50
+    assert change.removed_member_ids == [Id { value: 11 }, Id { value: 12 }] && change.added_members.len() == 3
+    let first = change.added_members[0]
+    assert first.thread_member.id == change.id && first.thread_member.user_id.value == 8
+    assert first.thread_member.member is .Some(m) && m.guild_id == .Some(change.guild_id) && m.nick == .Some("Sam")
+    let .Some(p) = first.presence else { assert false; return }
+    assert p.guild_id == change.guild_id && p.user.id == first.thread_member.user_id && p.status == "idle"
+    assert p.client_status.lookup("web") == .Some("idle") && p.activities[0].application_id == .Some(Id { value: 22 })
+    for i in 1..3 {
+        assert change.added_members[i].thread_member.member.is_none() && change.added_members[i].presence.is_none()
+    }
+    assert event.json == json && event.thread_member_update()?.is_none()
+}
+
+test "thread membership changes accept additions and removals independently" {
+    let event = Event { shard: 0, name: "THREAD_MEMBERS_UPDATE", json: r#"{
+        "id":"4","guild_id":"7","member_count":1,"added_members":[{"user_id":"8","join_timestamp":"now","flags":0}]
+    }"# }
+    assert event.thread_members_update()? is .Some(add) && add.removed_member_ids.is_empty()
+    event.json = r#"{"id":"4","guild_id":"7","member_count":0,"removed_member_ids":["8"]}"#
+    assert event.thread_members_update()? is .Some(remove) && remove.added_members.is_empty() && remove.member_count == 0
+}
+
+test "thread accessors skip unrelated events and leave malformed payloads intact" {
+    let event = Event { shard: 2, name: "OTHER", json: "not JSON" }
+    assert event.thread_list_sync()?.is_none() && event.thread_member_update()?.is_none() && event.thread_members_update()?.is_none()
+    event.name = "THREAD_LIST_SYNC"
+    for json in [
+        r#"{"guild_id":"7","channel_ids":null,"threads":[]}"#,
+        r#"{"guild_id":"7","threads":[{"id":"bad","type":11}]}"#,
+        r#"{"guild_id":"7","threads":[],"members":null}"#,
+    ] {
+        event.json = json.clone()
+        assert (try event.thread_list_sync()) is .Err(Error { reason: "unreadable event payload" })
+        assert event.json == json
+    }
+    event.name = "THREAD_MEMBER_UPDATE"
+    event.json = r#"{"id":"4","user_id":"8","join_timestamp":"now","flags":0}"#
+    assert (try event.thread_member_update()) is .Err(Error { reason: "unreadable event payload" })
+    event.name = "THREAD_MEMBERS_UPDATE"
+    for json in [
+        r#"{"id":"4","guild_id":"7","member_count":1,"removed_member_ids":["bad"]}"#,
+        r#"{"id":"4","guild_id":"7","member_count":1,"added_members":[{"id":"5","user_id":"8","join_timestamp":"now","flags":0}]}"#,
+        r#"{"id":"4","guild_id":"7","member_count":1,"added_members":[{"user_id":"8","join_timestamp":"now","flags":0,"presence":{"user":{"id":"9"}}}]}"#,
+    ] {
+        event.json = json.clone()
+        assert (try event.thread_members_update()) is .Err(Error { reason: "unreadable event payload" })
+        assert event.json == json
+    }
+}
