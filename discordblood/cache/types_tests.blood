@@ -1,0 +1,162 @@
+namespace discordblood
+
+test "a zero limit or empty allowlist never caches a record" {
+    for options in [
+        Options { intents: 0, cache_types: .Some([.Message, .Guild]) },
+        Options { intents: 0, cache_limit: 2, cache_types: .Some([]) },
+    ] {
+        let b = Bot.new("test", options)
+        defer b.close()
+        thread_ready(b)
+        remember_guild(b)
+        remember(b, 1)
+        let edit = Event { shard: 0, name: "MESSAGE_UPDATE", json: r#"{"id":1,"channel_id":2}"# }
+        cache_dispatch(b, mut edit)
+        assert edit.previous_messages.is_empty()
+        assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+    }
+}
+
+test "guild collections and later updates share only the selected slots" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 3, cache_types: .Some([.Guild, .Channel, .Role]) })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let channel = Id { value: 2 }
+    let json = r#"{"id":"3","name":"Server","channels":[{"id":"2","type":0}],"roles":[{"id":"3","name":"first"}],
+        "threads":[{"id":"4","type":11}],"members":[{"user":{"id":"7"}}],"presences":[{"user":{"id":"7"}}],
+        "stickers":[],"emojis":[],"stage_instances":[{}],"guild_scheduled_events":null,"soundboard_sounds":[{}]}"#
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: move json })
+    cache_event(b, Event { shard: 0, name: "GUILD_UPDATE", json: r#"{"id":"3","name":"New","emojis":[{}],"members":null}"# })
+    cache_event(b, Event { shard: 0, name: "GUILD_MEMBER_ADD", json: r#"{"guild_id":"3","user":{"id":"7"}}"# })
+    cache_event(b, Event { shard: 0, name: "STAGE_INSTANCE_CREATE", json:
+        r#"{"id":"5","guild_id":"3","channel_id":"2","topic":"Talk","privacy_level":2}"# })
+    cache_event(b, Event { shard: 0, name: "GUILD_ROLE_UPDATE", json: r#"{"guild_id":3,"role":{"id":3,"name":"staff"}}"# })
+    cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":4,"guild_id":3,"type":11,"parent_id":2}"# })
+    remember(b, 5)
+    assert b.cached_channel(channel).get()?.last_message_id == .Some(Id { value: 5 })
+    assert b.cached_channel(Id { value: 4 }).is_none()
+    assert b.cached_role(guild).get()?.name == "staff"
+    let g = b.cached_guild(guild).get()?
+    assert g.name == "New" && g.channels.is_empty() && g.roles.is_empty() && g.members.is_empty()
+    assert b.cache.with({ mut c => c.entries.len() == 3 && c.member_users.is_empty() && c.stage_channels.is_empty() })
+    assert b.cache.with({ mut c => c.guild_sizes.lookup(guild) is .Some(size) && size.records == 3 && size.sound_sequence.is_none() })
+    for name in ["MESSAGE_UPDATE", "MESSAGE_DELETE", "MESSAGE_DELETE_BULK"] {
+        let e = Event { shard: 0, name: name.clone(), json: r#"{"id":5,"ids":[5],"channel_id":2}"# }
+        cache_dispatch(b, mut e)
+        assert e.previous_messages.is_empty() && b.cached_message(Id { value: 5 }).is_none()
+    }
+    assert b.cached_channel(channel).is_some()
+}
+
+test "unselected events do not need a decodable payload" {
+    let c = Cache { limit: 1, types: .Some([.Role]) }
+    for name in ["MESSAGE_CREATE", "MESSAGE_UPDATE", "MESSAGE_DELETE", "MESSAGE_DELETE_BULK",
+        "MESSAGE_REACTION_ADD", "MESSAGE_POLL_VOTE_ADD", "GUILD_MEMBERS_CHUNK", "USER_UPDATE",
+        "CHANNEL_CREATE", "THREAD_CREATE", "THREAD_LIST_SYNC", "THREAD_MEMBERS_UPDATE", "GUILD_MEMBER_ADD",
+        "GUILD_EMOJIS_UPDATE", "GUILD_SOUNDBOARD_SOUND_CREATE", "STAGE_INSTANCE_CREATE", "GUILD_SCHEDULED_EVENT_CREATE"] {
+        let e = Event { shard: 0, name: name.clone(), json: "null" }
+        apply_dispatch(mut c, mut e)?
+    }
+    assert c.entries.is_empty()
+}
+
+test "only messages keep previous snapshots and clear with their own shard or guild" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2, cache_types: .Some([.Message]) })
+    defer b.close()
+    remember(b, 1)
+    remember(b, 2, 1)
+    thread_ready(b)
+    assert b.cached_message(Id { value: 1 }).is_none()
+    assert b.cached_user(Id { value: 9 }).is_none()
+    let edit = Event { shard: 1, name: "MESSAGE_UPDATE", json: r#"{"id":2,"channel_id":2,"content":"new"}"# }
+    cache_dispatch(b, mut edit)
+    let delete = Event { shard: 1, name: "MESSAGE_DELETE_BULK", json: r#"{"channel_id":2,"ids":[2]}"# }
+    cache_dispatch(b, mut delete)
+    assert edit.previous_message().get()?.content == "hi"
+    assert delete.previous_messages[0].decode().get()?.content == "new"
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+    remember(b, 3)
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":3}"# })
+    assert b.cached_message(Id { value: 3 }).is_none()
+}
+
+test "member and presence accounts survive without separate user records and leave on eviction" {
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    for kind in [CacheType.Member, CacheType.Presence, CacheType.User] {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: 1, cache_types: .Some([kind]) })
+        defer b.close()
+        cache_event(b, Event { shard: 0, name: "GUILD_MEMBERS_CHUNK", json: r#"{"guild_id":3,
+            "members":[{"user":{"id":7,"username":"Pat"}}],"presences":[{"user":{"id":7},"status":"online"}]}"# })
+        assert b.cached_member(guild, user).is_some() == (kind == .Member)
+        assert b.cached_presence(guild, user).is_some() == (kind == .Presence)
+        assert b.cached_user(user).is_some() == (kind == .User)
+        if kind == .Presence { assert b.cached_presence(guild, user).get()?.user.username == "Pat" }
+        cache_event(b, Event { shard: 0, name: "USER_UPDATE", json: r#"{"id":7,"username":"New"}"# })
+        if kind == .Member { assert b.cached_member(guild, user).get()?.user.get()?.username == "New" }
+        if kind == .Presence { assert b.cached_presence(guild, user).get()?.user.username == "New" }
+        cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":4,
+            "members":[{"user":{"id":8}}],"presences":[{"user":{"id":8},"status":"online"}]}"# })
+        assert b.cache.with({ mut c => c.entries.len() == 1 && !c.member_users.contains(user) && !c.guild_sizes.contains(guild) })
+        cache_event(b, Event { shard: 0, name: "GUILD_MEMBER_REMOVE", json: r#"{"guild_id":4,"user":{"id":8}}"# })
+        assert b.cache.with({ mut c => c.member_users.is_empty() && c.guild_sizes.is_empty() })
+        assert b.cached_user(Id { value: 8 }).is_some() == (kind == .User)
+    }
+}
+
+test "guild children accept their first update without guild records and keep the owning shard" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 5,
+        cache_types: .Some([.Emojis, .Stickers, .ScheduledEvent, .StageInstance, .SoundboardSound]) })
+    defer b.close()
+    let guild = Id { value: 3 }
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":3}"# })
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+    cache_event(b, Event { shard: 0, name: "STAGE_INSTANCE_CREATE", json:
+        r#"{"id":8,"guild_id":3,"channel_id":4,"topic":"Talk","privacy_level":2}"# })
+    cache_event(b, Event { shard: 0, name: "GUILD_SCHEDULED_EVENT_CREATE", json: SCHEDULED_CHAT })
+    cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_CREATE", json: POP_SOUND })
+    cache_event(b, Event { shard: 0, name: "GUILD_EMOJIS_UPDATE", json: r#"{"guild_id":3,"emojis":[]}"# })
+    cache_event(b, Event { shard: 0, name: "GUILD_STICKERS_UPDATE", json: r#"{"guild_id":3,"stickers":[]}"# })
+    cache_event(b, Event { shard: 1, name: "GUILD_UPDATE", json: r#"{"id":3,"soundboard_sounds":[],"stage_instances":[]}"# })
+    assert b.cached_guild(guild).is_none() && b.cached_emojis(guild).is_some() && b.cached_stickers(guild).is_some()
+    assert b.cached_stage_instance(Id { value: 8 }).is_some() && b.cached_soundboard_sound(Id { value: 6 }).is_some()
+    assert b.cached_scheduled_event(Id { value: 5 }).is_some()
+    cache_event(b, Event { shard: 0, name: "CHANNEL_DELETE", json: r#"{"id":4,"guild_id":3}"# })
+    assert b.cache.with({ mut c => c.stage_channels.is_empty() && c.entries.len() == 4 })
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":3,"unavailable":true}"# })
+    assert b.cached_scheduled_event(Id { value: 5 }).is_some()
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":3}"# })
+    assert b.cache.with({ mut c => c.guild_sizes.is_empty() && c.entries.is_empty() })
+}
+
+test "threads and their memberships can each be the only selected type" {
+    for kind in [CacheType.Thread, CacheType.ThreadMember] {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: 2, cache_types: .Some([kind]) })
+        defer b.close()
+        thread_ready(b)
+        let thread = Id { value: 4 }
+        let bot = Id { value: 9 }
+        cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":3,"channels":[{"id":2,"type":0}],
+            "threads":[{"id":4,"type":11,"parent_id":2,"member":{"join_timestamp":"a","flags":0}}]}"# })
+        assert b.cached_channel(Id { value: 2 }).is_none() && b.cached_user(bot).is_none()
+        assert b.cached_channel(thread).is_some() == (kind == .Thread)
+        assert b.cached_thread_member(thread, bot).is_some() == (kind == .ThreadMember)
+        thread_changes(b, r#"{"id":4,"guild_id":3,"member_count":2,"added_members":[{"user_id":7,"join_timestamp":"b","flags":1}]}"#)
+        if kind == .Thread { assert b.cached_channel(thread).get()?.member_count == 2 }
+        assert b.cached_thread_member(thread, Id { value: 7 }).is_some() == (kind == .ThreadMember)
+        cache_event(b, Event { shard: 0, name: "THREAD_DELETE", json: r#"{"id":4,"guild_id":3}"# })
+        assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+        cache_event(b, Event { shard: 0, name: "THREAD_MEMBER_UPDATE", json: r#"{"id":5,"guild_id":3,"join_timestamp":"c","flags":2}"# })
+        assert b.cached_thread_member(Id { value: 5 }, bot).is_some() == (kind == .ThreadMember)
+    }
+}
+
+test "threads ignore excluded memberships in list sync and count changes" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1, cache_types: .Some([.Thread]) })
+    defer b.close()
+    thread_sync(b, r#"{"guild_id":3,"threads":[{"id":4,"type":11,"parent_id":2}],"members":[{}]}"#)
+    thread_changes(b, r#"{"id":4,"guild_id":3,"member_count":6,"added_members":[{}]}"#)
+    assert b.cached_channel(Id { value: 4 }).get()?.member_count == 6
+    cache_event(b, Event { shard: 0, name: "CHANNEL_DELETE", json: r#"{"id":2,"guild_id":3}"# })
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+}

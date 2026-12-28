@@ -40,7 +40,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 ### Events and cache
 
-- [ ] Choose which record types use the shared cache
+- [x] Choose which record types use the shared cache
 - [x] Give handlers the previous cached message on edit or deletion
 - [x] Update last message IDs for messages and new forum or media posts
 - [x] Update or clear the last pin time on CHANNEL_PINS_UPDATE

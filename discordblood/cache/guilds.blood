@@ -10,11 +10,13 @@ priv fn cache_role(mut c: Cache, shard: u64, guild: Id, role: Role) {
 }
 
 priv fn cache_channel(mut c: Cache, shard: u64, guild: Option<Id>, channel: Channel) {
+    let parent = cached_thread_parent(channel)
+    if !tracks(c, if parent is .NotThread { .Channel } else { .Thread }) { return }
     if channel.thread_metadata is .Some(meta) && meta.archived { return }
     let ch = channel.clone()
     ch.guild_id = guild
     cache_put(mut c, .Channel(ch.id), Record {
-        shard, guild, channel: .Some(ch.id), thread_parent: cached_thread_parent(ch), json: std.json.encode(ch),
+        shard, guild, channel: .Some(ch.id), thread_parent: parent, json: std.json.encode(ch),
     })
 }
 
@@ -31,13 +33,14 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     if e.name == "GUILD_UPDATE" && guild_cache_shard(c, guild) is .Some(shard) && shard != e.shard { return }
     if g.unavailable { mark_unavailable(mut c, guild, e.shard)?; return }
     let sounds = std.mem.replace(mut g.soundboard_sounds, [])
-    let replace_sounds = e.name == "GUILD_CREATE" || std.json.Cursor.new(e.json).get_field("soundboard_sounds")?.is_some()
+    let replace_sounds = tracks(c, .SoundboardSound) &&
+        (e.name == "GUILD_CREATE" || std.json.Cursor.new(e.json).get_field("soundboard_sounds")?.is_some())
     if replace_sounds && (stale_sounds(c, e, guild) || !prepare_sounds(c, guild, mut sounds)) { return }
     if !valid_stages(c, guild, g.stage_instances) { return }
     let scheduled = std.mem.replace(mut g.guild_scheduled_events, [])
     if !prepare_scheduled_events(c, e, guild, mut scheduled)? { return }
     let threads: Vec<ChannelChange> = []
-    if e.name == "GUILD_CREATE" && !g.threads.is_empty() {
+    if tracks(c, .ThreadMember) && e.name == "GUILD_CREATE" && !g.threads.is_empty() {
         threads = std.json.Cursor.new(e.json).field("threads")?.decode<Vec<ChannelChange>>()?
     }
     if e.name == "GUILD_CREATE" && c.guild_sizes.contains(guild) {
@@ -58,8 +61,10 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
         }
         cache_members_and_presences(mut c, e, guild, [])?
         for field in ["channels", "roles", "threads", "members", "presences", "emojis", "stickers"] { let _ = patch.remove(field) }
-        let fields = std.json.encode(patch)
-        if c.entries.get_view(.Guild(guild)) is .Some(old) { merge_fields(old.json, fields)? } else { fields }
+        if tracks(c, .Guild) {
+            let fields = std.json.encode(patch)
+            if c.entries.get_view(.Guild(guild)) is .Some(old) { merge_fields(old.json, fields)? } else { fields }
+        } else { "" }
     } else {
         cache_members_and_presences(mut c, e, guild, g.members)?
         for channel in g.channels { cache_channel(mut c, e.shard, .Some(guild), channel) }
@@ -73,7 +78,7 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
         g.channels = []
         g.threads = []
         g.members = []
-        std.json.encode(g)
+        if tracks(c, .Guild) { std.json.encode(g) } else { "" }
     }
     for role in roles { cache_role(mut c, e.shard, guild, role) }
     let data = std.json.Cursor.new(e.json)
@@ -82,6 +87,8 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     for stage in stages { cache_stage(mut c, e.shard, stage) }
     for event in scheduled { cache_scheduled(mut c, e.shard, event) }
     for sound in sounds { cache_sound(mut c, e.shard, sound) }
-    cache_put(mut c, .Guild(guild), Record { shard: e.shard, guild: .Some(guild), channel: .None, json })
+    if tracks(c, .Guild) {
+        cache_put(mut c, .Guild(guild), Record { shard: e.shard, guild: .Some(guild), channel: .None, json })
+    }
     if replace_sounds { remember_sound_sequence(mut c, e, guild) }
 }

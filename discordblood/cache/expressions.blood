@@ -27,7 +27,9 @@ priv fn expression_shard(c: Cache, guild: Id) -> Option<u64> {
 priv fn cache_expression_event(mut c: Cache, e: Event) fails { std.json.Bad } {
     let data = std.json.Cursor.new(e.json)
     let guild = data.field("guild_id")?.decode<Id>()?
-    if expression_shard(c, guild) != .Some(e.shard) { return }
+    if tracks(c, .Guild) {
+        if expression_shard(c, guild) != .Some(e.shard) { return }
+    } else if !accepts_guild_event(c, guild, e.shard) { return }
     if e.name == "GUILD_EMOJIS_UPDATE" {
         cache_emojis(mut c, e.shard, guild, data.field("emojis")?.decode<Vec<Emoji>>()?)
     } else {
