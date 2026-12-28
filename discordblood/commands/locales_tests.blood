@@ -1,0 +1,92 @@
+namespace discordblood
+
+test "localized guild commands keep defaults and only send writable fields on registration" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("fake-bot", Options { intents: 0 })
+        defer bot.close()
+        let app = Id { value: 10 }
+        let guild = Id { value: 20 }
+        let path = "/api/v10/applications/10/guilds/20/commands"
+        let response = r#"{
+            "id":"30","application_id":"10","guild_id":"20","version":"40","type":1,
+            "name":"paint","name_localized":"peindre","description":"Paint","description_localized":"Peindre",
+            "options":[{"type":1,"name":"wall","name_localized":"mur","description":"Wall",
+                "options":[{"type":3,"name":"color","name_localized":"couleur",
+                    "description":"Color","description_localized":"Couleur",
+                    "choices":[{"name":"Blue","name_localized":"Bleu","value":"blue"}]
+                }]
+            }]
+        }"#
+        http.ClientStubCtrl.on(.Get, .Target { target: path.clone() }, 200, "[$response]")
+        http.ClientStubCtrl.on_post(path, 201, response)
+        let listed = bot.commands(app, .Some(guild), .Some("fr"))?
+        assert listed.len() == 1
+        let saved = listed[0]
+        assert saved.name_localized == .Some("peindre") && saved.description_localized == .Some("Peindre")
+        assert saved.command.name == "paint" && saved.command.description == "Paint"
+        let sub = saved.command.options[0]
+        assert sub.name_localized == .Some("mur") && sub.description_localized.is_none()
+        let option = sub.options[0]
+        assert option.name_localized == .Some("couleur") && option.description_localized == .Some("Couleur")
+        assert option.choices[0].name_localized == .Some("Bleu")
+        assert option.choices[0].value is .Text("blue")
+
+        let _ = bot.register_command(app, .Some(guild), saved.command)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && seen[0].body == .Empty
+        assert seen[0].headers.get("authorization") == .Some("Bot fake-bot")
+        assert seen[0].headers.get("x-discord-locale") == .Some("fr")
+        assert seen[1].headers.get("x-discord-locale").is_none()
+        let .Json { data } = seen[1].body else { assert false; return }
+        assert !data.contains("_localized")
+        assert data.contains(r#""name":"color","description":"Color","choices":[{"name":"Blue","value":"blue"}]"#)
+        assert bot.limits.with({ mut l => l.buckets.contains("GET /applications/:app/guilds/20/commands") })
+    }
+}
+
+test "localized and full global command lists share a route and isolate the locale header" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("fake-bot", Options { intents: 0 })
+        defer bot.close()
+        let app = Id { value: 10 }
+        let path = "/api/v10/applications/10/commands"
+        http.ClientStubCtrl.on(.Get, .Target { target: path.clone() }, 200,
+            r#"[{"id":"30","application_id":"10","version":"40","type":2,"name":"Inspect","name_localized":null}]"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?with_localizations=true" }, 200,
+            r#"[{"id":"30","application_id":"10","version":"40","type":2,"name":"Inspect","name_localizations":{"fr":"Voir"}}]"#)
+        let listed = bot.commands(app, .None, .Some("es-419"))?
+        assert listed[0].name_localized.is_none() && listed[0].description_localized.is_none()
+        assert listed[0].command.name == "Inspect"
+        let full = bot.commands(app, .None)?
+        assert full[0].command.name_localizations is .Some(names) && names.lookup("fr") == .Some("Voir")
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-discord-locale") == .Some("es-419")
+        assert seen[1].headers.get("x-discord-locale").is_none()
+        assert bot.limits.with({ mut l => l.buckets.len() == 1 })
+    }
+}
+
+test "command lists reject invalid locales before sending requests" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("fake-bot", Options { intents: 0 })
+        defer bot.close()
+        for code in ["", "en_US", "fr, en", "fr ", "fr\r\nX-Test: value", "zz"] {
+            let result = try bot.commands(Id { value: 10 }, .None, .Some(code.clone()))
+            assert result is .Err(Error { reason: "invalid Discord locale" })
+        }
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "command edits keep option and choice maps while dropping resolved text" {
+    let option = std.json.decode<CommandOption>(r#"{
+        "type":3,"name":"color","description":"Color","name_localized":"couleur","description_localized":"Couleur",
+        "name_localizations":{"fr":"couleur"},"description_localizations":{"fr":"Couleur"},
+        "choices":[{"name":"Blue","name_localized":"Bleu","name_localizations":{"fr":"Bleu"},"value":"blue"}]
+    }"#)?
+    let data = std.json.encode(CommandEdit { options: .Some([option]) })
+    assert !data.contains("_localized")
+    assert data.contains(r#""name_localizations":{"fr":"couleur"}"#)
+    assert data.contains(r#""description_localizations":{"fr":"Couleur"}"#)
+    assert data.contains(r#""name_localizations":{"fr":"Bleu"}"#)
+}
