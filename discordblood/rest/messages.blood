@@ -5,16 +5,6 @@ priv const MESSAGE_SUPPRESS_NOTIFICATIONS: u64 = 1 << 12
 priv const MESSAGE_EDIT_FLAGS: u64 = MESSAGE_IS_COMPONENTS_V2 | MESSAGE_SUPPRESS_EMBEDS
 priv const MESSAGE_SEND_FLAGS: u64 = MESSAGE_EDIT_FLAGS | MESSAGE_SUPPRESS_NOTIFICATIONS
 
-@derive(std.Json)
-pub struct AllowedMentions {
-    pub parse: Vec<str> = [],
-    @std.Json(omit_empty: true)
-    pub roles: Vec<Id> = [],
-    @std.Json(omit_empty: true)
-    pub users: Vec<Id> = [],
-    pub replied_user: bool = false,
-}
-
 pub struct MessageSend {
     pub content: str = "",
     pub embeds: Vec<Embed> = [],
@@ -29,7 +19,7 @@ pub struct MessageSend {
     pub message_reference: Option<MessageReference> = .None,
     pub poll: Option<PollCreate> = .None,
     pub shared_client_theme: Option<SharedClientTheme> = .None,
-    pub allowed_mentions: AllowedMentions = AllowedMentions {},
+    pub allowed_mentions: AllowedMentions = AllowedMentions { inherit: true },
 }
 
 pub struct MessageEdit {
@@ -42,7 +32,7 @@ pub struct MessageEdit {
     /// Omit to keep all attachments. List IDs to keep or pass .Some([]) to remove all.
     pub attachments: Option<Vec<Id>> = .None,
     pub flags: Option<u64> = .None,
-    pub allowed_mentions: AllowedMentions = AllowedMentions {},
+    pub allowed_mentions: AllowedMentions = AllowedMentions { inherit: true },
 }
 
 priv fn v2_flags(flags: Option<u64>, layout: bool) -> Option<u64> {
@@ -112,7 +102,7 @@ priv struct SendPayload {
     @std.Json(omit_empty) message_reference: Option<MessageReference> = .None,
     @std.Json(omit_empty) poll: Option<PollCreate> = .None,
     @std.Json(omit_empty) shared_client_theme: Option<SharedClientTheme> = .None,
-    allowed_mentions: AllowedMentions = AllowedMentions {},
+    allowed_mentions: AllowedMentions = AllowedMentions { inherit: true },
 }
 
 priv fn message_components(rows: Vec<ActionRow>, layout: Vec<MessageComponent>) -> Vec<MessageComponent> {
@@ -122,13 +112,13 @@ priv fn message_components(rows: Vec<ActionRow>, layout: Vec<MessageComponent>) 
     items
 }
 
-priv fn send_payload(data: MessageSend) -> SendPayload {
+priv fn send_payload(data: MessageSend, defaults: AllowedMentions = AllowedMentions {}) -> SendPayload {
     SendPayload {
         content: data.content.clone(), embeds: data.embeds.clone(), components: message_components(data.components, data.components_v2),
         tts: data.tts, nonce: data.nonce.clone(), enforce_nonce: data.enforce_nonce,
         flags: v2_flags(data.flags, !data.components_v2.is_empty()), sticker_ids: data.sticker_ids.clone(),
         message_reference: data.message_reference.clone(), poll: data.poll.clone(),
-        shared_client_theme: data.shared_client_theme.clone(), allowed_mentions: data.allowed_mentions.clone(),
+        shared_client_theme: data.shared_client_theme.clone(), allowed_mentions: resolve_mentions(data.allowed_mentions, defaults),
     }
 }
 
@@ -172,15 +162,15 @@ priv struct EditPayload {
     @std.Json(omit_empty) embeds: Option<Option<Vec<Embed>>> = .None,
     @std.Json(omit_empty) components: Option<Vec<MessageComponent>> = .None,
     @std.Json(omit_empty) flags: Option<u64> = .None,
-    allowed_mentions: AllowedMentions = AllowedMentions {},
+    allowed_mentions: AllowedMentions = AllowedMentions { inherit: true },
     @std.Json(omit_empty) sticker_ids: Option<Vec<Id>> = .None,
     @std.Json(omit_empty) poll: Option<Option<PollCreate>> = .None,
     @std.Json(omit_empty) attachments: Option<Vec<AttachmentRequest>> = .None,
 }
 
-priv fn edit_payload(edit: MessageEdit, webhook: bool = false) -> EditPayload {
+priv fn edit_payload(edit: MessageEdit, webhook: bool = false, defaults: AllowedMentions = AllowedMentions {}) -> EditPayload {
     let payload = EditPayload {
-        flags: v2_flags(edit.flags, edit.components_v2.is_some()), allowed_mentions: edit.allowed_mentions.clone(),
+        flags: v2_flags(edit.flags, edit.components_v2.is_some()), allowed_mentions: resolve_mentions(edit.allowed_mentions, defaults),
     }
     if edit.attachments is .Some(ids) { payload.attachments = .Some(retained_attachments(ids)) }
     if edit.components_v2.is_some() { payload.components = edit.components_v2.clone() }
@@ -230,11 +220,11 @@ impl std.Json for MessageEdit {
 pub fn Bot.create_message(b: Bot, channel: Id, data: MessageSend) -> Message needs { Io } fails { Error } {
     check_message_send(data)?
     let path = "/channels/$channel/messages"
-    b.request(.Post, path, "POST $path", std.json.encode(send_payload(data)))?.decode<Message>()?
+    b.request(.Post, path, "POST $path", std.json.encode(send_payload(data, b.options.allowed_mentions)))?.decode<Message>()?
 }
 
 pub fn Bot.edit_message(b: Bot, channel: Id, message: Id, data: MessageEdit) -> Message needs { Io } fails { Error } {
     check_message_edit(data)?
     let path = "/channels/$channel/messages"
-    b.request(.Patch, "$path/$message", "PATCH $path/:id", std.json.encode(edit_payload(data)))?.decode<Message>()?
+    b.request(.Patch, "$path/$message", "PATCH $path/:id", std.json.encode(edit_payload(data, false, b.options.allowed_mentions)))?.decode<Message>()?
 }
