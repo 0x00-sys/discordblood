@@ -44,6 +44,31 @@ test "voice gateway rejects incomplete credentials before lookup and hides dial 
     }
 }
 
+priv fn fake_voice_gateway(deadline: u64, frames: [u8]) -> (http.WsConn, http.Socket)
+    needs { Io } fails { std.sys.IoError, http.WsError, http.WsConnError, Error } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+    defer std.sys.Net.close_quiet(move listener)
+    let client = http.Socket.from_fd(std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?), .None)?)?
+    let peer = http.Socket.from_fd(std.sys.Net.accept(listener)?) catch {
+        e => { client.close_before(0); fail e },
+    }
+    errdefer peer.close_before(deadline)
+    let nonce: [u8; 16] = [116, 104, 101, 32, 115, 97, 109, 112, 108, 101, 32, 110, 111, 110, 99, 101]
+    let ws = http.WsClient.connect("voice.discord.media", "/?v=8", nonce, [], .None, http.WsClientConfig {}) catch {
+        e => { client.close_before(0); fail e },
+    }
+    let response = std.bytes.Bytes.new()
+    response.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+    response.push_bytes(frames)
+    let sent: Option<()> = try peer.write_all(response, deadline)
+    if sent.is_none() {
+        client.close_before(0)
+        fail Error { reason: "fake voice handshake failed" }
+    }
+    let conn = http.WsConn.from_socket(move client, move ws, deadline)?
+    (move conn, move peer)
+}
+
 test "voice gateway orders Identify, heartbeats and media sink wants across fresh sessions" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let ready = r#"{"op":2,"d":{"ssrc":1,"ip":"127.0.0.1","port":4242,"modes":["aead_xchacha20_poly1305_rtpsize"]}}"#
@@ -51,26 +76,14 @@ test "voice gateway orders Identify, heartbeats and media sink wants across fres
         let sinks = VoiceSinks.new()
         for session in 0..3 {
             let deadline = std.sys.Clock.now() + 5 * SECOND
-            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
-            defer std.sys.Net.close_quiet(move listener)
-            let client = http.Socket.from_fd(std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?), .None)?)?
-            let peer = http.Socket.from_fd(std.sys.Net.accept(listener)?) catch {
-                e => { client.close_before(0); fail e },
-            }
-            defer peer.close_before(deadline)
-            let nonce: [u8; 16] = [116, 104, 101, 32, 115, 97, 109, 112, 108, 101, 32, 110, 111, 110, 99, 101]
-            let ws = http.WsClient.connect("voice.discord.media", "/?v=8", nonce, [], .None, http.WsClientConfig {}) catch {
-                e => { client.close_before(0); fail e },
-            }
             let response = std.bytes.Bytes.new()
-            response.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
             http.ws_encode_frame_into(mut response, true, 2, b"\x00\x07\x19", .None)
             http.ws_encode_frame_into(mut response, true, 1, VOICE_HELLO, .None)
             http.ws_encode_frame_into(mut response, true, 1, ready, .None)
             http.ws_encode_frame_into(mut response, true, 1, resumed, .None)
-            peer.write_all(response, deadline) catch { e => { client.close_before(0); fail e } }
-            let conn = http.WsConn.from_socket(move client, move ws, deadline)?
-            let g = identify_voice(move conn, Id { value: 123 }, Id { value: 456 }, "s\"1", std.Redacted.new("fake\\token"), sinks)?
+            let (conn, peer) = fake_voice_gateway(deadline, response)?
+            defer peer.close_before(deadline)
+            let g = identify_voice(move conn, Id { value: 123 }, Id { value: 456 }, "s\"1", std.Redacted.new("fake\\token"), sinks, 0)?
             defer g.close()
             if session == 2 {
                 g.media_sink_wants(VoiceMediaSinkWants { any: 10 })?

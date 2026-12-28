@@ -1,0 +1,46 @@
+namespace dm
+
+test "only a server command opens a DM and sends the reply to its author" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(.empty()) } {
+        let bot = discordblood.Bot.new("test", discordblood.Options { intents: 0 })
+        defer bot.close()
+        http.ClientStubCtrl.on_post("/api/v10/users/@me/channels", 200, r#"{"id":"5","type":1}"#)
+        http.ClientStubCtrl.on_post("/api/v10/channels/5/messages", 200, r#"{"id":"6","channel_id":"5"}"#)
+        let event = discordblood.Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{
+            "id":"1","channel_id":"2","guild_id":"3","author":{"id":"4"},"content":"!dm"
+        }"# }
+        let ignored = [
+            r#"{"id":"1","channel_id":"2","author":{"id":"4"},"content":"!dm"}"#,
+            r#"{"id":"1","channel_id":"2","guild_id":"3","content":"!dm"}"#,
+            r#"{"id":"1","channel_id":"2","guild_id":"3","author":{"id":"4","bot":true},"content":"!dm"}"#,
+            r#"{"id":"1","channel_id":"2","guild_id":"3","author":{"id":"4","system":true},"content":"!dm"}"#,
+            r#"{"id":"1","channel_id":"2","guild_id":"3","author":{"id":"4"},"webhook_id":"7","content":"!dm"}"#,
+            r#"{"id":"1","channel_id":"2","guild_id":"3","author":{"id":"4"},"type":18,"content":"!dm"}"#,
+            r#"{"id":"1","channel_id":"2","guild_id":"3","author":{"id":"4"},"content":"!dm <@7>"}"#,
+        ]
+        for json in ignored { answer(bot, discordblood.Event { shard: 0, name: "MESSAGE_CREATE", json: json.clone() }) }
+        event.name = "MESSAGE_UPDATE"
+        answer(bot, event)
+        assert http.ClientStubCtrl.request_count() == 0
+        event.name = "MESSAGE_CREATE"
+        answer(bot, event)
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 2
+        assert requests[0].body == .Json { data: r#"{"recipient_id":"4"}"# }
+        assert requests[1].method == .Post && requests[1].url == "https://discord.com/api/v10/channels/5/messages"
+        assert requests[1].body is .Json { data } && data.contains(r#""content":"Hello!""#)
+    }
+}
+
+test "a blocked DM never falls back to the server channel" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(.empty()) } {
+        let bot = discordblood.Bot.new("test", discordblood.Options { intents: 0 })
+        defer bot.close()
+        http.ClientStubCtrl.on_post("/api/v10/users/@me/channels", 200, r#"{"id":"5","type":1}"#)
+        http.ClientStubCtrl.on_post("/api/v10/channels/5/messages", 403, r#"{"code":50007}"#)
+        answer(bot, discordblood.Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{
+            "id":"1","channel_id":"2","guild_id":"3","author":{"id":"4"},"content":"!dm"
+        }"# })
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
