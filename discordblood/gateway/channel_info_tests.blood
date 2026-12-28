@@ -1,0 +1,79 @@
+namespace discordblood
+
+test "channel info requests need no intents and retire one per successful write" {
+    let b = Bot.new("test", Options { intents: 0, queue: 2 })
+    defer b.close()
+    let r = ChannelInfoRequest { guild_id: Id { value: 9007199254740993 }, fields: ["status", "voice_start_time"] }
+    b.request_channel_info(r)?
+    b.request_channel_info(r)?
+    assert (try b.request_channel_info(r)).is_err()
+    let s = Session.new(0, 1, 0)
+    b.requests.with { mut q =>
+        let frame = r#"{"op":43,"d":{"guild_id":"9007199254740993","fields":["status","voice_start_time"]}}"#
+        assert next_query(q, s, 0) is .Some(first) && first.frame == frame
+        for _ in 0..2 {
+            let .Some(item) = next_query(q, s, 1) else { assert false; return }
+            assert item.frame == frame
+            query_sent(mut q, item, 1)
+        }
+        assert q.pending.is_empty() && q.sent.is_empty()
+    }
+    b.stop()
+    assert (try b.request_channel_info(r)).is_err()
+}
+
+test "channel info checks the guild, field names and encoded frame size before queueing" {
+    let b = Bot.new("test", Options { intents: 0, queue: 1 })
+    defer b.close()
+    let guild = Id { value: 1 }
+    assert (try b.request_channel_info(ChannelInfoRequest { guild_id: Id { value: 0 }, fields: ["status"] })).is_err()
+    assert (try b.request_channel_info(ChannelInfoRequest { guild_id: guild, fields: [] })).is_err()
+    assert (try b.request_channel_info(ChannelInfoRequest { guild_id: guild, fields: ["status", ""] })).is_err()
+    let escaped = std.text.repeat("\"", 2048)
+    assert (try b.request_channel_info(ChannelInfoRequest { guild_id: guild, fields: [escaped] })).is_err()
+    b.request_channel_info(ChannelInfoRequest { guild_id: guild, fields: ["future\"field"] })?
+    b.requests.with { mut q =>
+        assert q.pending[0].frame == r#"{"op":43,"d":{"guild_id":"1","fields":["future\"field"]}}"#
+    }
+}
+
+test "replayed channel info keeps unknown data and distinguishes null from empty values" {
+    let payload = r#"{"guild_id":"8","channels":[
+        {"id":"9007199254740993","status":"Focus","voice_start_time":1770000000,"future":true},
+        {"id":"2","status":null,"voice_start_time":null},
+        {"id":"3"},
+        {"id":"4","status":"","voice_start_time":0}
+    ],"extra":42}"#
+    let s = started()
+    s.opened(1)
+    assert get(mut s, HELLO, 1) is .Send(_)
+    let frame = "{\"op\":0,\"s\":2,\"t\":\"CHANNEL_INFO\",\"d\":$payload}"
+    let .Dispatch { name, json } = get(mut s, frame, 2) else { assert false; return }
+    assert !s.ready && s.resume is .Some(r) && r.seq == 2
+    let event = Event { shard: s.shard, name, json }
+    let .Some(info) = event.channel_info()? else { assert false; return }
+    assert info.guild_id.value == 8 && info.channels.len() == 4 && event.json == payload
+    assert info.channels[0].id.value == 9007199254740993 && info.channels[0].status == .Some("Focus")
+    assert info.channels[0].voice_start_time == .Some(1770000000)
+    for i in 1..3 { assert info.channels[i].status.is_none() && info.channels[i].voice_start_time.is_none() }
+    assert info.channels[3].status == .Some("") && info.channels[3].voice_start_time == .Some(0)
+}
+
+test "channel info accepts empty results, skips other events and preserves malformed payloads" {
+    let e = Event { shard: 2, name: "OTHER", json: "not JSON" }
+    assert e.channel_info()?.is_none()
+    e.name = "CHANNEL_INFO"
+    e.json = r#"{"guild_id":"8","channels":[]}"#
+    assert e.channel_info()? is .Some(info) && info.channels.is_empty()
+    for json in [
+        r#"{"channels":[]}"#,
+        r#"{"guild_id":"8"}"#,
+        r#"{"guild_id":"8","channels":[{}]}"#,
+        r#"{"guild_id":"8","channels":[{"id":"1","status":2}]}"#,
+        r#"{"guild_id":"8","channels":[{"id":"1","voice_start_time":"bad"}]}"#,
+    ] {
+        e.json = json.clone()
+        assert (try e.channel_info()) is .Err(Error { reason: "unreadable event payload" })
+        assert e.json == json
+    }
+}

@@ -22,7 +22,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 - [x] Run selected shards while keeping the full shard count
 - [ ] Cancel gateway connection setup when the bot stops
-- [ ] Set the initial presence in Identify
+- [x] Set the initial presence in Identify
 - [ ] Set the large server threshold in Identify
 - [ ] Pace Identify writes per token and bucket from the end of each write
 - [x] Time out silent connections waiting for READY or RESUMED, allowing long replays
@@ -35,7 +35,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Register and remove handlers during dispatch
 - [ ] Keep one-shot handlers safe under concurrent dispatch
 - [x] Decode RATE_LIMITED with the opcode, retry delay and request metadata
-- [ ] Request channel info and decode CHANNEL_INFO
+- [x] Request channel info and decode CHANNEL_INFO
 - [ ] Request soundboard sounds and decode SOUNDBOARD_SOUNDS
 
 ### Events and cache
@@ -47,7 +47,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Sync active threads for the parents named in THREAD_LIST_SYNC or the whole server
 - [x] Evict archived threads and children of deleted channels
 - [x] Track thread membership changes, including removal of the bot
-- [ ] Cache presences from server events and member chunks without clearing omitted user fields
+- [x] Cache presences from server events and member chunks without clearing omitted user fields
 - [ ] Track normal and burst reactions, including removals by emoji and duplicate bot events
 - [ ] Apply poll votes to known answers when results are cached
 - [ ] Refresh cached emoji and sticker lists from server events
@@ -89,7 +89,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 - [x] Verify incoming HTTP interaction signatures before decoding the body
 - [x] Expose typed entitlements on interactions
-- [ ] Show how to answer a server message by DM
+- [x] Show how to answer a server message by DM
 - [ ] Show how to handle concurrent messages in a thread
 - [x] Show autocomplete for the focused command option
 - [x] Show how to read a context menu's target message
@@ -174,14 +174,14 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [ ] Set bot-wide allowed mentions and preserve explicit message overrides
 - [x] Keep or remove attachments on edits without uploading a file
 - [x] Send and edit webhook messages with files
-- [ ] Create forum posts with files or components
+- [x] Create forum posts with files or components
 - [ ] Send and read shared client themes
 
 ### Commands and interactions
 
 - [x] List command permissions in a server and fetch them for one command
 - [x] Edit one command's permissions with an OAuth2 bearer token
-- [ ] Register Activity entry point handlers and respond with an Activity launch
+- [x] Register Activity entry point handlers and respond with an Activity launch
 - [x] Request a locale and read localized command, option and choice text
 - [x] Return callback data when an interaction uses `with_response=true`
 - [x] Upload files in interaction callbacks
@@ -192,7 +192,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 - [x] Fetch users by ID and read the bot's own profile
 - [x] Change the bot's username and set or clear its avatar and banner
-- [ ] Fetch avatars, server icons and splashes from the CDN without credentials
+- [x] Fetch avatars, server icons and splashes from the CDN without credentials
 - [x] Read the current OAuth2 authorization with a bearer token
 - [x] Restrict OAuth2 bearer tokens to Discord even when the bot uses a test server
 - [x] Fetch OpenID Connect user info and public keys
@@ -213,7 +213,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Link and unlink lobby channels
 - [x] Create linked channel invites for yourself or another member
 - [x] Send and list lobby messages
-- [ ] Update moderation metadata on lobby messages and game direct messages
+- [x] Update moderation metadata on lobby messages and game direct messages
 
 ### Requests and rate limits
 
@@ -222,8 +222,8 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Expose HTTP status, Discord code and retry delay as typed error fields
 - [ ] Cancel individual requests during rate limit waits, retries and HTTP calls
 - [ ] Set response size limits per request and report oversized replies separately
-- [ ] Set retry limits per request and allow callers to opt out of 429 retries
-- [ ] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
+- [x] Set retry limits per request and allow callers to opt out of 429 retries
+- [x] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
 - [x] Stop retrying 429s without a positive delay. Pause the affected scope for non-JSON replies
 - [x] Separate OAuth2 route and global limits by access token while respecting shared resource limits
 - [ ] Honor absolute rate limit resets using the server date to account for clock skew
@@ -281,7 +281,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 
 - [x] Send Media Sink Wants (op 15) only when configured. Check `any` and each SSRC (0 to 100) and resend the latest settings on fresh sessions
 - [x] Let callers combine microphone, soundshare and priority speaking flags
-- [ ] Deliver speaking flags and speaker IDs to handlers without delaying disconnects
+- [x] Deliver speaking flags and speaker IDs to handlers without delaying disconnects
 - [ ] Apply voice server updates in order after joining. Disconnect on a null endpoint and wait for its replacement
 - [x] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
 - [ ] Cancel in-flight handshakes and UDP discovery on close
@@ -298,7 +298,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [ ] Hold the current Opus frame during DAVE transitions and expose readiness to callers
 - [ ] Route marked frames from peers that switch to DAVE before the local transition
 - [ ] Require a working transport backend before accepting the negotiated mode or consuming queued audio
-- [ ] Keep bounded Opus queues across reconnects and release them on leave
+- [x] Keep bounded Opus queues across reconnects and release them on leave
 - [ ] Skip the receive queue and reader when deafened
 - [x] Advance RTP timestamps across pauses and wraparound
 - [x] Parse RTP source lists and header extensions without passing extension data to Opus
