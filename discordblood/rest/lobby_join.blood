@@ -1,0 +1,39 @@
+namespace discordblood
+
+pub struct LobbyJoinParams {
+    pub secret: std.Redacted<str>,
+    pub idle_timeout_seconds: Option<u64> = .None,
+    pub lobby_metadata: std.FieldPatch<Map<str, str>> = .Unchanged,
+    pub member_metadata: std.FieldPatch<Map<str, str>> = .Unchanged,
+}
+
+@derive(std.Json)
+priv struct LobbyJoinBody {
+    secret: str,
+    @std.Json(omit_empty) idle_timeout_seconds: Option<u64>,
+    @std.Json(omit_empty) lobby_metadata: std.FieldPatch<Map<str, str>>,
+    @std.Json(omit_empty) member_metadata: std.FieldPatch<Map<str, str>>,
+}
+
+/// Pass the user's OAuth2 access token with the sdk.social_layer scope, without the Bearer prefix.
+pub fn Bot.create_or_join_lobby(b: Bot, token: std.Redacted<str>, data: LobbyJoinParams) -> Lobby needs { Io } fails { Error } {
+    let secret = data.secret.expose()
+    if secret.is_empty() || secret.char_count() > 250 {
+        fail Error { reason: "a lobby secret needs 1 to 250 characters" }
+    }
+    if data.idle_timeout_seconds is .Some(seconds) && (seconds < 5 || seconds > 604800) {
+        fail Error { reason: "a lobby idle timeout must be 5 to 604800 seconds" }
+    }
+    check_lobby_metadata(data.lobby_metadata)?
+    check_lobby_metadata(data.member_metadata)?
+    let body = LobbyJoinBody {
+        secret: secret.to_owned(), idle_timeout_seconds: data.idle_timeout_seconds,
+        lobby_metadata: data.lobby_metadata.clone(), member_metadata: data.member_metadata.clone(),
+    }
+    bearer_request(b, token, .Put, "/lobbies", "PUT /lobbies", std.json.encode(body))?.decode<Lobby>()?
+}
+
+pub fn Bot.leave_lobby(b: Bot, lobby: Id, token: std.Redacted<str>) needs { Io } fails { Error } {
+    let path = "/lobbies/$lobby/members/@me"
+    let _ = bearer_request(b, token, .Delete, path, "DELETE /lobbies/:lobby/members/@me")?
+}

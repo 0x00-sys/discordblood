@@ -1,0 +1,133 @@
+namespace discordblood
+
+test "create or join a lobby and leave as the authorized user" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_put("/api/v10/lobbies", 200,
+            r#"{"id":"17","application_id":"18","metadata":null,"members":[{"id":"19","metadata":{"team":"blue"}}]}"#)
+        http.ClientStubCtrl.on_delete("/api/v10/lobbies/17/members/@me", 204, "")
+        http.ClientStubCtrl.on_get("/api/v10/users/@me", 200, r#"{"id":"20"}"#)
+        let token = std.Redacted.new("fake-access")
+        let member: Map<str, str> = Map.new()
+        member.insert("team", "blue")
+        let lobby = b.create_or_join_lobby(token, LobbyJoinParams {
+            secret: std.Redacted.new("round\"1"), idle_timeout_seconds: .Some(300),
+            lobby_metadata: .Clear, member_metadata: .Set(member),
+        })?
+        assert lobby.id.value == 17 && lobby.application_id.value == 18 && lobby.metadata.is_none()
+        assert lobby.members.len() == 1 && lobby.members[0].id.value == 19
+        assert lobby.members[0].metadata is .Some(fields) && fields.get("team")? == "blue"
+        b.leave_lobby(lobby.id, token)?
+        assert b.current_user()?.id.value == 20
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3
+        assert seen[0].headers.get("authorization") == .Some("Bearer fake-access")
+        assert seen[0].body == .Json { data: r#"{"secret":"round\"1","idle_timeout_seconds":300,"lobby_metadata":null,"member_metadata":{"team":"blue"}}"# }
+        assert seen[1].headers.get("authorization") == .Some("Bearer fake-access") && seen[1].body == .Empty
+        assert seen[2].headers.get("authorization") == .Some("Bot test")
+        let routes = b.limits.with { mut l => l.buckets.keys() }
+        assert routes.contains("Bearer PUT /lobbies") && routes.contains("Bearer DELETE /lobbies/:lobby/members/@me")
+    }
+}
+
+test "lobby joins distinguish omitted metadata from empty objects and null" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_put("/api/v10/lobbies", 200, r#"{"id":"17","application_id":"18","metadata":null,"members":[]}"#)
+        let token = std.Redacted.new("fake-access")
+        let data = LobbyJoinParams { secret: std.Redacted.new("match") }
+        let _ = b.create_or_join_lobby(token, data)?
+        data.lobby_metadata = .Set(Map.new())
+        data.member_metadata = .Clear
+        let _ = b.create_or_join_lobby(token, data)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body == .Json { data: r#"{"secret":"match"}"# }
+        assert seen[1].body == .Json { data: r#"{"secret":"match","lobby_metadata":{},"member_metadata":null}"# }
+    }
+}
+
+test "lobby joins check the secret, timeout and each metadata map before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let token = std.Redacted.new("fake-access")
+        for secret in ["", std.text.repeat("é", 251)] {
+            let data = LobbyJoinParams { secret: std.Redacted.new(secret.clone()) }
+            assert (try b.create_or_join_lobby(token, data)) is .Err(Error { reason: "a lobby secret needs 1 to 250 characters" })
+        }
+        let data = LobbyJoinParams { secret: std.Redacted.new(std.text.repeat("é", 250)) }
+        let invalid: Vec<u64> = [4, 604801]
+        for seconds in invalid {
+            data.idle_timeout_seconds = .Some(seconds)
+            assert (try b.create_or_join_lobby(token, data)).is_err()
+        }
+        data.idle_timeout_seconds = .Some(5)
+        let fields: Map<str, str> = Map.new()
+        fields.insert("a", std.text.repeat("é", 1000))
+        data.lobby_metadata = .Set(fields.clone())
+        assert (try b.create_or_join_lobby(token, data)).is_err()
+        data.lobby_metadata = .Unchanged
+        data.member_metadata = .Set(fields.clone())
+        assert (try b.create_or_join_lobby(token, data)).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+
+        http.ClientStubCtrl.on_put("/api/v10/lobbies", 200, r#"{"id":"17","application_id":"18","metadata":null,"members":[]}"#)
+        fields.insert("a", std.text.repeat("é", 999))
+        data.lobby_metadata = .Set(fields.clone())
+        data.member_metadata = .Set(fields)
+        let _ = b.create_or_join_lobby(token, data)?
+        data.idle_timeout_seconds = .Some(604800)
+        let _ = b.create_or_join_lobby(token, data)?
+    }
+}
+
+test "lobby joins and leaves reject invalid access tokens and non-Discord hosts" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let data = LobbyJoinParams { secret: std.Redacted.new("match") }
+        let lobby = Id { value: 17 }
+        for bad in ["", "Bearer fake", "fake\r\nother"] {
+            let token = std.Redacted.new(bad.clone())
+            assert (try b.create_or_join_lobby(token, data)) is .Err(Error { reason: "invalid OAuth2 access token" })
+            assert (try b.leave_lobby(lobby, token)) is .Err(Error { reason: "invalid OAuth2 access token" })
+        }
+        let other = Bot.new("test", Options { intents: 0, api: "https://discord.com.example/api", allow_any_server: true })
+        defer other.close()
+        let token = std.Redacted.new("fake-access")
+        assert (try other.create_or_join_lobby(token, data)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try other.leave_lobby(lobby, token)) is .Err(Error { reason: "invalid Discord API base" })
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "lobby joins and leaves report HTTP errors without exposing credentials" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let token = std.Redacted.new("fake-access")
+        let data = LobbyJoinParams { secret: std.Redacted.new("match-secret") }
+        http.ClientStubCtrl.on_put("/api/v10/lobbies", 403, r#"{"code":50013,"message":"match-secret fake-access"}"#)
+        http.ClientStubCtrl.on_delete("/api/v10/lobbies/17/members/@me", 404, r#"{"code":10031,"message":"fake-access"}"#)
+        let .Err(join) = try b.create_or_join_lobby(token, data) else { assert false; return }
+        assert join.status == .Some(403) && join.code == .Some(50013)
+        assert join.reason == "Discord returned HTTP 403 (code 50013)"
+        let .Err(leave) = try b.leave_lobby(Id { value: 17 }, token) else { assert false; return }
+        assert leave.status == .Some(404) && leave.code == .Some(10031)
+        assert leave.reason == "Discord returned HTTP 404 (code 10031)"
+    }
+}
+
+test "lobby joins reject an incomplete lobby without exposing the reply" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_put("/api/v10/lobbies", 200, r#"{"id":"17","secret":"match-secret"}"#)
+        let data = LobbyJoinParams { secret: std.Redacted.new("match-secret") }
+        assert (try b.create_or_join_lobby(std.Redacted.new("fake-access"), data)) is
+            .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+    }
+}
