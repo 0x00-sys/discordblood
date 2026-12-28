@@ -1,0 +1,208 @@
+namespace discordblood
+
+pub const PERMISSION_CREATE_INSTANT_INVITE: u64 = 1 << 0
+pub const PERMISSION_KICK_MEMBERS: u64 = 1 << 1
+pub const PERMISSION_BAN_MEMBERS: u64 = 1 << 2
+pub const PERMISSION_ADMINISTRATOR: u64 = 1 << 3
+pub const PERMISSION_MANAGE_CHANNELS: u64 = 1 << 4
+pub const PERMISSION_MANAGE_GUILD: u64 = 1 << 5
+pub const PERMISSION_ADD_REACTIONS: u64 = 1 << 6
+pub const PERMISSION_VIEW_AUDIT_LOG: u64 = 1 << 7
+pub const PERMISSION_PRIORITY_SPEAKER: u64 = 1 << 8
+pub const PERMISSION_STREAM: u64 = 1 << 9
+pub const PERMISSION_VIEW_CHANNEL: u64 = 1 << 10
+pub const PERMISSION_SEND_MESSAGES: u64 = 1 << 11
+pub const PERMISSION_SEND_TTS_MESSAGES: u64 = 1 << 12
+pub const PERMISSION_MANAGE_MESSAGES: u64 = 1 << 13
+pub const PERMISSION_EMBED_LINKS: u64 = 1 << 14
+pub const PERMISSION_ATTACH_FILES: u64 = 1 << 15
+pub const PERMISSION_READ_MESSAGE_HISTORY: u64 = 1 << 16
+pub const PERMISSION_MENTION_EVERYONE: u64 = 1 << 17
+pub const PERMISSION_USE_EXTERNAL_EMOJIS: u64 = 1 << 18
+pub const PERMISSION_VIEW_GUILD_INSIGHTS: u64 = 1 << 19
+pub const PERMISSION_CONNECT: u64 = 1 << 20
+pub const PERMISSION_SPEAK: u64 = 1 << 21
+pub const PERMISSION_MUTE_MEMBERS: u64 = 1 << 22
+pub const PERMISSION_DEAFEN_MEMBERS: u64 = 1 << 23
+pub const PERMISSION_MOVE_MEMBERS: u64 = 1 << 24
+pub const PERMISSION_USE_VAD: u64 = 1 << 25
+pub const PERMISSION_CHANGE_NICKNAME: u64 = 1 << 26
+pub const PERMISSION_MANAGE_NICKNAMES: u64 = 1 << 27
+pub const PERMISSION_MANAGE_ROLES: u64 = 1 << 28
+pub const PERMISSION_MANAGE_WEBHOOKS: u64 = 1 << 29
+pub const PERMISSION_MANAGE_GUILD_EXPRESSIONS: u64 = 1 << 30
+pub const PERMISSION_USE_APPLICATION_COMMANDS: u64 = 1 << 31
+pub const PERMISSION_REQUEST_TO_SPEAK: u64 = 1 << 32
+pub const PERMISSION_MANAGE_EVENTS: u64 = 1 << 33
+pub const PERMISSION_MANAGE_THREADS: u64 = 1 << 34
+pub const PERMISSION_CREATE_PUBLIC_THREADS: u64 = 1 << 35
+pub const PERMISSION_CREATE_PRIVATE_THREADS: u64 = 1 << 36
+pub const PERMISSION_USE_EXTERNAL_STICKERS: u64 = 1 << 37
+pub const PERMISSION_SEND_MESSAGES_IN_THREADS: u64 = 1 << 38
+pub const PERMISSION_USE_EMBEDDED_ACTIVITIES: u64 = 1 << 39
+pub const PERMISSION_MODERATE_MEMBERS: u64 = 1 << 40
+pub const PERMISSION_VIEW_CREATOR_MONETIZATION_ANALYTICS: u64 = 1 << 41
+pub const PERMISSION_USE_SOUNDBOARD: u64 = 1 << 42
+pub const PERMISSION_CREATE_GUILD_EXPRESSIONS: u64 = 1 << 43
+pub const PERMISSION_CREATE_EVENTS: u64 = 1 << 44
+pub const PERMISSION_USE_EXTERNAL_SOUNDS: u64 = 1 << 45
+pub const PERMISSION_SEND_VOICE_MESSAGES: u64 = 1 << 46
+pub const PERMISSION_SET_VOICE_CHANNEL_STATUS: u64 = 1 << 48
+pub const PERMISSION_SEND_POLLS: u64 = 1 << 49
+pub const PERMISSION_USE_EXTERNAL_APPS: u64 = 1 << 50
+pub const PERMISSION_PIN_MESSAGES: u64 = 1 << 51
+pub const PERMISSION_BYPASS_SLOWMODE: u64 = 1 << 52
+
+pub const PERMISSIONS_ALL: u64 = ((1 << 53) - 1) & ~(1 << 47)
+
+priv const GUILD_ONLY: u64 =
+    PERMISSION_KICK_MEMBERS | PERMISSION_BAN_MEMBERS | PERMISSION_ADMINISTRATOR |
+    PERMISSION_MANAGE_GUILD | PERMISSION_VIEW_AUDIT_LOG | PERMISSION_VIEW_GUILD_INSIGHTS |
+    PERMISSION_CHANGE_NICKNAME | PERMISSION_MANAGE_NICKNAMES | PERMISSION_MANAGE_GUILD_EXPRESSIONS |
+    PERMISSION_MODERATE_MEMBERS | PERMISSION_VIEW_CREATOR_MONETIZATION_ANALYTICS |
+    PERMISSION_CREATE_GUILD_EXPRESSIONS
+priv const NEEDS_SEND: u64 =
+    PERMISSION_SEND_TTS_MESSAGES | PERMISSION_MENTION_EVERYONE | PERMISSION_EMBED_LINKS | PERMISSION_ATTACH_FILES
+priv const NEEDS_CONNECT: u64 =
+    PERMISSION_PRIORITY_SPEAKER | PERMISSION_STREAM | PERMISSION_SPEAK | PERMISSION_MUTE_MEMBERS |
+    PERMISSION_DEAFEN_MEMBERS | PERMISSION_MOVE_MEMBERS | PERMISSION_USE_VAD | PERMISSION_USE_EMBEDDED_ACTIVITIES |
+    PERMISSION_USE_SOUNDBOARD | PERMISSION_USE_EXTERNAL_SOUNDS | PERMISSION_MANAGE_CHANNELS | PERMISSION_MANAGE_ROLES
+priv const CHANNEL_OBFUSCATED: u64 = 1 << 17
+
+priv fn permission_bits(text: str) -> u64 fails { Error } {
+    if text.starts_with("+") { fail Error { reason: "invalid permission bits" } }
+    std.num.parse_u64(text) catch { _ => fail Error { reason: "invalid permission bits" } }
+}
+
+priv fn permission_user(guild: Guild, member: Member) -> Id fails { Error } {
+    if guild.unavailable || guild.id.value == 0 || (member.guild_id ?? guild.id) != guild.id {
+        fail Error { reason: "invalid guild for member" }
+    }
+    if member.user is .Some(user) && user.id.value != 0 { return user.id }
+    fail Error { reason: "missing member user" }
+}
+
+priv fn base_permissions(guild: Guild, member: Member, user: Id) -> u64 fails { Error } {
+    let .Some(owner) = guild.owner_id else { fail Error { reason: "missing guild owner" } }
+    if owner.value == 0 { fail Error { reason: "invalid guild owner" } }
+    if user == owner { return PERMISSIONS_ALL }
+    let found = Set.new<Id>()
+    let bits: u64 = 0
+    for role in guild.roles {
+        if role.id != guild.id && !member.roles.contains(role.id) { continue }
+        if role.id.value == 0 || !found.insert(role.id) { fail Error { reason: "invalid guild role" } }
+        bits = bits | permission_bits(role.permissions)?
+    }
+    if !found.contains(guild.id) { fail Error { reason: "missing everyone role" } }
+    for id in member.roles {
+        if !found.contains(id) { fail Error { reason: "missing member role" } }
+    }
+    if (bits & PERMISSION_ADMINISTRATOR) != 0 { return PERMISSIONS_ALL }
+    bits
+}
+
+priv fn apply_timeout(bits: u64, member: Member, now: std.time.Timestamp) -> u64 fails { Error } {
+    if (bits & PERMISSION_ADMINISTRATOR) == 0 && member.communication_disabled_until is .Some(text) {
+        let until = std.time.parse_rfc3339(text) catch { _ => fail Error { reason: "invalid member timeout" } }
+        if until > now { return bits & (PERMISSION_VIEW_CHANNEL | PERMISSION_READ_MESSAGE_HISTORY) }
+    }
+    bits
+}
+
+/// Requires the member's user and full role list.
+pub fn Guild.member_permissions(guild: Guild, member: Member, now: std.time.Timestamp) -> u64 fails { Error } {
+    let user = permission_user(guild, member)?
+    apply_timeout(base_permissions(guild, member, user)?, member, now)?
+}
+
+@derive(Copy)
+priv struct PermissionChanges { allow: u64 = 0, deny: u64 = 0 }
+
+priv fn PermissionChanges.add(mut changes: PermissionChanges, overwrite: PermissionOverwrite) fails { Error } {
+    let allow = permission_bits(overwrite.allow)?
+    let deny = permission_bits(overwrite.deny)?
+    if (allow & deny) != 0 { fail Error { reason: "conflicting permission overwrite" } }
+    changes.allow = changes.allow | (allow & PERMISSIONS_ALL & ~GUILD_ONLY)
+    changes.deny = changes.deny | (deny & ~GUILD_ONLY)
+}
+
+priv fn PermissionChanges.apply(changes: PermissionChanges, bits: u64) -> u64 {
+    (bits & ~changes.deny) | changes.allow
+}
+
+priv fn apply_overwrites(base: u64, guild: Id, member: Member, user: Id, channel: Channel) -> u64 fails { Error } {
+    let everyone = PermissionChanges {}
+    let roles = PermissionChanges {}
+    let personal = PermissionChanges {}
+    let seen = Set.new<Id>()
+    for change in channel.permission_overwrites {
+        if change.kind > 1 || change.id.value == 0 || !seen.insert(change.id) {
+            fail Error { reason: "invalid permission overwrite" }
+        }
+        if change.kind == 0 {
+            if change.id == guild { everyone.add(change)? }
+            else if member.roles.contains(change.id) { roles.add(change)? }
+        } else if change.id == user {
+            personal.add(change)?
+        }
+    }
+    personal.apply(roles.apply(everyone.apply(base)))
+}
+
+priv fn effective_permissions(bits: u64, kind: u64, thread: bool) -> u64 {
+    if (bits & PERMISSION_VIEW_CHANNEL) == 0 {
+        return bits & (GUILD_ONLY | PERMISSION_MANAGE_EVENTS | PERMISSION_CREATE_EVENTS)
+    }
+    let result = bits
+    let send = if thread { PERMISSION_SEND_MESSAGES_IN_THREADS } else { PERMISSION_SEND_MESSAGES }
+    if thread { result = result & ~PERMISSION_SEND_MESSAGES }
+    if (result & send) == 0 { result = result & ~NEEDS_SEND }
+    if (kind == 2 || kind == 13) && (result & PERMISSION_CONNECT) == 0 {
+        result = result & ~NEEDS_CONNECT
+    }
+    result
+}
+
+priv fn thread_parent(guild: Guild, thread: Channel) -> view Channel from { guild } fails { Error } {
+    let .Some(id) = thread.parent_id else { fail Error { reason: "missing thread parent" } }
+    let index = guild.channels.len()
+    for i in 0..guild.channels.len() {
+        if guild.channels[i].id != id { continue }
+        if index != guild.channels.len() { fail Error { reason: "duplicate thread parent" } }
+        index = i
+    }
+    if index == guild.channels.len() { fail Error { reason: "missing thread parent" } }
+    let parent: view Channel = guild.channels[index]
+    let valid = match thread.kind {
+        10 => parent.kind == 5,
+        11 => parent.kind == 0 || parent.kind == 15 || parent.kind == 16,
+        12 => parent.kind == 0,
+        _ => false,
+    }
+    if !valid || id.value == 0 || id == thread.id || (parent.guild_id ?? guild.id) != guild.id {
+        fail Error { reason: "invalid thread parent" }
+    }
+    guild.channels[index]
+}
+
+/// Requires complete member roles and channel overwrites. Uses guild.channels for thread parents.
+/// These bits do not establish private thread membership.
+pub fn Guild.channel_permissions(guild: Guild, member: Member, channel: Channel, now: std.time.Timestamp) -> u64 fails { Error } {
+    if channel.id.value == 0 || (channel.guild_id ?? guild.id) != guild.id {
+        fail Error { reason: "invalid guild channel" }
+    }
+    let user = permission_user(guild, member)?
+    let base = base_permissions(guild, member, user)?
+    let thread = match channel.kind {
+        10 | 11 | 12 => true,
+        0 | 2 | 4 | 5 | 13 | 14 | 15 | 16 => false,
+        _ => fail Error { reason: "unknown guild channel type" },
+    }
+    let source: view Channel = if thread { thread_parent(guild, channel)? } else { channel }
+    if (base & PERMISSION_ADMINISTRATOR) != 0 { return base }
+    if ((channel.flags | source.flags) & CHANNEL_OBFUSCATED) != 0 {
+        fail Error { reason: "channel overwrites are hidden" }
+    }
+    let bits = apply_overwrites(base, guild.id, member, user, source)?
+    apply_timeout(effective_permissions(bits, channel.kind, thread), member, now)?
+}
