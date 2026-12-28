@@ -77,7 +77,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Decode voice server changes with a redacted token, voice channel effects, status and start time
 - [x] Decode reaction additions and removals, including bulk and emoji removals, and poll votes
 - [x] Decode thread list syncs, member updates and membership changes
-- [ ] Decode stage and scheduled event changes, including attendance
+- [x] Decode stage and scheduled event changes, including attendance
 - [ ] Decode emoji, sticker and soundboard changes
 - [x] Decode channel pin updates
 - [ ] Decode session resumes and legacy presence replacements

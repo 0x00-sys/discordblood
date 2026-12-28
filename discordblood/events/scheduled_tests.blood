@@ -1,0 +1,61 @@
+namespace discordblood
+
+test "scheduled event creation and deletion keep the event details" {
+    let json = r#"{"id":"44","guild_id":"22","channel_id":"33","creator_id":"55","name":"Talk",
+        "scheduled_start_time":"2030-01-01T20:00:00Z","scheduled_end_time":null,"privacy_level":2,
+        "entity_type":1,"status":1,"user_count":7,"future":[42]}"#
+    let e = Event { shard: 0, name: "GUILD_SCHEDULED_EVENT_CREATE", json: json.clone() }
+    let created = e.guild_scheduled_event_create()?.get()?
+    assert created.id.value == 44 && created.guild_id.value == 22 && created.channel_id.get()?.value == 33
+    assert created.creator_id.get()?.value == 55 && created.entity_type == SCHEDULED_EVENT_STAGE
+    assert created.scheduled_end_time.is_none() && created.user_count == .Some(7) && e.json == json
+
+    e.name = "GUILD_SCHEDULED_EVENT_DELETE"
+    e.json = json.replace(r#""status":1"#, r#""status":4"#)
+    let deleted = e.guild_scheduled_event_delete()?.get()?
+    assert deleted.id == created.id && deleted.name == "Talk" && deleted.status == SCHEDULED_EVENT_CANCELED
+}
+
+test "scheduled event updates distinguish omitted, zero and invalid subscriber counts" {
+    let json = r#"{"id":"44","guild_id":"22","channel_id":null,"name":"Meetup","privacy_level":2,
+        "scheduled_start_time":"2030-01-01T20:00:00Z","scheduled_end_time":"2030-01-01T21:00:00Z",
+        "entity_type":3,"entity_metadata":{"location":"Hall"},"status":1}"#
+    let e = Event { shard: 0, name: "GUILD_SCHEDULED_EVENT_UPDATE", json: json.clone() }
+    let updated = e.guild_scheduled_event_update()?.get()?
+    assert updated.channel_id.is_none() && updated.entity_metadata.get()?.location == "Hall"
+    assert updated.user_count.is_none()
+    e.json = json.replace(r#""status":1"#, r#""status":1,"user_count":0"#)
+    assert e.guild_scheduled_event_update()?.get()?.user_count == .Some(0)
+    e.json = json.replace(r#""status":1"#, r#""status":1,"user_count":"invalid""#)
+    assert (try e.guild_scheduled_event_update()).is_err()
+}
+
+test "scheduled event attendance identifies the event, server and user in both directions" {
+    let json = r#"{"guild_scheduled_event_id":"44","guild_id":22,"user_id":"66","extra":true}"#
+    let e = Event { shard: 0, name: "GUILD_SCHEDULED_EVENT_USER_ADD", json: json.clone() }
+    let added = e.guild_scheduled_event_user_add()?.get()?
+    assert added.guild_scheduled_event_id.value == 44 && added.guild_id.value == 22 && added.user_id.value == 66
+    assert e.guild_scheduled_event_user_remove()?.is_none() && e.json == json
+    e.name = "GUILD_SCHEDULED_EVENT_USER_REMOVE"
+    let removed = e.guild_scheduled_event_user_remove()?.get()?
+    assert removed.guild_scheduled_event_id == added.guild_scheduled_event_id
+    assert removed.guild_id == added.guild_id && removed.user_id == added.user_id && e.guild_scheduled_event_user_add()?.is_none()
+}
+
+test "scheduled event decoders skip unrelated events and reject malformed payloads" {
+    let e = Event { shard: 0, name: "UNKNOWN", json: "not JSON" }
+    assert e.guild_scheduled_event_create()?.is_none() && e.guild_scheduled_event_update()?.is_none()
+    assert e.guild_scheduled_event_delete()?.is_none()
+    assert e.guild_scheduled_event_user_add()?.is_none() && e.guild_scheduled_event_user_remove()?.is_none()
+    e.name = "GUILD_SCHEDULED_EVENT_CREATE"
+    assert (try e.guild_scheduled_event_create()).is_err() && e.json == "not JSON"
+    e.name = "GUILD_SCHEDULED_EVENT_DELETE"
+    e.json = "{}"
+    assert (try e.guild_scheduled_event_delete()).is_err()
+    e.name = "GUILD_SCHEDULED_EVENT_USER_ADD"
+    e.json = r#"{"guild_scheduled_event_id":"44","guild_id":"22"}"#
+    assert (try e.guild_scheduled_event_user_add()).is_err()
+    e.name = "GUILD_SCHEDULED_EVENT_USER_REMOVE"
+    e.json = r#"{"guild_scheduled_event_id":"44","user_id":"66"}"#
+    assert (try e.guild_scheduled_event_user_remove()).is_err()
+}
