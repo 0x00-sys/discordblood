@@ -1,0 +1,28 @@
+namespace discordblood
+
+pub fn Bot.cached_message(b: Bot, id: Id) -> Option<Message> {
+    cached<Message>(b, .Message(id))
+}
+
+priv fn cache_message(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let m = std.json.decode<MessageDelete>(e.json)?
+    let key = CacheKey.Message(m.id)
+    let json = e.json.clone()
+    let guild = m.guild_id
+    if e.name == "MESSAGE_UPDATE" && c.entries.get_view(key) is .Some(old) {
+        if old.channel != .Some(m.channel_id) { return }
+        if guild.is_none() { guild = old.guild }
+        json = merge_fields(old.json, e.json)?
+    }
+    cache_put(mut c, key, Record { shard: e.shard, guild, channel: .Some(m.channel_id), json })
+}
+
+// Discord omits unchanged fields. Null, false and empty arrays are explicit edits.
+priv fn merge_fields(previous: str, patch: str) -> str fails { std.json.Bad } {
+    let fields = std.json.decode<Map<str, std.json.Value>>(previous)?
+    let changes = std.json.decode<Map<str, std.json.Value>>(patch)?
+    for i in 0..changes.len() {
+        fields.insert(changes.keys_view()[i].clone(), changes.values_view()[i].clone())
+    }
+    std.json.encode(fields)
+}
