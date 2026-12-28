@@ -51,6 +51,7 @@ pub fn Bot.request(b: Bot, method: http.Method, path: str, route: str, json: str
 priv fn request_body(
     b: Bot, method: http.Method, path: str, route: str, move payload: http.ClientBody, content_type: str,
     bearer: Option<std.Redacted<str>> = .None,
+    locale: Option<str> = .None,
 ) -> Reply needs { Io } fails { Error } {
     if !b.options.allow_any_server && !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
     if !valid_rest_path(path) { fail Error { reason: "invalid Discord API path" } }
@@ -67,6 +68,9 @@ priv fn request_body(
     }
     if !content_type.is_empty() {
         q = q.with_header("Content-Type", content_type) catch { _ => fail Error { reason: "invalid content type" } }
+    }
+    if locale is .Some(code) {
+        q = q.with_header("X-Discord-Locale", code) catch { _ => fail Error { reason: "invalid Discord locale" } }
     }
     q.body = move payload
     let tries: u64 = 0
