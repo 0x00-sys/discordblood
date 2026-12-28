@@ -35,24 +35,42 @@ priv struct VoiceServer { endpoint: str, token: std.Redacted<str> }
 
 priv struct VoiceJoin {
     channel_id: Id,
+    deadline: u64,
     sent: bool = false,
     state: Option<VoiceState> = .None,
     server: Option<VoiceServer> = .None,
 }
 
-/// Queue one join per guild. A fresh READY clears sent requests on that shard.
-pub fn Bot.request_voice_join(b: Bot, r: VoiceJoinRequest) fails { Error } {
+priv fn expire_voice_joins(mut q: GatewayRequests, now: u64) {
+    if now < q.voice_deadline { return }
+    let next = std.u64.MAX
+    q.joins.retain { _, join =>
+        if join.deadline <= now { return join.state.is_some() && join.server.is_some() }
+        next = std.num.min(next, join.deadline)
+        true
+    }
+    q.voice_deadline = next
+    q.pending.retain { item => !(item.kind is .Voice(_)) || q.joins.contains(item.guild) }
+}
+
+/// Both updates must arrive within 11 seconds of queueing. A fresh READY clears sent joins on that shard.
+pub fn Bot.request_voice_join(b: Bot, r: VoiceJoinRequest) needs { std.sys.Clock } fails { Error } {
     if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
     if (b.options.intents & INTENT_GUILD_VOICE_STATES) == 0 { fail Error { reason: "missing Guild Voice States intent" } }
     if r.guild_id.value == 0 || r.channel_id.value == 0 { fail Error { reason: "expected a guild and voice channel" } }
     let frame = "{\"op\":4,\"d\":${std.json.encode(r)}}"
     let problem: Option<str> = b.requests.with { mut q =>
+        let now = std.sys.Clock.now()
+        expire_voice_joins(mut q, now)
         if q.joins.contains(r.guild_id) { return .Some("voice join already pending") }
         if q.pending.len() >= b.options.queue || q.joins.len() >= b.options.queue {
             return .Some("voice join queue full")
         }
-        q.joins.insert(r.guild_id, VoiceJoin { channel_id: r.channel_id })
-        q.pending.push(GatewayQuery { guild: r.guild_id, kind: .Voice, frame: frame.clone() })
+        let deadline = now.saturating_add(11 * SECOND)
+        q.voice_deadline = std.num.min(q.voice_deadline, deadline)
+        q.voice_generation = q.voice_generation.wrapping_add(1)
+        q.joins.insert(r.guild_id, VoiceJoin { channel_id: r.channel_id, deadline })
+        q.pending.push(GatewayQuery { guild: r.guild_id, kind: .Voice(q.voice_generation), frame: frame.clone() })
         .None
     }
     if problem is .Some(reason) { fail Error { reason: reason.clone() } }
@@ -73,11 +91,14 @@ pub fn Bot.take_voice_credentials(b: Bot, guild: Id) -> Option<VoiceCredentials>
     }
 }
 
-priv fn voice_event(b: Bot, e: Event, shards: u64) {
+priv fn voice_event(b: Bot, e: Event, shards: u64) needs { std.sys.Clock } {
     if (b.options.intents & INTENT_GUILD_VOICE_STATES) == 0 { return }
     match e.name {
         "READY" | "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE" => {
-            b.requests.with { mut q => update_voice(mut q, e, shards) }
+            b.requests.with { mut q =>
+                expire_voice_joins(mut q, std.sys.Clock.now())
+                update_voice(mut q, e, shards)
+            }
         },
         _ => (),
     }
@@ -96,6 +117,7 @@ priv fn update_voice(mut q: GatewayRequests, e: Event, shards: u64) {
         return
     }
     if q.joins.is_empty() { return }
+    let next = q.voice_deadline
     if e.name == "VOICE_STATE_UPDATE" {
         let .Ok(state) = try std.json.decode<VoiceState>(e.json) else { return }
         if (state.guild_id.value >> 22) % shards != e.shard || q.voice_users.lookup(e.shard) != .Some(state.user_id) { return }
@@ -106,6 +128,7 @@ priv fn update_voice(mut q: GatewayRequests, e: Event, shards: u64) {
             } else {
                 join.state = .None
                 join.server = .None
+                next = std.num.min(next, join.deadline)
             }
         }
     } else if e.name == "VOICE_SERVER_UPDATE" {
@@ -117,7 +140,9 @@ priv fn update_voice(mut q: GatewayRequests, e: Event, shards: u64) {
                 join.server = .Some(VoiceServer { endpoint: host.clone(), token: std.Redacted.new(server.token.clone()) })
             } else {
                 join.server = .None
+                next = std.num.min(next, join.deadline)
             }
         }
     }
+    q.voice_deadline = next
 }
