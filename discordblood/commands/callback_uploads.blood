@@ -45,5 +45,7 @@ priv fn upload_interaction(
     let bytes = std.sys.Random.bytes(24) catch { _ => fail Error { reason: "cannot create upload boundary" } }
     let boundary = std.enc.hex_str(bytes)
     let body = http.ClientBody.Bytes { data: multipart(json, files, boundary)? }
-    request_body(b, method, path, "", move body, "multipart/form-data; boundary=$boundary")?
+    let route = if path.starts_with("/webhooks/") { interaction_route(i, method) } else { "" }
+    let mime = "multipart/form-data; boundary=$boundary"
+    request_body(b, method, path, route, move body, mime, .None, .None, RequestOptions {}, true)?
 }

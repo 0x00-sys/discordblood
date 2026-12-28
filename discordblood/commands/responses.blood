@@ -45,12 +45,21 @@ priv fn interaction_callback(
     b: Bot, id: Id, token: str, kind: u64, data: str, with_response: bool = false,
 ) -> Reply needs { Io } fails { Error } {
     let body = if data.is_empty() { "{\"type\":$kind}" } else { "{\"type\":$kind,\"data\":$data}" }
-    interaction_request(b, .Post, callback_path(id, token, with_response), body)?
+    if !is_interaction_api(b.options) { fail Error { reason: "invalid Discord API base" } }
+    b.request(.Post, callback_path(id, token, with_response), "", body)?
 }
 
-priv fn interaction_request(b: Bot, method: http.Method, path: str, json: str = "") -> Reply needs { Io } fails { Error } {
+priv fn interaction_route(i: Interaction, method: http.Method) -> str {
+    let token = i.token.expose()
+    let key = std.enc.hex_32(std.hash.blake3(token))
+    let route = "/interactions/${i.application_id}/$key"
+    if !(method is .Post) { route.push("/messages") }
+    route
+}
+
+priv fn interaction_request(b: Bot, i: Interaction, method: http.Method, suffix: str, json: str = "") -> Reply needs { Io } fails { Error } {
     if !is_interaction_api(b.options) { fail Error { reason: "invalid Discord API base" } }
-    b.request(method, path, "", json)?
+    anonymous_request(b, method, "${interaction_webhook(i)}$suffix", interaction_route(i, method), json)?
 }
 
 priv fn is_interaction_api(options: Options) -> bool {
@@ -114,7 +123,7 @@ priv fn response_edit(
 }
 
 pub fn Bot.original_response(b: Bot, i: Interaction) -> Message needs { Io } fails { Error } {
-    interaction_request(b, .Get, "${interaction_webhook(i)}/messages/@original")?.decode<Message>()?
+    interaction_request(b, i, .Get, "/messages/@original")?.decode<Message>()?
 }
 
 /// Pass a poll only when finishing a deferred reply.
@@ -122,27 +131,27 @@ pub fn Bot.edit_original_response(
     b: Bot, i: Interaction, edit: MessageEdit, poll: Option<PollCreate> = .None,
 ) -> Message needs { Io } fails { Error } {
     let body = response_edit(edit, [], [], poll)?
-    interaction_request(b, .Patch, "${interaction_webhook(i)}/messages/@original", body)?.decode<Message>()?
+    interaction_request(b, i, .Patch, "/messages/@original", body)?.decode<Message>()?
 }
 
 pub fn Bot.delete_original_response(b: Bot, i: Interaction) needs { Io } fails { Error } {
-    let _ = interaction_request(b, .Delete, "${interaction_webhook(i)}/messages/@original")?
+    let _ = interaction_request(b, i, .Delete, "/messages/@original")?
 }
 
 pub fn Bot.create_followup(b: Bot, i: Interaction, data: MessageSend) -> Message needs { Io } fails { Error } {
-    interaction_request(b, .Post, interaction_webhook(i), response_message(data)?)?.decode<Message>()?
+    interaction_request(b, i, .Post, "", response_message(data)?)?.decode<Message>()?
 }
 
 pub fn Bot.followup(b: Bot, i: Interaction, message: Id) -> Message needs { Io } fails { Error } {
-    interaction_request(b, .Get, "${interaction_webhook(i)}/messages/$message")?.decode<Message>()?
+    interaction_request(b, i, .Get, "/messages/$message")?.decode<Message>()?
 }
 
 pub fn Bot.edit_followup(b: Bot, i: Interaction, message: Id, edit: MessageEdit) -> Message needs { Io } fails { Error } {
-    interaction_request(b, .Patch, "${interaction_webhook(i)}/messages/$message", response_edit(edit)?)?.decode<Message>()?
+    interaction_request(b, i, .Patch, "/messages/$message", response_edit(edit)?)?.decode<Message>()?
 }
 
 pub fn Bot.delete_followup(b: Bot, i: Interaction, message: Id) needs { Io } fails { Error } {
-    let _ = interaction_request(b, .Delete, "${interaction_webhook(i)}/messages/$message")?
+    let _ = interaction_request(b, i, .Delete, "/messages/$message")?
 }
 
 priv fn interaction_webhook(i: Interaction) -> str {
