@@ -1,0 +1,131 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct ApplicationIdentityProfile {
+    pub username: Option<str>,
+    pub metadata: Option<Map<str, std.json.Value>>,
+    pub data: Option<IdentityProfileData>,
+}
+
+@derive(std.Json)
+pub struct IdentityProfileUpdate {
+    @std.Json(omit_empty) pub username: Option<str> = .None,
+    /// Omit to keep all stats. Supply the complete replacement or an empty object to clear them.
+    @std.Json(omit_empty) pub data: Option<IdentityProfileData> = .None,
+}
+
+@derive(std.Json)
+pub struct IdentityProfileData {
+    @std.Json(omit_empty) pub primary: Option<IdentityProfilePrimary> = .None,
+    @std.Json(omit_empty) pub dynamic: Vec<IdentityProfileField> = [],
+}
+
+@derive(std.Json)
+pub struct IdentityProfileMedia { pub url: str }
+
+@derive(std.Json)
+pub struct IdentityProfilePrimary {
+    @std.Json(omit_empty) pub season: Option<str> = .None,
+    @std.Json(omit_empty) pub rank_name: Option<str> = .None,
+    @std.Json(omit_empty) pub rank_image: Option<IdentityProfileMedia> = .None,
+    @std.Json(omit_empty) pub highest_rank: Option<str> = .None,
+    @std.Json(omit_empty) pub highest_rank_image: Option<IdentityProfileMedia> = .None,
+    @std.Json(omit_empty) pub featured_played_character: Option<str> = .None,
+    @std.Json(omit_empty) pub featured_played_character_image: Option<IdentityProfileMedia> = .None,
+    @std.Json(omit_empty) pub playtime_hours: Option<f64> = .None,
+    @std.Json(omit_empty) pub total_wins: Option<i64> = .None,
+    @std.Json(omit_empty) pub current_period_wins: Option<i64> = .None,
+    @std.Json(omit_empty) pub total_games: Option<i64> = .None,
+    @std.Json(omit_empty) pub current_period_games: Option<i64> = .None,
+    @std.Json(omit_empty) pub total_kills: Option<i64> = .None,
+    @std.Json(omit_empty) pub current_period_kills: Option<i64> = .None,
+    @std.Json(omit_empty) pub total_assists: Option<i64> = .None,
+    @std.Json(omit_empty) pub current_period_assists: Option<i64> = .None,
+    @std.Json(omit_empty) pub total_deaths: Option<i64> = .None,
+    @std.Json(omit_empty) pub current_period_deaths: Option<i64> = .None,
+}
+
+pub enum IdentityProfileField {
+    Text { name: str, value: str },
+    Number { name: str, value: f64 },
+    Media { name: str, value: IdentityProfileMedia },
+    Unknown(std.json.Value),
+}
+
+@derive(Copy, std.Json)
+priv struct ProfileFieldKind { @std.Json(rename: "type") kind: u64 }
+
+@derive(std.Json)
+priv struct ProfileField<T> { @std.Json(rename: "type") kind: u64, name: str, value: T }
+
+impl std.Json for IdentityProfileField {
+    fn to_json(field: Self, mut out: [u8], mut at: u64) {
+        match field {
+            .Text { name, value } => std.Json.to_json(ProfileField { kind: 1, name: name.clone(), value: value.clone() }, mut out, mut at),
+            .Number { name, value } => std.Json.to_json(ProfileField { kind: 2, name: name.clone(), value }, mut out, mut at),
+            .Media { name, value } => std.Json.to_json(ProfileField { kind: 3, name: name.clone(), value: value.clone() }, mut out, mut at),
+            .Unknown(raw) => std.Json.to_json(raw, mut out, mut at),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let probe = at
+        let tag: ProfileFieldKind = std.Json.from_json_at(bytes, mut probe, depth)?
+        match tag.kind {
+            1 => {
+                let f: ProfileField<str> = std.Json.from_json_at(bytes, mut at, depth)?
+                .Text { name: f.name, value: f.value }
+            },
+            2 => {
+                let f: ProfileField<f64> = std.Json.from_json_at(bytes, mut at, depth)?
+                .Number { name: f.name, value: f.value }
+            },
+            3 => {
+                let f: ProfileField<IdentityProfileMedia> = std.Json.from_json_at(bytes, mut at, depth)?
+                .Media { name: f.name, value: f.value }
+            },
+            _ => .Unknown(std.Json.from_json_at(bytes, mut at, depth)?),
+        }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "identity profile field", found: .Missing }
+    }
+}
+
+priv fn identity_profile_path(app: Id, user: Id, provider_issued_user_id: str) -> str {
+    let path = "/applications/$app/users/$user/identities/"
+    std.url.encode_component(mut path, provider_issued_user_id)
+    path.push("/profile")
+    path
+}
+
+pub fn Bot.application_identity_profile(
+    b: Bot, app: Id, user: Id, provider_issued_user_id: str,
+) -> ApplicationIdentityProfile needs { Io } fails { Error } {
+    let path = identity_profile_path(app, user, provider_issued_user_id)
+    let route = "GET /applications/:app/users/:user/identities/:external/profile"
+    b.request(.Get, path, route, "")?.decode<ApplicationIdentityProfile>()?
+}
+
+pub fn Bot.update_application_identity_profile(
+    b: Bot, app: Id, user: Id, provider_issued_user_id: str, update: IdentityProfileUpdate,
+) needs { Io } fails { Error } {
+    if update.data is .Some(data) {
+        if data.primary is .Some(stats) && stats.playtime_hours is .Some(hours) && !hours.is_finite() {
+            fail Error { reason: "profile playtime must be finite" }
+        }
+        for field in data.dynamic {
+            if field is .Number { value, .. } && !value.is_finite() {
+                fail Error { reason: "profile numbers must be finite" }
+            }
+        }
+    }
+    let path = identity_profile_path(app, user, provider_issued_user_id)
+    let route = "PATCH /applications/:app/users/:user/identities/:external/profile"
+    let _ = b.request(.Patch, path, route, std.json.encode(update))?
+}

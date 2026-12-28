@@ -1,0 +1,63 @@
+namespace discordblood
+
+test "entitlement creation keeps the user and an explicit false consumption flag" {
+    let event = Event { shard: 0, name: "ENTITLEMENT_CREATE", json: r#"{
+        "id":"20","sku_id":"30","application_id":"10","user_id":"40",
+        "type":4,"deleted":false,"starts_at":null,"ends_at":null,"consumed":false
+    }"# }
+    let .Some(e) = event.entitlement_create()? else { assert false; return }
+    assert e.id.value == 20 && e.sku_id.value == 30 && e.application_id.value == 10
+    assert e.user_id == .Some(Id { value: 40 }) && e.guild_id.is_none()
+    assert e.kind == 4 && !e.deleted && e.consumed == .Some(false)
+    assert e.starts_at.is_none() && e.ends_at.is_none()
+    assert event.entitlement_update()?.is_none() && event.entitlement_delete()?.is_none()
+}
+
+test "an expired guild subscription arrives as an entitlement update" {
+    let event = Event { shard: 1, name: "ENTITLEMENT_UPDATE", json: r#"{
+        "id":"20","sku_id":"30","application_id":"10","guild_id":"50","subscription_id":"60",
+        "type":8,"deleted":false,"starts_at":"2026-07-01T00:00:00Z","ends_at":"2026-08-01T00:00:00Z"
+    }"# }
+    let .Some(e) = event.entitlement_update()? else { assert false; return }
+    assert e.guild_id == .Some(Id { value: 50 }) && e.subscription_id == .Some(Id { value: 60 })
+    assert e.starts_at == .Some("2026-07-01T00:00:00Z") && e.ends_at == .Some("2026-08-01T00:00:00Z")
+    assert e.user_id.is_none() && e.consumed.is_none() && !e.deleted
+    assert event.entitlement_delete()?.is_none()
+}
+
+test "entitlement deletion keeps unknown types, fulfillment states and raw fields" {
+    let json = r#"{
+        "id":"20","sku_id":"30","application_id":"10","user_id":"40",
+        "type":900,"deleted":true,"fulfillment_status":901,"future":{"value":true}
+    }"#
+    let event = Event { shard: 2, name: "ENTITLEMENT_DELETE", json: json.clone() }
+    let .Some(e) = event.entitlement_delete()? else { assert false; return }
+    assert e.id.value == 20 && e.deleted && e.ends_at.is_none()
+    assert e.kind == 900 && e.fulfillment_status == .Some(901) && event.json == json
+    assert event.entitlement_create()?.is_none() && event.entitlement_update()?.is_none()
+}
+
+test "entitlement decoders skip unrelated events without parsing" {
+    let event = Event { shard: 0, name: "SUBSCRIPTION_UPDATE", json: "not JSON" }
+    assert event.entitlement_create()?.is_none()
+    assert event.entitlement_update()?.is_none()
+    assert event.entitlement_delete()?.is_none()
+}
+
+test "malformed entitlement events fail without changing the raw event" {
+    for json in [
+        "not JSON",
+        r#"{"id":"20","application_id":"10","type":8,"deleted":false}"#,
+        r#"{"id":"bad","sku_id":"30","application_id":"10","type":8,"deleted":false}"#,
+    ] {
+        let event = Event { shard: 2, name: "ENTITLEMENT_CREATE", json: json.clone() }
+        assert (try event.entitlement_create()) is .Err(Error { reason: "unreadable event payload" })
+        assert event.json == json && event.name == "ENTITLEMENT_CREATE" && event.shard == 2
+        event.name = "ENTITLEMENT_UPDATE"
+        assert (try event.entitlement_update()) is .Err(Error { reason: "unreadable event payload" })
+        assert event.json == json && event.name == "ENTITLEMENT_UPDATE" && event.shard == 2
+        event.name = "ENTITLEMENT_DELETE"
+        assert (try event.entitlement_delete()) is .Err(Error { reason: "unreadable event payload" })
+        assert event.json == json && event.name == "ENTITLEMENT_DELETE" && event.shard == 2
+    }
+}

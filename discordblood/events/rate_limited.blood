@@ -1,0 +1,24 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct RateLimitedEvent {
+    pub opcode: u64,
+    /// Seconds to wait before retrying the request.
+    pub retry_after: f64,
+    pub meta: RateLimitedMeta,
+}
+
+@derive(std.Json)
+pub struct RateLimitedMeta {
+    /// Required for Request Guild Members (opcode 8).
+    pub guild_id: Option<Id> = .None,
+    pub nonce: Option<str> = .None,
+}
+
+pub fn Event.rate_limited(e: Event) -> Option<RateLimitedEvent> fails { Error } {
+    let .Some(limit) = e.decode<RateLimitedEvent>("RATE_LIMITED")? else { return .None }
+    if limit.retry_after < 0.0 || (limit.opcode == 8 && limit.meta.guild_id.is_none()) {
+        fail Error { reason: "unreadable event payload" }
+    }
+    .Some(limit)
+}
