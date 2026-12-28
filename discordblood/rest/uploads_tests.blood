@@ -93,7 +93,7 @@ test "uploads retry the same bytes on 429 and never replay uncertain writes" {
         defer b.close()
         let id = Id { value: 3 }
         let files: Vec<Upload> = [Upload { filename: "a.bin", data: [0, 255] }]
-        http.ClientStubCtrl.on_post("/api/v10/channels/3/messages", 429, r#"{"retry_after":0,"message":"secret"}"#)
+        http.ClientStubCtrl.on_post("/api/v10/channels/3/messages", 429, r#"{"retry_after":0.001,"message":"secret"}"#)
         assert (try b.create_message_with_files(id, MessageSend {}, files)) is .Err(Error { reason: "Discord returned HTTP 429" })
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 5
@@ -102,6 +102,9 @@ test "uploads retry the same bytes on 429 and never replay uncertain writes" {
         assert (try b.edit_message_with_files(id, id, MessageEdit {}, [], files)) is .Err(Error { reason: "Discord returned HTTP 502 (code 123)" })
         assert (try b.create_message_with_files(Id { value: 4 }, MessageSend {}, files)) is .Err(Error { reason: "no answer from Discord" })
         assert http.ClientStubCtrl.request_count() == 7
+        http.ClientStubCtrl.on_post("/api/v10/channels/5/messages", 429, r#"{"retry_after":0,"message":"secret"}"#)
+        assert (try b.create_message_with_files(Id { value: 5 }, MessageSend {}, files)) is .Err(Error { reason: "Discord returned HTTP 429" })
+        assert http.ClientStubCtrl.request_count() == 8
     }
 }
 

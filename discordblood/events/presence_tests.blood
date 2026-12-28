@@ -1,0 +1,48 @@
+namespace discordblood
+
+test "presence updates keep partial users, unknown kinds and numeric application IDs" {
+    let json = r#"{
+        "guild_id":"7","user":{"id":"9"},"status":"future","client_status":{"console":"busy"},
+        "activities":[
+            {"name":"New","type":999,"status_display_type":77,"application_id":18446744073709551615,
+             "timestamps":{"end":42},"assets":{"large_image":"banner"},"future":true},
+            {"name":"Stream","type":1,"url":"https://example.com/live"}
+        ]
+    }"#
+    let event = Event { shard: 2, name: "PRESENCE_UPDATE", json: json.clone() }
+    let .Some(update) = event.presence_update()? else { assert false; return }
+    assert update.guild_id.value == 7 && update.user.id.value == 9
+    assert update.status == "future" && update.client_status.lookup("console") == .Some("busy")
+    assert update.activities.len() == 2 && event.json == json
+    let first = update.activities[0]
+    assert first.kind == 999 && first.status_display_type == .Some(77)
+    assert first.application_id == .Some(Id { value: std.u64.MAX })
+    assert first.timestamps is .Some(times) && times.start.is_none() && times.end == .Some(42)
+    assert first.assets is .Some(assets) && assets.large_image == .Some("banner")
+    let second = update.activities[1]
+    assert second.kind == ACTIVITY_STREAMING && second.url == .Some("https://example.com/live")
+    assert second.timestamps.is_none() && second.assets.is_none() && second.application_id.is_none()
+}
+
+test "presence updates accept an offline user without activity or client data" {
+    let json = r#"{"guild_id":"7","user":{"id":"9","username":"Sam","avatar":null},"status":"offline"}"#
+    let event = Event { shard: 0, name: "PRESENCE_UPDATE", json }
+    let .Some(update) = event.presence_update()? else { assert false; return }
+    assert update.user.username == "Sam" && update.user.avatar.is_none()
+    assert update.activities.is_empty() && update.client_status.is_empty()
+}
+
+test "presence updates skip unrelated events and leave malformed payloads intact" {
+    let event = Event { shard: 0, name: "OTHER", json: "not JSON" }
+    assert event.presence_update()?.is_none()
+    event.name = "PRESENCE_UPDATE"
+    for json in [
+        r#"{"guild_id":"7","user":{}}"#,
+        r#"{"guild_id":"7","user":{"id":"9"},"activities":[{"name":"a","type":"bad"}]}"#,
+        r#"{"guild_id":"7","user":{"id":"9"},"activities":[{"name":"a","type":0,"application_id":"bad"}]}"#,
+    ] {
+        event.json = json.clone()
+        assert (try event.presence_update()) is .Err(Error { reason: "unreadable event payload" })
+        assert event.json == json
+    }
+}

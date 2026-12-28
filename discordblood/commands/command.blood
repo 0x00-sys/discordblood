@@ -36,6 +36,8 @@ pub struct RegisteredCommand {
     pub application_id: Id,
     pub guild_id: Option<Id> = .None,
     pub version: Id,
+    @std.Json(omit_empty) pub name_localized: Option<str> = .None,
+    @std.Json(omit_empty) pub description_localized: Option<str> = .None,
     @std.Json(flatten) pub command: Command,
 }
 
@@ -52,29 +54,30 @@ pub struct CommandEdit {
     @std.Json(omit_empty) pub contexts: Option<Vec<u64>> = .None,
 }
 
-@derive(std.Json)
 pub struct CommandOption {
-    @std.Json(rename: "type") pub kind: u64,
+    pub kind: u64,
     pub name: str,
     pub description: str,
-    @std.Json(omit_empty) pub name_localizations: Option<Map<str, str>> = .None,
-    @std.Json(omit_empty) pub description_localizations: Option<Map<str, str>> = .None,
-    @std.Json(omit_empty) pub required: Option<bool> = .None,
-    @std.Json(omit_empty) pub choices: Vec<CommandChoice> = [],
-    @std.Json(omit_empty) pub options: Vec<CommandOption> = [],
-    @std.Json(omit_empty) pub channel_types: Vec<u64> = [],
-    @std.Json(omit_empty) pub min_value: Option<f64> = .None,
-    @std.Json(omit_empty) pub max_value: Option<f64> = .None,
-    @std.Json(omit_empty) pub min_length: Option<u64> = .None,
-    @std.Json(omit_empty) pub max_length: Option<u64> = .None,
-    @std.Json(omit_empty) pub autocomplete: Option<bool> = .None,
-    @std.Json(omit_empty) pub file_types: Vec<str> = [],
+    pub name_localized: Option<str> = .None,
+    pub name_localizations: Option<Map<str, str>> = .None,
+    pub description_localized: Option<str> = .None,
+    pub description_localizations: Option<Map<str, str>> = .None,
+    pub required: Option<bool> = .None,
+    pub choices: Vec<CommandChoice> = [],
+    pub options: Vec<CommandOption> = [],
+    pub channel_types: Vec<u64> = [],
+    pub min_value: Option<f64> = .None,
+    pub max_value: Option<f64> = .None,
+    pub min_length: Option<u64> = .None,
+    pub max_length: Option<u64> = .None,
+    pub autocomplete: Option<bool> = .None,
+    pub file_types: Vec<str> = [],
 }
 
-@derive(std.Json)
 pub struct CommandChoice {
     pub name: str,
-    @std.Json(omit_empty) pub name_localizations: Option<Map<str, str>> = .None,
+    pub name_localized: Option<str> = .None,
+    pub name_localizations: Option<Map<str, str>> = .None,
     pub value: ChoiceValue,
 }
 
