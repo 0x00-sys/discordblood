@@ -1,0 +1,102 @@
+namespace discordblood
+
+priv const VOICE_AES: str = "aead_aes256_gcm_rtpsize"
+priv const VOICE_XCHACHA: str = "aead_xchacha20_poly1305_rtpsize"
+
+@derive(Copy)
+pub struct VoiceModes {
+    pub xchacha20_poly1305: bool = false,
+    pub aes256_gcm: bool = false,
+}
+
+priv enum TransportPhase {
+    Waiting,
+    Discovering,
+    Selected,
+    Confirmed(std.Redacted<Vec<u8>>),
+    Failed,
+}
+
+/// Keep this across resumes. A fresh voice session needs a new transport.
+pub struct VoiceTransport {
+    priv supported: VoiceModes,
+    priv max_dave_version: u16,
+    priv phase: TransportPhase = .Waiting,
+    priv mode: str = "",
+}
+
+@derive(Eq, Show)
+pub enum VoiceTransportStep {
+    Nothing,
+    Discover { server: std.sys.SocketAddr, ssrc: u32 },
+    Send(str),
+    Described { dave_version: u16 },
+    Rejoin { reason: str },
+}
+
+@derive(std.Json)
+priv struct VoiceTransportReady { ip: str, port: u16, ssrc: u32, modes: Vec<str> }
+
+@derive(std.Json)
+priv struct VoiceDescription { mode: str, secret_key: Vec<u8>, dave_protocol_version: u16 = 0 }
+
+pub fn VoiceTransport.new(supported: VoiceModes, max_dave_version: u16 = 0) -> VoiceTransport {
+    VoiceTransport { supported, max_dave_version }
+}
+
+priv fn VoiceTransport.reject(mut t: VoiceTransport, reason: str) -> VoiceTransportStep {
+    t.phase = .Failed
+    t.mode = ""
+    .Rejoin { reason: reason.clone() }
+}
+
+pub fn VoiceTransport.receive(mut t: VoiceTransport, text: str) -> VoiceTransportStep {
+    if t.phase is .Failed { return .Rejoin { reason: "voice transport failed" } }
+    let f = std.json.decode<VoiceFrame>(text) catch {
+        std.json.Bad { .. } => return t.reject("unreadable voice frame")
+    }
+    match f.op {
+        2 => {
+            if !(t.phase is .Waiting) { return t.reject("duplicate voice ready") }
+            let ready = std.json.decode<VoiceTransportReady>(f.d) catch {
+                std.json.Bad { .. } => return t.reject("unreadable voice ready")
+            }
+            let server = std.sys.SocketAddr.parse_ip(ready.ip, ready.port) catch {
+                std.Malformed { .. } => return t.reject("invalid voice server address")
+            }
+            if ready.ssrc == 0 { return t.reject("invalid voice SSRC") }
+            if ready.port == 0 { return t.reject("invalid voice server port") }
+            if !t.supported.xchacha20_poly1305 { return t.reject("voice requires XChaCha20-Poly1305") }
+            if t.supported.aes256_gcm && ready.modes.contains(VOICE_AES) {
+                t.mode = VOICE_AES
+            } else if ready.modes.contains(VOICE_XCHACHA) {
+                t.mode = VOICE_XCHACHA
+            } else {
+                return t.reject("no supported voice transport mode")
+            }
+            t.phase = .Discovering
+            .Discover { server, ssrc: ready.ssrc }
+        },
+        4 => {
+            if !(t.phase is .Selected) { return t.reject("unexpected voice session description") }
+            let description = std.json.decode<VoiceDescription>(f.d) catch {
+                std.json.Bad { .. } => return t.reject("unreadable voice session description")
+            }
+            if description.mode != t.mode { return t.reject("voice transport mode mismatch") }
+            if description.secret_key.len() != 32 { return t.reject("invalid voice key length") }
+            if description.dave_protocol_version > t.max_dave_version { return t.reject("unsupported DAVE version") }
+            let VoiceDescription { secret_key, dave_protocol_version, .. } = description
+            t.phase = .Confirmed(std.Redacted.new(move secret_key))
+            .Described { dave_version: dave_protocol_version }
+        },
+        _ => .Nothing,
+    }
+}
+
+/// Discord closes the session if Select Protocol is sent twice.
+pub fn VoiceTransport.discovered(mut t: VoiceTransport, address: std.sys.SocketAddr) -> VoiceTransportStep {
+    if t.phase is .Selected || t.phase is .Confirmed(_) { return .Nothing }
+    if !(t.phase is .Discovering) || address.port() == 0 { return t.reject("invalid voice discovery") }
+    t.phase = .Selected
+    .Send("{\"op\":1,\"d\":{\"protocol\":\"udp\",\"data\":{\"address\":\"${address.ip()}\",\"port\":${address.port()},\"mode\":\"${t.mode}\"}}}")
+}
