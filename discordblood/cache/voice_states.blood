@@ -39,15 +39,23 @@ priv fn cache_voice_state(mut c: Cache, shard: u64, guild: Id, state: UserVoiceS
 @derive(Copy, std.Json)
 priv struct VoiceStateChange { guild_id: Id, user_id: Id }
 
-priv fn cache_voice_update(mut c: Cache, e: Event) fails { std.json.Bad } {
+pub fn Event.previous_voice_state(e: Event) -> Option<UserVoiceState> {
+    if e.name != "VOICE_STATE_UPDATE" { return .None }
+    let .Some(old) = e.previous else { return .None }
+    try std.json.decode<UserVoiceState>(old.json)
+}
+
+priv fn cache_voice_update(mut c: Cache, mut e: Event) fails { std.json.Bad } {
     let change = std.json.decode<VoiceStateChange>(e.json)?
     let guild = change.guild_id
     if !accepts_guild_event(c, guild, e.shard) { return }
     let key = CacheKey.VoiceState { guild, user: change.user_id }
-    let state = if c.entries.get_view(key) is .Some(old) {
+    let previous = c.entries.get_view(key)
+    let state = if previous is .Some(old) {
         std.json.decode<UserVoiceState>(merge_fields(old.json, e.json)?)?
     } else { std.json.decode<UserVoiceState>(e.json)? }
     if !prepare_voice_state(c, guild, .Some(e.shard), mut state) { return }
+    if previous is .Some(old) { e.previous = .Some(PreviousRecord { json: old.json.clone() }) }
     if state.channel_id.is_none() { cache_remove(mut c, key) }
     else { cache_voice_state(mut c, e.shard, guild, state) }
 }

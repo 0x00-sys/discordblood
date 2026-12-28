@@ -144,7 +144,7 @@ priv fn update_cache(mut c: Cache, mut e: Event) fails { std.json.Bad } {
             cache_members_and_presences(mut c, e, chunk.guild_id, chunk.members)?
         },
         "PRESENCE_UPDATE" if tracks(c, .Presence) => cache_presence(mut c, e.shard, .None, std.json.Cursor.new(e.json)),
-        "VOICE_STATE_UPDATE" if tracks(c, .VoiceState) => cache_voice_update(mut c, e)?,
+        "VOICE_STATE_UPDATE" if tracks(c, .VoiceState) => cache_voice_update(mut c, mut e)?,
         "GUILD_CREATE" | "GUILD_UPDATE" => {
             if c.types.is_none() { cache_guild(mut c, e)? }
             else {
