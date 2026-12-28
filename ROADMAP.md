@@ -48,7 +48,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Evict archived threads and children of deleted channels
 - [x] Track thread membership changes, including removal of the bot
 - [x] Cache presences from server events and member chunks without clearing omitted user fields
-- [ ] Track normal and burst reactions, including removals by emoji and duplicate bot events
+- [x] Track normal and burst reactions, including removals by emoji and duplicate bot events
 - [ ] Apply poll votes to known answers when results are cached
 - [ ] Refresh cached emoji and sticker lists from server events
 - [ ] Track soundboard changes and full list replacements

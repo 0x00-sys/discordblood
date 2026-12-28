@@ -1,0 +1,99 @@
+namespace discordblood
+
+@derive(std.Json)
+priv struct MessageReactions { reactions: Vec<Reaction> = [] }
+
+/// A cached message with no reactions returns an empty list.
+pub fn Bot.cached_reactions(b: Bot, message: Id) -> Option<Vec<Reaction>> {
+    let snapshot = cached<MessageReactions>(b, .Message(message))
+    snapshot.map { move m => move m.reactions }
+}
+
+@derive(std.Json)
+priv struct ReactionEvent {
+    channel_id: Id,
+    message_id: Id,
+    guild_id: Option<Id> = .None,
+    user_id: Option<Id> = .None,
+    emoji: ReactionEmoji = ReactionEmoji {},
+    @std.Json(rename: "type") kind: u64 = 0,
+    burst: bool = false,
+    burst_colors: Option<Vec<str>> = .None,
+}
+
+priv fn cache_reaction(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let change = std.json.decode<ReactionEvent>(e.json)?
+    let key = CacheKey.Message(change.message_id)
+    let .Some(old) = c.entries.get_view(key) else { return }
+    if old.channel != .Some(change.channel_id) || !in_channel_scope(old, change.guild_id, e.shard) { return }
+    let patch = std.json.decode<MessageReactions>(old.json)?
+    if !update_reactions(mut patch.reactions, e.name, change, c.bot_id) { return }
+    let json = merge_fields(old.json, std.json.encode(patch))?
+    let record = Record { shard: old.shard, guild: old.guild, channel: old.channel, thread_parent: old.thread_parent, json }
+    cache_put(mut c, key, move record)
+}
+
+priv fn same_emoji(a: ReactionEmoji, b: ReactionEmoji) -> bool {
+    if a.id.is_some() || b.id.is_some() { return a.id == b.id }
+    a.name == b.name
+}
+
+priv fn update_reactions(mut items: Vec<Reaction>, name: str, change: ReactionEvent, bot: Option<Id>) -> bool {
+    if name == "MESSAGE_REACTION_REMOVE_ALL" {
+        if items.is_empty() { return false }
+        items.clear()
+        return true
+    }
+    if change.emoji.id.is_none() && !(change.emoji.name is .Some(text) && !text.is_empty()) { return false }
+    if name == "MESSAGE_REACTION_REMOVE_EMOJI" {
+        let before = items.len()
+        items.retain { r => !same_emoji(r.emoji, change.emoji) }
+        return items.len() != before
+    }
+    if change.user_id.is_none() || change.kind > 1 { return false }
+    let add = name == "MESSAGE_REACTION_ADD"
+    let me = change.user_id == bot
+    for i in 0..items.len() {
+        if !same_emoji(items[i].emoji, change.emoji) { continue }
+        if !change_reaction(mut items[i], change, add, me) { return false }
+        if items[i].count == 0 { let _ = items.remove(i) catch { NotFound {} => return false } }
+        return true
+    }
+    // Discord limits each message to 20 distinct emoji.
+    if !add || items.len() >= 20 { return false }
+    let reaction = Reaction { emoji: change.emoji.clone() }
+    let _ = change_reaction(mut reaction, change, true, me)
+    items.push(move reaction)
+    true
+}
+
+priv fn change_reaction(mut r: Reaction, change: ReactionEvent, add: bool, me: bool) -> bool {
+    let burst = change.burst || change.kind == 1
+    let mine = if burst { r.me_burst } else { r.me }
+    let update_colors = add && burst && change.burst_colors.is_some()
+    if update_colors && change.burst_colors is .Some(colors) { r.burst_colors = colors.clone() }
+    if me && mine == add { return update_colors }
+
+    // Older message snapshots can have a total without a breakdown.
+    let bursts = std.num.min(r.count_details.burst, r.count)
+    let missing = bursts == 0 && r.count_details.normal < r.count
+    if missing && (r.me_burst || (burst && !add)) {
+        bursts = 1
+    }
+    let count = if burst { bursts } else { r.count - bursts }
+    if add {
+        if r.count == std.u64.MAX { return false }
+        r.count += 1
+        if burst { bursts += 1 }
+    } else {
+        if count == 0 || (!me && mine && count == 1) { return false }
+        r.count -= 1
+        if burst { bursts -= 1 }
+    }
+    r.count_details = ReactionCountDetails { normal: r.count - bursts, burst: bursts }
+    if me {
+        if burst { r.me_burst = add } else { r.me = add }
+    }
+    if bursts == 0 { r.burst_colors.clear() }
+    true
+}
