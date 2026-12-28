@@ -1,0 +1,97 @@
+namespace discordblood
+
+priv const WEBHOOK_SUPPRESS_EMBEDS: u64 = 1 << 2
+priv const WEBHOOK_SUPPRESS_NOTIFICATIONS: u64 = 1 << 12
+
+pub struct WebhookExecuteOptions {
+    pub wait: bool = false,
+    pub thread_id: Option<Id> = .None,
+    /// Creates a thread in a forum or media channel instead of posting to an existing thread.
+    pub thread_name: Option<str> = .None,
+    pub applied_tags: Vec<Id> = [],
+    pub username: Option<str> = .None,
+    pub avatar_url: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct WebhookPost {
+    @std.Json(omit_empty) content: str,
+    @std.Json(omit_empty) embeds: Vec<Embed>,
+    tts: bool,
+    @std.Json(omit_empty) flags: Option<u64>,
+    @std.Json(omit_empty) poll: Option<PollCreate>,
+    allowed_mentions: AllowedMentions,
+    @std.Json(omit_empty) thread_name: Option<str>,
+    @std.Json(omit_empty) applied_tags: Vec<Id>,
+    @std.Json(omit_empty) username: Option<str>,
+    @std.Json(omit_empty) avatar_url: Option<str>,
+}
+
+priv fn webhook_post(data: MessageSend, options: WebhookExecuteOptions) -> str fails { Error } {
+    if data.nonce.is_some() || data.enforce_nonce || !data.sticker_ids.is_empty() || data.message_reference.is_some() {
+        fail Error { reason: "webhook messages cannot use nonces, stickers or message references" }
+    }
+    if data.content.is_empty() && data.embeds.is_empty() && data.poll.is_none() {
+        fail Error { reason: "a webhook message needs content, an embed or a poll" }
+    }
+    if data.content.char_count() > 2000 { fail Error { reason: "webhook content exceeds 2000 characters" } }
+    let allowed = WEBHOOK_SUPPRESS_EMBEDS | WEBHOOK_SUPPRESS_NOTIFICATIONS
+    if data.flags is .Some(flags) && (flags & allowed) != flags { fail Error { reason: "invalid webhook message flags" } }
+    check_message_send(data)?
+    if options.thread_name is .Some(name) {
+        if options.thread_id.is_some() { fail Error { reason: "choose a thread ID or a new thread name" } }
+        if name.is_empty() || name.char_count() > 100 { fail Error { reason: "a thread name needs 1 to 100 characters" } }
+    } else if !options.applied_tags.is_empty() { fail Error { reason: "thread tags require a new thread" } }
+    if options.applied_tags.len() > 5 { fail Error { reason: "a thread can have at most 5 tags" } }
+    if options.username is .Some(name) && (name.is_empty() || name.char_count() > 80) {
+        fail Error { reason: "a webhook username needs 1 to 80 characters" }
+    }
+    std.json.encode(WebhookPost {
+        content: data.content.clone(), embeds: data.embeds.clone(), tts: data.tts, flags: data.flags,
+        poll: data.poll.clone(), allowed_mentions: data.allowed_mentions.clone(),
+        thread_name: options.thread_name.clone(), applied_tags: options.applied_tags.clone(),
+        username: options.username.clone(), avatar_url: options.avatar_url.clone(),
+    })
+}
+
+priv fn webhook_thread_query(thread_id: Option<Id>) -> str {
+    if thread_id is .Some(id) { "?thread_id=$id" } else { "" }
+}
+
+/// Set wait to receive the created message. Otherwise Discord may return success without saving it.
+pub fn Bot.execute_webhook(b: Bot, webhook: Id, token: std.Redacted<str>, data: MessageSend,
+    options: WebhookExecuteOptions = WebhookExecuteOptions {}) -> Option<Message> needs { Io } fails { Error } {
+    let path = webhook_token_path(b, webhook, token)?
+    let query = webhook_thread_query(options.thread_id)
+    if options.wait { query.push(if query.is_empty() { "?wait=true" } else { "&wait=true" }) }
+    let reply = b.request(.Post, "$path$query", "", webhook_post(data, options)?)?
+    if !options.wait { return .None }
+    .Some(reply.decode<Message>()?)
+}
+
+priv fn webhook_message_path(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id, thread_id: Option<Id>) -> str fails { Error } {
+    let path = webhook_token_path(b, webhook, token)?
+    "$path/messages/$message${webhook_thread_query(thread_id)}"
+}
+
+pub fn Bot.webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id,
+    thread_id: Option<Id> = .None) -> Message needs { Io } fails { Error } {
+    let path = webhook_message_path(b, webhook, token, message, thread_id)?
+    b.request(.Get, path, "", "")?.decode<Message>()?
+}
+
+pub fn Bot.edit_webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id, edit: MessageEdit,
+    thread_id: Option<Id> = .None) -> Message needs { Io } fails { Error } {
+    let path = webhook_message_path(b, webhook, token, message, thread_id)?
+    if edit.content is .Some(text) && text.char_count() > 2000 { fail Error { reason: "webhook content exceeds 2000 characters" } }
+    if edit.flags is .Some(flags) && flags != 0 && flags != WEBHOOK_SUPPRESS_EMBEDS {
+        fail Error { reason: "invalid webhook message edit flags" }
+    }
+    b.request(.Patch, path, "", response_edit(edit)?)?.decode<Message>()?
+}
+
+pub fn Bot.delete_webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id,
+    thread_id: Option<Id> = .None) needs { Io } fails { Error } {
+    let path = webhook_message_path(b, webhook, token, message, thread_id)?
+    let _ = b.request(.Delete, path, "", "")?
+}
