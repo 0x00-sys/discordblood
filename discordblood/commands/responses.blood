@@ -81,12 +81,19 @@ priv fn response_message(data: MessageSend, files: Vec<Upload> = []) -> str fail
     json
 }
 
-priv fn response_edit(edit: MessageEdit, keep: Vec<Id> = [], files: Vec<Upload> = []) -> str fails { Error } {
+priv fn response_edit(
+    edit: MessageEdit, keep: Vec<Id> = [], files: Vec<Upload> = [], poll: Option<PollCreate> = .None,
+) -> str fails { Error } {
     check_message_edit(edit, files, files.is_empty() || !keep.is_empty())?
     if edit.flags is .Some(flags) && (flags & MESSAGE_EPHEMERAL) != 0 {
         fail Error { reason: "an edit cannot make a message ephemeral" }
     }
     let message = edit_payload(edit, true)
+    if poll is .Some(data) {
+        if is_v2(message.flags) { fail Error { reason: "v2 messages cannot include a poll" } }
+        check_poll(data)?
+        message.poll = .Some(poll.clone())
+    }
     if files.is_empty() { return std.json.encode(message) }
     if edit.attachments.is_some() { fail Error { reason: "use keep instead of attachments when uploading files" } }
     message.attachments = .Some(upload_attachments(keep, files)?)
@@ -97,8 +104,12 @@ pub fn Bot.original_response(b: Bot, i: Interaction) -> Message needs { Io } fai
     b.request(.Get, "${interaction_webhook(i)}/messages/@original", "", "")?.decode<Message>()?
 }
 
-pub fn Bot.edit_original_response(b: Bot, i: Interaction, edit: MessageEdit) -> Message needs { Io } fails { Error } {
-    b.request(.Patch, "${interaction_webhook(i)}/messages/@original", "", response_edit(edit)?)?.decode<Message>()?
+/// Pass a poll only when finishing a deferred reply.
+pub fn Bot.edit_original_response(
+    b: Bot, i: Interaction, edit: MessageEdit, poll: Option<PollCreate> = .None,
+) -> Message needs { Io } fails { Error } {
+    let body = response_edit(edit, [], [], poll)?
+    b.request(.Patch, "${interaction_webhook(i)}/messages/@original", "", body)?.decode<Message>()?
 }
 
 pub fn Bot.delete_original_response(b: Bot, i: Interaction) needs { Io } fails { Error } {

@@ -186,7 +186,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Return callback data when an interaction uses `with_response=true`
 - [x] Upload files in interaction callbacks
 - [x] Upload files in original response edits and followups
-- [ ] Add a poll when completing a deferred reply
+- [x] Add a poll when completing a deferred reply
 
 ### Users and applications
 

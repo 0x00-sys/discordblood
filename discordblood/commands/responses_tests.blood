@@ -44,6 +44,49 @@ test "only a private deferred reply needs callback data" {
     }
 }
 
+test "a poll can finish a deferred reply without content or bot credentials" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        http.ClientStubCtrl.on_post("/api/v10/interactions/11/fake.token/callback", 204, "")
+        http.ClientStubCtrl.on(.Patch, .Target { target: "/api/v10/webhooks/22/fake.token/messages/@original" }, 200,
+            r#"{"id":"33","channel_id":"9","poll":{"question":{"text":"Which?"},"answers":[{"answer_id":7,"poll_media":{"text":"One"}},{"answer_id":8,"poll_media":{"text":"Two"}}],"allow_multiselect":true,"layout_type":1}}"#)
+        b.defer_reply(i, false)?
+        let poll = example_poll()
+        poll.duration = 1
+        poll.allow_multiselect = true
+        let message = b.edit_original_response(i, MessageEdit {}, .Some(poll.clone()))?
+        assert message.id.value == 33
+        assert message.poll is .Some(result) && result.answers[0].answer_id == 7 && result.allow_multiselect
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && seen[1].headers.get("authorization").is_none()
+        assert seen[1].body == .Json { data: "{\"allowed_mentions\":{\"parse\":[],\"replied_user\":false},\"poll\":${std.json.encode(poll)}}" }
+    }
+}
+
+test "deferred polls keep the edit's content and explicit mentions" {
+    let edit = MessageEdit { content: .Some("<@6>"), allowed_mentions: AllowedMentions { users: [Id { value: 6 }] } }
+    let poll = example_poll()
+    let body = response_edit(edit, [], [], .Some(poll.clone()))?
+    assert body == "{\"content\":\"<@6>\",\"allowed_mentions\":{\"parse\":[],\"users\":[\"6\"],\"replied_user\":false},\"poll\":${std.json.encode(poll)}}"
+}
+
+test "invalid deferred polls and polls with v2 edits fail before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        let invalid = example_poll()
+        invalid.duration = 0
+        assert (try b.edit_original_response(i, MessageEdit {}, .Some(invalid))).is_err()
+        for edit in [MessageEdit { flags: .Some(MESSAGE_IS_COMPONENTS_V2) }, MessageEdit { components_v2: .Some([]) }] {
+            assert (try b.edit_original_response(i, edit, .Some(example_poll()))).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
 test "component callbacks defer or update only the fields supplied" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("fake-bot", Options { intents: 0 })
