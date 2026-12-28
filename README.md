@@ -154,6 +154,8 @@ Your app must supply a DAVE implementation for key exchange and frame encryption
 
 Capture [`bot.voice_reconnect(guild)`](discordblood/voice/reconnect.blood) when the connection opens. Use that handle for retries so leaving or replacing the join cancels them. Check `recovery()` after a close. For `WaitForRetry`, check again at the monotonic deadline. Resume keeps the UDP transport. A fresh join needs new credentials and backends. Close the connection after leaving.
 
+Use `VoiceReconnect.resume_with_keepalive` to keep UDP active during replay. If `VoiceKeepalive.tick` returns `Rejoin`, call `connection.request_udp_rejoin` with the registered socket. Retry a full queue before closing the connection.
+
 See the [roadmap](ROADMAP.md) for what is still missing.
 
 ## Benchmarks

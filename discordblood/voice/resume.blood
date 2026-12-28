@@ -30,11 +30,19 @@ priv fn resume_voice_participants<B: ?Discard + VoiceDaveBackend + VoiceDavePart
     mut g: VoiceDaveGateway<B>, endpoint: str, mut speakers: VoiceSpeakers,
     replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> (), dial: str -> Result<http.WsConn, Error>,
     reconnect: Option<view VoiceReconnect> = .None) needs { Io } fails { Error } {
+    resume_participant_stream(mut g, endpoint, mut speakers, replay, dial, reconnect, { wake => .Some(wake) })?
+}
+
+priv fn resume_participant_stream<B: ?Discard + VoiceDaveBackend + VoiceDaveParticipants>(
+    mut g: VoiceDaveGateway<B>, endpoint: str, mut speakers: VoiceSpeakers,
+    replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> (), dial: str -> Result<http.WsConn, Error>,
+    reconnect: Option<view VoiceReconnect>, before_read: u64 -> Option<u64>)
+    needs { Io } fails { Error } {
     if g.failed { fail Error { reason: "DAVE session failed" } }
     let deadline = begin_voice_resume(mut g.gateway, endpoint, dial, reconnect)?
     errdefer fail_voice_resume(mut g.gateway, reconnect)
     replay_voice(deadline, reconnect, { wake =>
-        let result = try g.next_with_participants(mut speakers, wake)
+        let result = try read_voice_participants(mut g, mut speakers, wake, reconnect, before_read)
         (g.gateway.heartbeat.resuming, move result)
     }, { item => replay(item.0, item.1) })?
 }
@@ -69,7 +77,7 @@ priv fn replay_voice<T>(deadline: u64, reconnect: Option<view VoiceReconnect>,
         let (resuming, result) = read(wake)
         check_reconnect(reconnect)?
         let .Some(message) = result? else {
-            if wake < deadline { continue }
+            if std.sys.Clock.now() < deadline { continue }
             fail Error { reason: "voice resume timed out" }
         }
         replay(message)

@@ -1,0 +1,165 @@
+namespace discordblood
+
+priv const UDP_JOIN: str = r#"{"op":4,"d":{"guild_id":"4194304","channel_id":"7","self_mute":true,"self_deaf":false}}"#
+
+test "voice replay allows a keepalive wake before the final resume deadline" {
+    provide { std.sys.Clock.Fixed } {
+        let reads: u64 = 0
+        let resumed = false
+        replay_voice<bool>(std.sys.Clock.now() + MS, .None, { _ =>
+            reads += 1
+            let message: Option<bool> = if reads == 1 { .None } else { .Some(true) }
+            let result: Result<Option<bool>, Error> = .Ok(message)
+            (false, result)
+        }, { message => resumed = message })?
+        assert reads == 2 && resumed
+    }
+}
+
+test "voice UDP failure on an open gateway rejects stale sockets and queues one fresh join" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for replaced in [false, true] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let guild = joined_voice(b)?
+            let c = udp_voice_connection(b)?
+            defer c.close()
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let (ws, peer) = fake_voice_gateway(deadline, [])?
+            defer peer.close_before(deadline)
+            replace_voice_socket(mut c.gateway.gateway, .Some(move ws))
+            defer replace_voice_socket(mut c.gateway.gateway, .None)
+            c.gateway.gateway.recovery.action = .None
+            c.gateway.gateway.recovery.code = .None
+            let k = VoiceKeepalive.new()
+            let other = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+            defer std.sys.Net.close_quiet(move other)
+            let wrong = k.opened(other, 0)
+            assert k.tick(wrong, 0) == .Some(.Rejoin)
+            assert !c.request_udp_rejoin(b, k, wrong)?
+            let old = k.opened(c.socket, 0)
+            assert k.tick(old, 0) == .Some(.Rejoin)
+            let s = k.opened(c.socket, 1)
+            assert !c.request_udp_rejoin(b, k, s)?
+            assert k.tick(s, 1) == .Some(.Rejoin)
+            assert !c.request_udp_rejoin(b, k, old)?
+            assert c.gateway.recovery().is_none()
+            if replaced {
+                assert joined_voice(b)? == guild
+                assert !c.request_udp_rejoin(b, k, s)?
+                assert b.voice_reconnect(guild).is_some()
+                b.requests.with { mut q => assert q.pending.is_empty() }
+            } else {
+                let .Some(r) = b.voice_reconnect(guild) else { assert false; return }
+                assert c.request_udp_rejoin(b, k, s)?
+                assert !r.wait_until(0) && !c.request_udp_rejoin(b, k, s)?
+                send_voice_request(b, UDP_JOIN)
+            }
+        }
+    }
+}
+
+priv fn udp_resume_connection(b: Bot, move socket: std.os.Fd) -> VoiceConnection<ParticipantSpy, TransportSpy> {
+    let gateway = VoiceDaveGateway { gateway: resumable_voice(), backend: ParticipantSpy {}, version: 1 }
+    VoiceConnection { generation: b.requests.with({ mut q => q.voice_generation }), gateway, transport: send_transport(),
+        socket, speakers: VoiceSpeakers.new(), ssrc: 7, endpoint: "a.discord.media" }
+}
+
+test "voice UDP failure interrupts a silent Resume after opcode 7 and blocks buffered callbacks" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for stage in ["silent", "buffered", "full"] {
+            let b = Bot.new("test", Options { intents: INTENTS_ALL, queue: 1 })
+            defer b.close()
+            let guild = joined_voice(b)?
+            let .Some(r) = b.voice_reconnect(guild) else { assert false; return }
+            let c = udp_resume_connection(b, std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?)
+            defer c.close()
+            let frames = std.bytes.Bytes.new()
+            if stage == "buffered" {
+                http.ws_encode_frame_into(mut frames, true, 1, r#"{"op":11,"d":{"user_ids":["2"]}}"#, .None)
+                http.ws_encode_frame_into(mut frames, true, 1, VOICE_RESUMED, .None)
+            }
+            if stage == "full" { b.request_members(MemberRequest { guild_id: guild, filter: .All })? }
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let (conn, peer) = fake_voice_gateway(deadline, frames)?
+            defer peer.close_before(deadline)
+            let pending: Option<http.WsConn> = .Some(move conn)
+            defer { if move pending is .Some(unused) { unused.abort() } }
+            let k = VoiceKeepalive.new()
+            let due = if stage == "silent" { std.sys.Clock.now() + 150 * MS } else { 0 }
+            let s = k.opened(c.socket, due)
+            let called = false
+            let result = try resume_udp_voice(r, mut c, mut k, s, { _, _ => called = true },
+                { url => reconnect_socket(mut pending, url) })
+            assert !called && c.gateway.backend.calls.is_empty() && c.gateway.gateway.conn.is_none()
+            assert k.wake_at().is_none() && std.sys.Clock.now() >= due && std.sys.Clock.now() < deadline
+            check_resume_frames(mut peer, deadline, [
+                .Text(r#"{"op":7,"d":{"server_id":"4194304","session_id":"abc","token":"first","seq_ack":-1}}"#),
+            ])?
+            if stage == "full" {
+                assert result is .Err(err) && err.reason == "voice join queue full"
+                assert c.gateway.recovery() == .Some(.Rejoin) && r.wait_until(0)
+                b.requests.with { mut q =>
+                    let .Some(item) = next_query(q, Session.new(1, 2, 0), 0) else { assert false; return }
+                    assert item.kind is .AllMembers
+                    query_sent(mut q, item, 0)
+                }
+                assert c.request_udp_rejoin(b, k, s)?
+            } else {
+                assert result is .Err(err) && err.reason == "voice reconnect cancelled"
+            }
+            assert c.gateway.recovery() == .Some(.Stop) && !r.wait_until(0)
+            assert !c.request_udp_rejoin(b, k, s)?
+            send_voice_request(b, UDP_JOIN)
+        }
+    }
+}
+
+test "voice Resume keeps the registered UDP socket and replays DAVE participants and speaking updates" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let .Some(r) = b.voice_reconnect(guild) else { assert false; return }
+        let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move server)
+        std.sys.Net.set_nonblocking(server, true)?
+        let c = udp_resume_connection(b, std.sys.dial_udp(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?)
+        defer c.close()
+        let k = VoiceKeepalive.new()
+        let wrong = k.opened(server, 0)
+        let called = false
+        assert (try r.resume_with_keepalive(mut c, mut k, wrong, { _, _ => called = true })) is .Err(err) &&
+            err.reason == "voice keepalive is not active on this socket"
+        let old = k.opened(c.socket, 0)
+        let s = k.opened(c.socket, 0)
+        assert (try r.resume_with_keepalive(mut c, mut k, old, { _, _ => called = true })) is .Err(err) &&
+            err.reason == "voice keepalive is not active on this socket"
+        assert !called && c.gateway.recovery() == .Some(.Resume)
+        let frames = std.bytes.Bytes.new()
+        let joined = r#"{"op":11,"d":{"user_ids":["2"]}}"#
+        let spoke = r#"{"op":5,"d":{"user_id":"2","ssrc":8,"speaking":1}}"#
+        for text in [joined.clone(), spoke.clone(), VOICE_RESUMED] {
+            http.ws_encode_frame_into(mut frames, true, 1, text, .None)
+        }
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let (conn, peer) = fake_voice_gateway(deadline, frames)?
+        defer peer.close_before(deadline)
+        let pending: Option<http.WsConn> = .Some(move conn)
+        defer { if move pending is .Some(unused) { unused.abort() } }
+        let seen: Vec<http.WsMessage> = []
+        let updates: Vec<VoiceSpeakingUpdate> = []
+        resume_udp_voice(r, mut c, mut k, s, { message, update =>
+            seen.push(message.clone())
+            if update is .Some(event) { updates.push(event) }
+        }, { url => reconnect_socket(mut pending, url) })?
+        assert seen == [.Text(joined), .Text(spoke), .Text(VOICE_RESUMED)]
+        assert updates == [VoiceSpeakingUpdate { user_id: Id { value: 2 }, ssrc: 8, flags: 1 }]
+        assert c.gateway.backend.calls == ["add 2"] && c.speakers.lookup(8) == .Some(Id { value: 2 })
+        let packet = std.bytes.Bytes.new()
+        assert std.sys.Net.recv_from(server, mut packet, 8)?.addr.port() == std.sys.Net.local_port(c.socket)?
+        assert packet.len() == 8 && k.wake_at().is_some() && r.wait_until(0)
+        assert c.gateway.recovery().is_none()
+        replace_voice_socket(mut c.gateway.gateway, .None)
+    }
+}
