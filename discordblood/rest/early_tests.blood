@@ -10,7 +10,8 @@ test "global 429 headers apply while the body is still open" {
             headers.set(header, if header == "x-ratelimit-global" { "TRUE" } else { "Global" }) ?? ()
             http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Exact { path: "/a" }, 429, move headers, [65]))
             assert b.limits.with({ mut l => l.take("a", 0) }) == .Go
-            provide { RateLimitCall(b.limits, "a", "") } {
+            let received = std.cell.Cell.new(ResponseHead {})
+            provide { RateLimitCall(b.limits, "a", "", received) } {
                 let head = http.Call.open(http.ClientRequest.new(.Get, "https://discord.com/a"))?
                 let (_, _, handle) = http.OpenedResponse.into_parts(move head)
                 defer http.Call.close_body_quiet(move handle)
@@ -34,7 +35,8 @@ test "a shared 429 pauses other credentials before the body is read" {
         headers.set("x-ratelimit-scope", "shared") ?? ()
         http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Exact { path: "/a" }, 429, move headers, []))
         assert b.limits.with({ mut l => take_scoped(mut l, "a", 0, "x") }) == .Go
-        provide { RateLimitCall(b.limits, "a", "x") } {
+        let received = std.cell.Cell.new(ResponseHead {})
+        provide { RateLimitCall(b.limits, "a", "x", received) } {
             let head = http.Call.open(http.ClientRequest.new(.Get, "https://discord.com/a"))?
             let (_, _, handle) = http.OpenedResponse.into_parts(move head)
             defer http.Call.close_body_quiet(move handle)
@@ -43,5 +45,36 @@ test "a shared 429 pauses other credentials before the body is read" {
             assert b.limits.with({ mut l => take_scoped(mut l, "a", now, "x") }) == .Busy
             assert b.limits.with({ mut l => take_scoped(mut l, "b", now, "x") }) == .Go
         }
+    }
+}
+
+test "a truncated 429 cannot replay a GET and keeps the header cooldown" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let headers = http.ClientHeaders.new()
+        headers.set("retry-after", "1") ?? ()
+        http.ClientStubCtrl.add_route(http.StubRoute {
+            method: .Some(.Get), matcher: .Exact { path: "/api/v10/a" },
+            reply: .BodyErr { status: 429, headers, prefix: [123], kind: .Transport { detail: "private" } },
+        })
+        let options = RequestOptions { retry_on_rate_limit: false, max_retries: 1 }
+        let result = try b.request(.Get, "/a", "a", "", options)
+        assert result is .Err(Error { reason: "incomplete Discord response", status: .Some(429), retry_after: .Some(1000000000) })
+        assert http.ClientStubCtrl.request_count() == 1 && http.ClientStubCtrl.open_body_count() == 0
+        let now = std.sys.Clock.now()
+        assert b.limits.with({ mut l => l.take("a", now) }) is .Wait(_)
+        assert b.limits.with({ mut l => l.take("b", now) }) == .Go
+    }
+}
+
+test "GET still retries connection failures before any headers arrive" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let result = try b.request(.Get, "/a", "a", "", RequestOptions { max_retries: 1 })
+        assert result is .Err(Error { reason: "no answer from Discord" })
+        assert http.ClientStubCtrl.request_count() == 2 && http.ClientStubCtrl.open_body_count() == 0
+        assert b.limits.with({ mut l => l.take("a", 0) }) == .Go
     }
 }
