@@ -1,0 +1,68 @@
+namespace discordblood
+
+@derive(Copy, Eq)
+pub struct VoiceSession {
+    priv guild: Id,
+    priv generation: u64,
+    priv source: Option<(u64, i32)>,
+}
+
+pub fn VoiceConnection.session<D: ?Discard, B: ?Discard + VoiceTransportBackend>(c: VoiceConnection<D, B>) -> VoiceSession {
+    VoiceSession {
+        guild: c.gateway.gateway.recovery.guild, generation: c.generation,
+        source: .Some((c.generation, c.socket.borrow().raw_fd())),
+    }
+}
+
+/// Capture the session when queueing work. A closed or replaced connection rejects the callback.
+pub fn VoiceSession.run_callback<D: ?Discard + std.Storable + VoiceDaveBackend, B: ?Discard + std.Storable + VoiceTransportBackend>(
+    s: VoiceSession, b: Bot, mut connection: Option<VoiceConnection<D, B>>,
+    callback: |mut VoiceConnection<D, B>| -> ()) -> bool needs { Io } {
+    let .Some(c) = connection else { return false }
+    if c.session() != s || c.gateway.failed || c.gateway.gateway.recovery.action.is_some() { return false }
+    let .Some(ws) = c.gateway.gateway.conn else { return false }
+    if !(ws.phase() is .Open) { return false }
+    let current = b.requests.with { mut q =>
+        let .Some(join) = q.joins.get_view(s.guild) else { return false }
+        let .Some(state) = join.state else { return false }
+        !b.quit.is_set() && join.generation == s.generation && join.change is .Idle && join.sent && !join.pending &&
+            !join.moving && state.session_id == c.gateway.gateway.session_id && state.user_id == c.gateway.gateway.recovery.user
+    }
+    if !current { return false }
+    let .Some(live) = connection.take() else { return false }
+    callback(mut live)
+    if std.mem.replace(mut connection, .Some(move live)) is .Some(old) { old.close() }
+    true
+}
+
+/// Use instead of request_voice_join to move a live connection. Keep this session for both updates.
+pub fn VoiceSession.request_move(mut s: VoiceSession, b: Bot, r: VoiceJoinRequest) needs { std.sys.Clock } fails { Error } {
+    if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
+    if r.guild_id != s.guild || r.channel_id.value == 0 { fail Error { reason: "expected a guild and voice channel" } }
+    let queued = b.requests.with { mut q =>
+        let now = std.sys.Clock.now()
+        expire_voice_joins(mut q, now)
+        let .Some(join) = q.joins.get_view(s.guild) else { return false }
+        if s.source.is_none() || join.generation != s.generation || join.pending || !(join.change is .Idle) ||
+            join.request.channel_id == r.channel_id { return false }
+        if !queue_voice_join(mut q, r, now, b.options.queue) { return false }
+        s.generation = q.voice_generation
+        true
+    }
+    if !queued { fail Error { reason: "could not queue voice move" } }
+}
+
+/// Call on both voice updates. For a channel move set moves_only so a server update waits for the new channel.
+/// Keep this session while disconnected. Identify once with the returned credentials.
+pub fn VoiceSession.apply_update<D: ?Discard + std.Storable + VoiceDaveBackend, B: ?Discard + std.Storable + VoiceTransportBackend>(
+    mut s: VoiceSession, b: Bot, mut connection: Option<VoiceConnection<D, B>>, moves_only: bool = false)
+    -> Option<VoiceCredentials> needs { Io } {
+    if connection.is_some() != s.source.is_some() { return .None }
+    if connection is .Some(c) && (c.session().guild != s.guild || c.session().source != s.source) { return .None }
+    let .Some(id) = begin_voice_server_change(b, s.guild, moves_only, .Some(s.generation)) else { return .None }
+    if connection.take() is .Some(old) { old.close() }
+    s.source = .None
+    let result = finish_voice_server_change(b, s.guild, id)
+    if result.is_none() { s.generation = id }
+    result
+}

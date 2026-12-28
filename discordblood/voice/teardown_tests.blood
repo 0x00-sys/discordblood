@@ -1,0 +1,171 @@
+namespace discordblood
+
+priv linear struct ClosingTransport { events: std.sync.Sink<str> }
+
+impl VoiceTransportBackend for ClosingTransport {
+    fn modes(b: Self) -> VoiceModes { VoiceModes {} }
+    fn setup(mut b: Self, mode: str, key: [u8]) -> bool { false }
+    fn ready(b: Self, mode: str) -> bool { false }
+    fn seal(mut b: Self, nonce: [u8], header: [u8], plaintext: [u8]) -> Option<Vec<u8>> { .None }
+    fn open(mut b: Self, nonce: [u8], header: [u8], ciphertext: [u8]) -> Option<Vec<u8>> { .None }
+    fn close(move b: Self) {
+        let ClosingTransport { events } = move b
+        assert events.try_send("transport").is_ok()
+        events.release()
+    }
+}
+
+priv linear struct ClosingDave {
+    events: std.sync.Sink<str>,
+    resume: std.sync.Channel<bool>,
+}
+
+impl VoiceDaveBackend for ClosingDave {
+    fn max_protocol_version(b: Self) -> u16 { 1 }
+    fn key_package(mut b: Self, protocol_version: u16) -> Option<Vec<u8>> { .None }
+    fn external_sender(mut b: Self, sender: [u8]) -> bool { false }
+    fn proposals(mut b: Self, proposals: [u8]) -> VoiceDaveCommit { .Failed }
+    fn announce_commit(mut b: Self, transition_id: u16, commit: [u8]) -> bool { false }
+    fn welcome(mut b: Self, transition_id: u16, welcome: [u8]) -> bool { false }
+    fn close(move b: Self) {
+        let ClosingDave { events, resume } = move b
+        assert events.try_send("dave").is_ok()
+        assert resume.recv_timeout(5 * SECOND) is .Ok(true)
+        events.release()
+        std.sync.Channel.release(move resume)
+    }
+}
+
+test "voice teardown stops UDP and transport before DAVE and claims only the latest replacement" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for outcome in ["null", "replacement", "move", "requested", "superseded"] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let guild = joined_voice(b)?
+            let generation = b.requests.with { mut q => q.voice_generation }
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let (ws, peer) = fake_voice_gateway(deadline, b"")?
+            defer peer.close_before(deadline)
+            let raw = identify_voice(move ws, guild, Id { value: 9 }, "abc", std.Redacted.new("first"), VoiceSinks.new(), 1)?
+            errdefer raw.close()
+            let goodbye = std.bytes.Bytes.new()
+            http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
+            peer.write_all(goodbye, deadline)?
+            let socket = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+            errdefer std.sys.Net.close_quiet(move socket)
+            let port = std.sys.Net.local_port(socket)?
+            let events = std.sync.Channel.new<str>(2)
+            defer std.sync.Channel.release(move events)
+            let resume = std.sync.Channel.new<bool>(1)
+            let release = resume.sink()
+            defer release.release()
+            let backend = ClosingDave { events: events.sink(), resume }
+            let gateway = VoiceDaveGateway { gateway: move raw, backend, version: 1 }
+            let transport = VoiceTransportSession.new(ClosingTransport { events: events.sink() }, 1)
+            let live = VoiceConnection { generation, gateway, transport, socket, speakers: VoiceSpeakers.new(),
+                ssrc: 7, endpoint: "a.discord.media" }
+            let session = live.session()
+            let original = session
+            let connection: Option<VoiceConnection<ClosingDave, ClosingTransport>> = .Some(move live)
+            defer { if move connection is .Some(rest) { rest.close() } }
+            let calls: u64 = 0
+            assert original.run_callback(b, mut connection, { mut c => calls += 1; c.ssrc = 8 })
+            assert connection is .Some(c) && c.ssrc == 8
+            let moving = outcome == "move" || outcome == "requested"
+            if outcome == "null" {
+                server_dispatch(b, 11, r#"{"guild_id":"4194304","endpoint":null}"#)
+            } else if outcome == "requested" {
+                let request = VoiceJoinRequest { channel_id: Id { value: 8 }, ..voice_request() }
+                assert (try session.request_move(b, request)).is_ok()
+                send_voice_request(b, r#"{"op":4,"d":{"guild_id":"4194304","channel_id":"8","self_mute":true,"self_deaf":false}}"#)
+                move_state(b, 11)
+                assert original.apply_update(b, mut connection, true).is_none() && connection.is_some()
+            } else {
+                move_server(b, 11)
+                if moving {
+                    assert session.apply_update(b, mut connection, true).is_none() && connection.is_some()
+                    move_state(b, 12)
+                }
+            }
+            assert !original.run_callback(b, mut connection, { mut _c => calls += 1 })
+            scope {
+                let observer = fork {
+                    assert events.recv_timeout(5 * SECOND) is .Ok("transport")
+                    assert events.recv_timeout(5 * SECOND) is .Ok("dave")
+                    match try std.sys.bind_udp(std.sys.SocketAddr.localhost(port)) {
+                        .Ok(rebound) => std.sys.Net.close_quiet(move rebound),
+                        .Err(_) => assert false,
+                    }
+                    if outcome == "replacement" { move_server(b, 12, "latest") }
+                    if outcome == "superseded" {
+                        assert (try joined_voice(b)).is_ok()
+                        move_server(b, 12, "new join")
+                    }
+                    assert release.try_send(true).is_ok()
+                }
+                let result = session.apply_update(b, mut connection, moving)
+                observer.join_ok()
+                assert connection.is_none() && events.len() == 0
+                assert !original.run_callback(b, mut connection, { mut _c => calls += 1 }) && calls == 1
+                if outcome == "superseded" {
+                    assert result.is_none() && session.apply_update(b, mut connection).is_none()
+                    let .Some(id) = begin_voice_server_change(b, guild) else { assert false; return }
+                    assert finish_voice_server_change(b, guild, id) is .Some(fresh) && fresh.token.expose() == "new join"
+                    continue
+                }
+                if result.is_none() {
+                    assert outcome == "null" || outcome == "requested"
+                    assert session.apply_update(b, mut connection, moving).is_none()
+                    move_server(b, 13)
+                    result = session.apply_update(b, mut connection, moving)
+                } else {
+                    assert outcome == "replacement" || outcome == "move"
+                }
+                let .Some(c) = result else { assert false; return }
+                assert c.token.expose() == (if outcome == "replacement" { "latest" } else { "second" })
+                assert c.channel_id.value == (if moving { 8 } else { 7 })
+                assert c.session_id == (if moving { "moved" } else { "abc" })
+                assert session.apply_update(b, mut connection, moving).is_none() && b.take_voice_credentials(guild).is_none()
+            }
+        }
+    }
+}
+
+test "a callback from a closed voice session cannot use a fresh connection with identical credentials" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let closed = std.sync.Shared.new_mutex<Vec<u16>>([])
+        defer closed.release_mutex()
+        let previous: Option<VoiceSession> = .None
+        for i in 0..2 {
+            let guild = joined_voice(b)?
+            let generation = b.requests.with { mut q => q.voice_generation }
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let (ws, peer) = fake_voice_gateway(deadline, b"")?
+            defer peer.close_before(deadline)
+            let raw = identify_voice(move ws, guild, Id { value: 9 }, "abc", std.Redacted.new("first"), VoiceSinks.new(), 1)?
+            errdefer raw.close()
+            let socket = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+            let backend = TestDave { version: 1, closed: closed.share() }
+            let gateway = VoiceDaveGateway { gateway: move raw, backend, version: 1 }
+            let transport = VoiceTransportSession.new(TransportSpy {}, 1)
+            let live = VoiceConnection { generation, gateway, transport, socket, speakers: VoiceSpeakers.new(),
+                ssrc: 7, endpoint: "a.discord.media" }
+            let session = live.session()
+            let connection: Option<VoiceConnection<TestDave, TransportSpy>> = .Some(move live)
+            defer { if move connection is .Some(rest) { rest.close() } }
+            let callbacks: u64 = 0
+            if previous is .Some(saved) {
+                let old = saved
+                assert old.generation != generation
+                assert !old.run_callback(b, mut connection, { mut _c => callbacks += 1 })
+                assert (try old.request_move(b, VoiceJoinRequest { channel_id: Id { value: 8 }, ..voice_request() })).is_err()
+            }
+            assert session.run_callback(b, mut connection, { mut _c => callbacks += 1 })
+            assert callbacks == 1
+            previous = .Some(session)
+        }
+        assert closed.with_mutex({ versions => versions.clone() }) == [1, 1]
+    }
+}

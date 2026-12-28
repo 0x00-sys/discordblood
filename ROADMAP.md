@@ -300,7 +300,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Create a DAVE backend per fresh session and advertise its supported version in Identify
 - [x] Tell DAVE the local SSRC and report each remote participant joining or leaving once
 - [x] Reject malformed DAVE messages before calling the backend
-- [ ] Stop media before closing DAVE and reject callbacks from a closed session
+- [x] Stop media before closing DAVE and reject callbacks from a closed session
 - [x] Hold the current Opus frame during DAVE transitions and expose readiness to callers
 - [x] Route marked frames from peers that switch to DAVE before the local transition
 - [x] Require a working transport backend before accepting the negotiated mode or consuming queued audio
