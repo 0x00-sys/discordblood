@@ -1,0 +1,56 @@
+namespace discordblood
+
+test "lobby channel changes use the member's token and return the updated lobby" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_patch("/api/v10/lobbies/17/channel-linking", 200,
+            r#"{"id":"17","application_id":"18","metadata":null,"members":[],"linked_channel":{"id":"20","type":0}}"#)
+        http.ClientStubCtrl.on_patch("/api/v10/lobbies/19/channel-linking", 200,
+            r#"{"id":"19","application_id":"18","metadata":{},"members":[]}"#)
+        let linked = b.link_lobby_channel(Id { value: 17 }, Id { value: 20 }, std.Redacted.new("first"))?
+        assert linked.id.value == 17 && linked.linked_channel is .Some(channel) && channel.id.value == 20
+        let unlinked = b.unlink_lobby_channel(Id { value: 19 }, std.Redacted.new("second"))?
+        assert unlinked.id.value == 19 && unlinked.linked_channel.is_none()
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 1 && routes.contains("Bearer PATCH /lobbies/:lobby/channel-linking")
+
+        http.ClientStubCtrl.on_delete("/api/v10/lobbies/19", 204, "")
+        b.delete_lobby(unlinked.id)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3
+        assert seen[0].headers.get("authorization") == .Some("Bearer first")
+        assert seen[0].body == .Json { data: r#"{"channel_id":"20"}"# }
+        assert seen[1].headers.get("authorization") == .Some("Bearer second")
+        assert seen[1].body == .Json { data: "{}" }
+        assert seen[2].headers.get("authorization") == .Some("Bot test")
+    }
+}
+
+test "lobby channel changes reject invalid access tokens before sending requests" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let lobby = Id { value: 17 }
+        let channel = Id { value: 20 }
+        let link = try b.link_lobby_channel(lobby, channel, std.Redacted.new(""))
+        assert link is .Err(Error { reason: "invalid OAuth2 access token" })
+        let unlink = try b.unlink_lobby_channel(lobby, std.Redacted.new("Bearer fake"))
+        assert unlink is .Err(Error { reason: "invalid OAuth2 access token" })
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "lobby channel changes report permission errors and malformed replies without exposing the body" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let token = std.Redacted.new("fake-access")
+        http.ClientStubCtrl.on_patch("/api/v10/lobbies/17/channel-linking", 403, r#"{"code":50013,"message":"fake-access"}"#)
+        http.ClientStubCtrl.on_patch("/api/v10/lobbies/19/channel-linking", 200, r#"{"id":"19","message":"fake-access"}"#)
+        let denied = try b.link_lobby_channel(Id { value: 17 }, Id { value: 20 }, token)
+        assert denied is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)", status: .Some(403), code: .Some(50013) })
+        let invalid = try b.unlink_lobby_channel(Id { value: 19 }, token)
+        assert invalid is .Err(Error { reason: "unreadable Discord response (HTTP 200)", status: .Some(200) })
+    }
+}

@@ -1,0 +1,12 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct BanChange { pub guild_id: Id, pub user: User }
+
+pub fn Event.guild_ban_add(e: Event) -> Option<BanChange> fails { Error } {
+    e.decode<BanChange>("GUILD_BAN_ADD")?
+}
+
+pub fn Event.guild_ban_remove(e: Event) -> Option<BanChange> fails { Error } {
+    e.decode<BanChange>("GUILD_BAN_REMOVE")?
+}

@@ -26,15 +26,34 @@ pub struct SubscriptionPage {
     pub after: Option<Id> = .None,
 }
 
-pub fn Bot.subscriptions(b: Bot, sku: Id, user: Id, page: SubscriptionPage) -> Vec<Subscription> needs { Io } fails { Error } {
+priv fn SubscriptionPage.query(page: SubscriptionPage) -> str fails { Error } {
     if page.limit < 1 || page.limit > 100 { fail Error { reason: "subscription limit must be 1 to 100" } }
-    let path = "/skus/$sku/subscriptions?user_id=$user&limit=${page.limit}"
-    if page.before is .Some(id) { path.push("&before=$id") }
-    if page.after is .Some(id) { path.push("&after=$id") }
+    let query = "limit=${page.limit}"
+    if page.before is .Some(id) { query.push("&before=$id") }
+    if page.after is .Some(id) { query.push("&after=$id") }
+    query
+}
+
+pub fn Bot.subscriptions(b: Bot, sku: Id, user: Id, page: SubscriptionPage) -> Vec<Subscription> needs { Io } fails { Error } {
+    let path = "/skus/$sku/subscriptions?user_id=$user&${page.query()?}"
     b.request(.Get, path, "GET /skus/:sku/subscriptions", "")?.decode<Vec<Subscription>>()?
 }
 
 pub fn Bot.subscription(b: Bot, sku: Id, subscription: Id, user: Id) -> Subscription needs { Io } fails { Error } {
     let path = "/skus/$sku/subscriptions/$subscription?user_id=$user"
     b.request(.Get, path, "GET /skus/:sku/subscriptions/:id", "")?.decode<Subscription>()?
+}
+
+pub fn Bot.oauth2_subscriptions(
+    b: Bot, token: std.Redacted<str>, sku: Id, page: SubscriptionPage,
+) -> Vec<Subscription> needs { Io } fails { Error } {
+    let path = "/skus/$sku/subscriptions?${page.query()?}"
+    bearer_request(b, token, .Get, path, "GET /skus/:sku/subscriptions")?.decode<Vec<Subscription>>()?
+}
+
+pub fn Bot.oauth2_subscription(
+    b: Bot, token: std.Redacted<str>, sku: Id, subscription: Id,
+) -> Subscription needs { Io } fails { Error } {
+    let path = "/skus/$sku/subscriptions/$subscription"
+    bearer_request(b, token, .Get, path, "GET /skus/:sku/subscriptions/:id")?.decode<Subscription>()?
 }
