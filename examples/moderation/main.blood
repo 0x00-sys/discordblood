@@ -1,0 +1,49 @@
+namespace moderation
+
+pub fn main() -> u8 { provide { http.Client.Host } { run() } }
+
+fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
+    let token = std.sys.Env.var("DISCORD_TOKEN") ?? ""
+    if token.is_empty() { std.sys.Stdio.eprintln("Set DISCORD_TOKEN."); return 1 }
+    let bot = discordblood.Bot.new(token, discordblood.Options { intents: 0 })
+    defer bot.close()
+    try {
+        let guild = discordblood.Id.parse(std.sys.Env.var("DISCORD_GUILD_ID") ?? "")?
+        let app = bot.current_application()?
+        let saved = bot.register_command(app.id, .Some(guild), discordblood.Command {
+            kind: discordblood.COMMAND_MESSAGE, name: "Preview deletion",
+            default_member_permissions: .Some("${discordblood.PERMISSION_MANAGE_MESSAGES}"),
+        })?
+        bot.run { event => answer(bot, event, guild, saved.id) }?
+        0
+    } catch { e => { std.sys.Stdio.eprintln(e.reason); 1 } }
+}
+
+fn answer(bot: discordblood.Bot, event: discordblood.Event, guild: discordblood.Id, id: discordblood.Id)
+    needs { discordblood.Io, std.sys.Stdio } {
+    try {
+        let .Some(i) = event.interaction_create()? else { return }
+        if i.guild_id != .Some(guild) || i.kind != 2 { return }
+        let .Some(command) = i.command else { return }
+        if command.id != id { return }
+        bot.respond(i, discordblood.MessageSend {
+            content: preview(i, command), flags: .Some(discordblood.MESSAGE_EPHEMERAL),
+        })?
+    } catch { e => std.sys.Stdio.eprintln(e.reason) }
+}
+
+fn can_manage(permissions: str) -> bool {
+    let parsed: Option<u64> = try std.num.parse_u64(permissions)
+    parsed is .Some(bits) && (bits & (discordblood.PERMISSION_MANAGE_MESSAGES | discordblood.PERMISSION_ADMINISTRATOR)) != 0
+}
+
+fn preview(i: discordblood.Interaction, command: discordblood.InteractionCommand) -> str {
+    if !(i.member is .Some(member) && member.permissions is .Some(bits) && can_manage(bits)) {
+        return "You need Manage Messages in this channel."
+    }
+    if !can_manage(i.app_permissions) { return "The bot needs Manage Messages in this channel." }
+    let .Some(message) = command.target_message() else { return "No message selected." }
+    if i.channel_id != .Some(message.channel_id) { return "Select a message in this channel." }
+    if message.pinned { return "Skipping a pinned message." }
+    "Selected message ${message.id}. This is a preview. Nothing was deleted."
+}

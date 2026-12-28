@@ -1,0 +1,169 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct GuildTemplate {
+    pub code: str,
+    pub name: str = "",
+    pub description: Option<str>,
+    pub usage_count: u64 = 0,
+    pub creator_id: Option<Id>,
+    pub creator: Option<User>,
+    pub created_at: Option<str>,
+    pub updated_at: Option<str>,
+    pub source_guild_id: Option<Id>,
+    pub serialized_source_guild: Option<GuildTemplateSnapshot>,
+    pub is_dirty: Option<bool>,
+}
+
+/// IDs in a snapshot are local placeholders, including zero for the everyone role.
+@derive(std.Json)
+pub struct GuildTemplateSnapshot {
+    pub id: Option<Id>,
+    pub name: str = "",
+    pub description: Option<str>,
+    pub icon_hash: Option<str>,
+    @std.Json(rename: "region") pub voice_region: Option<str>,
+    pub verification_level: u64 = 0,
+    pub default_message_notifications: u64 = 0,
+    pub explicit_content_filter: u64 = 0,
+    pub preferred_locale: str = "",
+    pub afk_channel_id: Option<Id>,
+    pub afk_timeout: u64 = 0,
+    pub system_channel_id: Option<Id>,
+    pub system_channel_flags: u64 = 0,
+    pub rules_channel_id: Option<Id>,
+    pub public_updates_channel_id: Option<Id>,
+    pub roles: Option<Vec<Option<TemplateRole>>>,
+    pub channels: Option<Vec<Option<TemplateChannel>>>,
+}
+
+@derive(std.Json)
+pub struct TemplateRole {
+    pub id: Id,
+    pub name: str = "",
+    pub permissions: TemplatePermissions,
+    pub color: u64 = 0,
+    pub colors: Option<RoleColors>,
+    pub hoist: bool = false,
+    pub mentionable: bool = false,
+    pub icon: Option<str>,
+    pub unicode_emoji: Option<str>,
+}
+
+@derive(std.Json)
+pub struct TemplateChannel {
+    pub id: Option<Id>,
+    @std.Json(rename: "type") pub kind: u64,
+    pub name: Option<str>,
+    pub position: Option<i64>,
+    pub topic: Option<str>,
+    pub bitrate: u64 = 0,
+    pub user_limit: u64 = 0,
+    pub nsfw: bool = false,
+    pub rate_limit_per_user: u64 = 0,
+    pub parent_id: Option<Id>,
+    pub permission_overwrites: Vec<TemplateOverwrite> = [],
+    pub default_auto_archive_duration: Option<u64>,
+    pub available_tags: Option<Vec<ForumTag>>,
+    pub default_reaction_emoji: Option<ForumReaction>,
+    pub default_thread_rate_limit_per_user: Option<u64>,
+    pub default_sort_order: Option<u64>,
+    pub default_forum_layout: Option<u64>,
+}
+
+@derive(Copy, std.Json)
+pub struct TemplateOverwrite {
+    pub id: Id,
+    @std.Json(rename: "type") pub kind: u64,
+    pub allow: TemplatePermissions,
+    pub deny: TemplatePermissions,
+}
+
+@derive(Copy)
+pub struct TemplatePermissions { pub bits: u64 }
+
+impl std.Json for TemplatePermissions {
+    fn to_json(p: Self, mut out: [u8], mut at: u64) {
+        std.json.put_str(mut out, mut at, "${p.bits}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        // Snapshot permissions use the same decimal string or integer format as IDs.
+        let start = std.json.skip_ws(bytes, at)
+        let number: Id = std.Json.from_json(bytes, mut at)?
+        if number.value > std.i64.MAX.to_u64() {
+            fail std.json.Bad { at: start, expected: "template permissions", found: .Number }
+        }
+        TemplatePermissions { bits: number.value }
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json(bytes, mut at)?
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "template permissions", found: .Missing }
+    }
+}
+
+@derive(std.Json)
+pub struct GuildTemplateCreate {
+    pub name: str,
+    @std.Json(omit_empty) pub description: std.FieldPatch<str> = .Unchanged,
+}
+
+@derive(std.Json)
+pub struct GuildTemplateEdit {
+    @std.Json(omit_empty) pub name: Option<str> = .None,
+    @std.Json(omit_empty) pub description: std.FieldPatch<str> = .Unchanged,
+}
+
+pub fn Bot.guild_template(b: Bot, code: str) -> GuildTemplate needs { Io } fails { Error } {
+    let path = "/guilds/templates"
+    b.request(.Get, template_path(path, code)?, "GET $path/:code", "")?.decode<GuildTemplate>()?
+}
+
+pub fn Bot.guild_templates(b: Bot, guild: Id) -> Vec<GuildTemplate> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/templates"
+    b.request(.Get, path, "GET $path", "")?.decode<Vec<GuildTemplate>>()?
+}
+
+pub fn Bot.create_guild_template(b: Bot, guild: Id, data: GuildTemplateCreate) -> GuildTemplate needs { Io } fails { Error } {
+    check_template(.Some(data.name.clone()), data.description)?
+    let path = "/guilds/$guild/templates"
+    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<GuildTemplate>()?
+}
+
+pub fn Bot.sync_guild_template(b: Bot, guild: Id, code: str) -> GuildTemplate needs { Io } fails { Error } {
+    let path = "/guilds/$guild/templates"
+    b.request(.Put, template_path(path, code)?, "PUT $path/:code", "")?.decode<GuildTemplate>()?
+}
+
+pub fn Bot.edit_guild_template(b: Bot, guild: Id, code: str, edit: GuildTemplateEdit) -> GuildTemplate needs { Io } fails { Error } {
+    check_template(edit.name, edit.description)?
+    let path = "/guilds/$guild/templates"
+    b.request(.Patch, template_path(path, code)?, "PATCH $path/:code", std.json.encode(edit))?.decode<GuildTemplate>()?
+}
+
+pub fn Bot.delete_guild_template(b: Bot, guild: Id, code: str) -> GuildTemplate needs { Io } fails { Error } {
+    let path = "/guilds/$guild/templates"
+    b.request(.Delete, template_path(path, code)?, "DELETE $path/:code", "")?.decode<GuildTemplate>()?
+}
+
+priv fn template_path(base: str, code: str) -> str fails { Error } {
+    if code.is_empty() || code.contains(" ") || !valid_rest_segment(code, false) {
+        fail Error { reason: "invalid guild template code" }
+    }
+    let path = "$base/"
+    std.url.encode_component(mut path, code)
+    path
+}
+
+priv fn check_template(name: Option<str>, description: std.FieldPatch<str>) fails { Error } {
+    if name is .Some(n) && (n.is_empty() || n.char_count() > 100) {
+        fail Error { reason: "a guild template name needs 1 to 100 characters" }
+    }
+    if description is .Set(d) && d.char_count() > 120 {
+        fail Error { reason: "guild template description exceeds 120 characters" }
+    }
+}

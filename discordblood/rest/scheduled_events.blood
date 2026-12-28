@@ -1,0 +1,327 @@
+namespace discordblood
+
+pub const SCHEDULED_EVENT_STAGE: u64 = 1
+pub const SCHEDULED_EVENT_VOICE: u64 = 2
+pub const SCHEDULED_EVENT_EXTERNAL: u64 = 3
+
+pub const SCHEDULED_EVENT_SCHEDULED: u64 = 1
+pub const SCHEDULED_EVENT_ACTIVE: u64 = 2
+pub const SCHEDULED_EVENT_COMPLETED: u64 = 3
+pub const SCHEDULED_EVENT_CANCELED: u64 = 4
+
+pub const RECURRENCE_YEARLY: u64 = 0
+pub const RECURRENCE_MONTHLY: u64 = 1
+pub const RECURRENCE_WEEKLY: u64 = 2
+pub const RECURRENCE_DAILY: u64 = 3
+
+@derive(std.Json)
+pub struct ScheduledEvent {
+    pub id: Id,
+    pub guild_id: Id,
+    pub channel_id: Option<Id>,
+    pub creator_id: Option<Id>,
+    pub creator: Option<User>,
+    pub name: str,
+    pub description: Option<str>,
+    pub scheduled_start_time: str,
+    pub scheduled_end_time: Option<str>,
+    pub privacy_level: u64,
+    pub status: u64,
+    pub entity_type: u64,
+    pub entity_id: Option<Id>,
+    pub entity_metadata: Option<ScheduledEventMetadata>,
+    pub user_count: Option<u64>,
+    pub image: Option<str>,
+    pub recurrence_rule: Option<RecurrenceRule>,
+    pub guild_scheduled_event_exceptions: Vec<ScheduledEventException> = [],
+    pub user_rsvp: Option<ScheduledEventUser>,
+}
+
+@derive(std.Json)
+pub struct ScheduledEventMetadata { pub location: str = "" }
+
+@derive(Copy, std.Json)
+pub struct RecurrenceWeekday { pub n: u64, pub day: u64 }
+
+@derive(std.Json)
+pub struct RecurrenceRule {
+    pub start: str,
+    pub end: Option<str>,
+    pub frequency: u64,
+    pub interval: u64,
+    pub by_weekday: Option<Vec<u64>>,
+    pub by_n_weekday: Option<Vec<RecurrenceWeekday>>,
+    pub by_month: Option<Vec<u64>>,
+    pub by_month_day: Option<Vec<i64>>,
+    pub by_year_day: Option<Vec<i64>>,
+    pub count: Option<u64>,
+}
+
+/// Weekdays start at 0 for Monday. Months start at 1 for January.
+@derive(std.Json)
+pub struct Recurrence {
+    pub start: str,
+    pub frequency: u64,
+    pub interval: u64 = 1,
+    @std.Json(omit_empty) pub by_weekday: Vec<u64> = [],
+    @std.Json(omit_empty) pub by_n_weekday: Vec<RecurrenceWeekday> = [],
+    @std.Json(omit_empty) pub by_month: Vec<u64> = [],
+    @std.Json(omit_empty) pub by_month_day: Vec<u64> = [],
+}
+
+@derive(std.Json)
+pub struct ScheduledEventCreate {
+    pub name: str,
+    pub scheduled_start_time: str,
+    pub privacy_level: u64 = 2,
+    pub entity_type: u64,
+    pub channel_id: Option<Id> = .None,
+    @std.Json(omit_empty) pub entity_metadata: Option<ScheduledEventMetadata> = .None,
+    @std.Json(omit_empty) pub scheduled_end_time: Option<str> = .None,
+    @std.Json(omit_empty) pub description: Option<str> = .None,
+    @std.Json(omit_empty) pub image: Option<str> = .None,
+    @std.Json(omit_empty) pub recurrence_rule: Option<Recurrence> = .None,
+}
+
+/// Switching to external clears the channel and requires a location and end time.
+@derive(std.Json)
+pub struct ScheduledEventEdit {
+    @std.Json(omit_empty) pub name: Option<str> = .None,
+    @std.Json(omit_empty) pub scheduled_start_time: Option<str> = .None,
+    @std.Json(omit_empty) pub privacy_level: Option<u64> = .None,
+    @std.Json(omit_empty) pub status: Option<u64> = .None,
+    @std.Json(omit_empty) pub entity_type: Option<u64> = .None,
+    @std.Json(omit_empty) pub channel_id: std.FieldPatch<Id> = .Unchanged,
+    @std.Json(omit_empty) pub entity_metadata: std.FieldPatch<ScheduledEventMetadata> = .Unchanged,
+    @std.Json(omit_empty) pub scheduled_end_time: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub description: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub image: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub recurrence_rule: std.FieldPatch<Recurrence> = .Unchanged,
+}
+
+@derive(std.Json)
+pub struct ScheduledEventException {
+    pub event_id: Id,
+    pub event_exception_id: Id,
+    pub scheduled_start_time: Option<str>,
+    pub scheduled_end_time: Option<str>,
+    pub is_canceled: bool,
+}
+
+@derive(std.Json)
+pub struct ScheduledEventExceptionEdit {
+    @std.Json(omit_empty) pub scheduled_start_time: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub scheduled_end_time: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub is_canceled: std.FieldPatch<bool> = .Unchanged,
+}
+
+@derive(std.Json)
+pub struct ScheduledEventExceptionCreate {
+    pub original_scheduled_start_time: str,
+    @std.Json(flatten) pub overrides: ScheduledEventExceptionEdit,
+}
+
+@derive(std.Json)
+pub struct ScheduledEventUser {
+    pub guild_scheduled_event_id: Id,
+    pub guild_scheduled_event_exception_id: Option<Id>,
+    pub user_id: Option<Id>,
+    pub user: Option<User>,
+    pub member: Option<Member>,
+    pub response: Option<u64>,
+}
+
+@derive(Copy)
+pub enum ScheduledEventUserCursor { First, Before(Id), After(Id) }
+
+@derive(Copy)
+pub struct ScheduledEventUserPage {
+    pub limit: u64 = 100,
+    pub cursor: ScheduledEventUserCursor = .First,
+    pub with_member: bool = false,
+}
+
+@derive(std.Json)
+pub struct ScheduledEventUserCounts {
+    pub guild_scheduled_event_count: u64,
+    pub guild_scheduled_event_exception_counts: Map<str, u64>,
+}
+
+pub fn Bot.scheduled_events(b: Bot, guild: Id, with_user_count: bool = false) -> Vec<ScheduledEvent> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/scheduled-events"
+    let query = if with_user_count { "?with_user_count=true" } else { "" }
+    b.request(.Get, "$path$query", "GET $path", "")?.decode<Option<Vec<ScheduledEvent>>>()? ?? []
+}
+
+pub fn Bot.scheduled_event(b: Bot, guild: Id, event: Id, with_user_count: bool = false) -> ScheduledEvent needs { Io } fails { Error } {
+    let path = "/guilds/$guild/scheduled-events"
+    let query = if with_user_count { "?with_user_count=true" } else { "" }
+    b.request(.Get, "$path/$event$query", "GET $path/:event", "")?.decode<ScheduledEvent>()?
+}
+
+pub fn Bot.create_scheduled_event(b: Bot, guild: Id, data: ScheduledEventCreate) -> ScheduledEvent needs { Io } fails { Error } {
+    check_event_name(data.name)?
+    if data.scheduled_start_time.is_empty() || data.scheduled_end_time == .Some("") {
+        fail Error { reason: "empty scheduled event time" }
+    }
+    if data.description is .Some(text) { check_event_description(text)? }
+    if data.recurrence_rule is .Some(rule) { rule.check()? }
+    if data.entity_type == SCHEDULED_EVENT_EXTERNAL {
+        if data.channel_id.is_some() || data.entity_metadata.is_none() || data.scheduled_end_time.is_none() {
+            fail Error { reason: "external events need a location and end time without a channel" }
+        }
+        if data.entity_metadata is .Some(metadata) { metadata.check()? }
+    } else if data.entity_type != SCHEDULED_EVENT_STAGE && data.entity_type != SCHEDULED_EVENT_VOICE {
+        fail Error { reason: "invalid scheduled event type" }
+    } else if data.channel_id.is_none() || data.entity_metadata.is_some() {
+        fail Error { reason: "channel events need a channel without a location" }
+    }
+    let path = "/guilds/$guild/scheduled-events"
+    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<ScheduledEvent>()?
+}
+
+pub fn Bot.edit_scheduled_event(b: Bot, guild: Id, event: Id, edit: ScheduledEventEdit) -> ScheduledEvent needs { Io } fails { Error } {
+    if edit.name is .Some(name) { check_event_name(name)? }
+    if edit.scheduled_start_time == .Some("") || edit.scheduled_end_time is .Set("") {
+        fail Error { reason: "empty scheduled event time" }
+    }
+    if edit.description is .Set(text) { check_event_description(text)? }
+    if edit.recurrence_rule is .Set(rule) { rule.check()? }
+    if edit.entity_metadata is .Set(metadata) { metadata.check()? }
+    let external = edit.entity_type == .Some(SCHEDULED_EVENT_EXTERNAL)
+    if external {
+        if edit.channel_id is .Set(_) || !(edit.entity_metadata is .Set(_)) || !(edit.scheduled_end_time is .Set(_)) {
+            fail Error { reason: "external events need a location and end time without a channel" }
+        }
+    } else if edit.entity_type is .Some(kind) {
+        if kind != SCHEDULED_EVENT_STAGE && kind != SCHEDULED_EVENT_VOICE { fail Error { reason: "invalid scheduled event type" } }
+        if edit.channel_id is .Clear || edit.entity_metadata is .Set(_) {
+            fail Error { reason: "channel events need a channel without a location" }
+        }
+    }
+    let body = if external && edit.channel_id is .Unchanged {
+        std.json.encode(ScheduledEventEdit { channel_id: .Clear, ..edit.clone() })
+    } else { std.json.encode(edit) }
+    let path = "/guilds/$guild/scheduled-events"
+    b.request(.Patch, "$path/$event", "PATCH $path/:event", body)?.decode<ScheduledEvent>()?
+}
+
+pub fn Bot.delete_scheduled_event(b: Bot, guild: Id, event: Id) needs { Io } fails { Error } {
+    let path = "/guilds/$guild/scheduled-events"
+    let _ = b.request(.Delete, "$path/$event", "DELETE $path/:event", "")?
+}
+
+pub fn Bot.create_scheduled_event_exception(
+    b: Bot, guild: Id, event: Id, data: ScheduledEventExceptionCreate,
+) -> ScheduledEventException needs { Io } fails { Error } {
+    let path = "/guilds/$guild/scheduled-events"
+    b.request(.Post, "$path/$event/exceptions", "POST $path/:event/exceptions", std.json.encode(data))?.decode<ScheduledEventException>()?
+}
+
+pub fn Bot.edit_scheduled_event_exception(
+    b: Bot, guild: Id, event: Id, exception: Id, edit: ScheduledEventExceptionEdit,
+) -> ScheduledEventException needs { Io } fails { Error } {
+    let path = "/guilds/$guild/scheduled-events"
+    let route = "PATCH $path/:event/exceptions/:exception"
+    b.request(.Patch, "$path/$event/exceptions/$exception", route, std.json.encode(edit))?.decode<ScheduledEventException>()?
+}
+
+pub fn Bot.delete_scheduled_event_exception(b: Bot, guild: Id, event: Id, exception: Id) needs { Io } fails { Error } {
+    let path = "/guilds/$guild/scheduled-events"
+    let _ = b.request(.Delete, "$path/$event/exceptions/$exception", "DELETE $path/:event/exceptions/:exception", "")?
+}
+
+/// Pass the last subscriber's user ID to After for the next page.
+pub fn Bot.scheduled_event_users(
+    b: Bot, guild: Id, event: Id, page: ScheduledEventUserPage = ScheduledEventUserPage {}, exception: Option<Id> = .None,
+) -> Vec<ScheduledEventUser> needs { Io } fails { Error } {
+    if page.limit < 1 || page.limit > 100 { fail Error { reason: "scheduled event user limit must be 1 to 100" } }
+    let path = "/guilds/$guild/scheduled-events"
+    let target = "$path/$event"
+    let route = "GET $path/:event"
+    if exception is .Some(id) {
+        target.push("/$id")
+        route.push("/:exception")
+    }
+    target.push("/users?limit=${page.limit}")
+    if page.with_member { target.push("&with_member=true") }
+    match page.cursor {
+        .First => {},
+        .Before(user) => target.push("&before=$user"),
+        .After(user) => target.push("&after=$user"),
+    }
+    let users = b.request(.Get, target, "$route/users", "")?.decode<Option<Vec<ScheduledEventUser>>>()? ?? []
+    for entry in mut users {
+        if entry.user_id.is_none() {
+            let .Some(user) = entry.user else { fail Error { reason: "missing scheduled event user" } }
+            entry.user_id = .Some(user.id)
+        }
+        if entry.member.take() is .Some(member) {
+            member.guild_id = .Some(guild)
+            if member.user.is_none() { member.user = entry.user.clone() }
+            entry.member = .Some(move member)
+        }
+    }
+    users
+}
+
+pub fn Bot.scheduled_event_user_counts(
+    b: Bot, guild: Id, event: Id, exceptions: Vec<Id> = [],
+) -> ScheduledEventUserCounts needs { Io } fails { Error } {
+    if exceptions.len() > 10 { fail Error { reason: "scheduled event counts accept at most 10 exceptions" } }
+    let path = "/guilds/$guild/scheduled-events"
+    let query = ""
+    for id in exceptions {
+        query.push(if query.is_empty() { "?" } else { "&" })
+        query.push("guild_scheduled_event_exception_ids=$id")
+    }
+    b.request(.Get, "$path/$event/users/counts$query", "GET $path/:event/users/counts", "")?.decode<ScheduledEventUserCounts>()?
+}
+
+priv fn check_event_name(name: str) fails { Error } {
+    if name.is_empty() || name.char_count() > 100 { fail Error { reason: "an event name needs 1 to 100 characters" } }
+}
+
+priv fn check_event_description(text: str) fails { Error } {
+    if text.is_empty() || text.char_count() > 1000 { fail Error { reason: "an event description needs 1 to 1000 characters" } }
+}
+
+priv fn ScheduledEventMetadata.check(metadata: ScheduledEventMetadata) fails { Error } {
+    if metadata.location.is_empty() || metadata.location.char_count() > 100 {
+        fail Error { reason: "an event location needs 1 to 100 characters" }
+    }
+}
+
+priv fn Recurrence.check(rule: Recurrence) fails { Error } {
+    if rule.start.is_empty() || rule.frequency > RECURRENCE_DAILY { fail Error { reason: "invalid event recurrence" } }
+    if rule.interval != 1 && !(rule.frequency == RECURRENCE_WEEKLY && rule.interval == 2) {
+        fail Error { reason: "only weekly events can repeat every other week" }
+    }
+    if !rule.by_weekday.is_empty() {
+        if rule.frequency != RECURRENCE_DAILY && !(rule.frequency == RECURRENCE_WEEKLY && rule.by_weekday.len() == 1) {
+            fail Error { reason: "weekdays require a daily event or a single day for a weekly event" }
+        }
+        if rule.frequency == RECURRENCE_DAILY {
+            let days = rule.by_weekday.clone()
+            days.sort()
+            if days != [0, 1, 2, 3, 4] && days != [1, 2, 3, 4, 5] && days != [0, 1, 2, 3, 6] &&
+                days != [4, 5] && days != [5, 6] && days != [0, 6] {
+                fail Error { reason: "unsupported set of weekdays for a daily event" }
+            }
+        } else if rule.by_weekday[0] > 6 {
+            fail Error { reason: "event weekdays must be 0 to 6" }
+        }
+    }
+    if !rule.by_n_weekday.is_empty() {
+        let day = rule.by_n_weekday[0]
+        if rule.frequency != RECURRENCE_MONTHLY || rule.by_n_weekday.len() != 1 || day.n < 1 || day.n > 5 || day.day > 6 {
+            fail Error { reason: "monthly events take one weekday in weeks 1 to 5" }
+        }
+    }
+    if !rule.by_month.is_empty() || !rule.by_month_day.is_empty() {
+        if rule.frequency != RECURRENCE_YEARLY || rule.by_month.len() != 1 || rule.by_month_day.len() != 1 ||
+            rule.by_month[0] < 1 || rule.by_month[0] > 12 || rule.by_month_day[0] < 1 || rule.by_month_day[0] > 31 {
+            fail Error { reason: "yearly events take a single month and day" }
+        }
+    }
+}

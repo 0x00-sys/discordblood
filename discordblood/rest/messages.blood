@@ -16,6 +16,8 @@ pub struct MessageSend {
     pub content: str = "",
     @std.Json(omit_empty: true)
     pub embeds: Vec<Embed> = [],
+    @std.Json(omit_empty: true)
+    pub components: Vec<ActionRow> = [],
     pub tts: bool = false,
     @std.Json(omit_empty: true)
     pub nonce: Option<str> = .None,
@@ -37,6 +39,9 @@ pub struct MessageEdit {
     pub content: Option<str> = .None,
     @std.Json(omit_empty: true)
     pub embeds: Option<Vec<Embed>> = .None,
+    /// Omit to keep the rows. Pass .Some([]) to remove them.
+    @std.Json(omit_empty: true)
+    pub components: Option<Vec<ActionRow>> = .None,
     @std.Json(omit_empty: true)
     pub flags: Option<u64> = .None,
     pub allowed_mentions: AllowedMentions = AllowedMentions {},
@@ -45,6 +50,12 @@ pub struct MessageEdit {
 priv fn check_message_send(data: MessageSend) fails { Error } {
     if data.embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
     if data.poll is .Some(poll) { check_poll(poll)? }
+    check_components(data.components)?
+}
+
+priv fn check_message_edit(data: MessageEdit) fails { Error } {
+    if data.embeds is .Some(embeds) && embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
+    if data.components is .Some(rows) { check_components(rows)? }
 }
 
 pub fn Bot.create_message(b: Bot, channel: Id, data: MessageSend) -> Message needs { Io } fails { Error } {
@@ -54,7 +65,7 @@ pub fn Bot.create_message(b: Bot, channel: Id, data: MessageSend) -> Message nee
 }
 
 pub fn Bot.edit_message(b: Bot, channel: Id, message: Id, data: MessageEdit) -> Message needs { Io } fails { Error } {
-    if data.embeds is .Some(embeds) && embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
+    check_message_edit(data)?
     let path = "/channels/$channel/messages"
     b.request(.Patch, "$path/$message", "PATCH $path/:id", std.json.encode(data))?.decode<Message>()?
 }

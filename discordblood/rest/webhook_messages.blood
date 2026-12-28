@@ -17,6 +17,7 @@ pub struct WebhookExecuteOptions {
 priv struct WebhookPost {
     @std.Json(omit_empty) content: str,
     @std.Json(omit_empty) embeds: Vec<Embed>,
+    @std.Json(omit_empty) components: Vec<ActionRow>,
     tts: bool,
     @std.Json(omit_empty) flags: Option<u64>,
     @std.Json(omit_empty) poll: Option<PollCreate>,
@@ -31,8 +32,8 @@ priv fn webhook_post(data: MessageSend, options: WebhookExecuteOptions) -> str f
     if data.nonce.is_some() || data.enforce_nonce || !data.sticker_ids.is_empty() || data.message_reference.is_some() {
         fail Error { reason: "webhook messages cannot use nonces, stickers or message references" }
     }
-    if data.content.is_empty() && data.embeds.is_empty() && data.poll.is_none() {
-        fail Error { reason: "a webhook message needs content, an embed or a poll" }
+    if data.content.is_empty() && data.embeds.is_empty() && data.components.is_empty() && data.poll.is_none() {
+        fail Error { reason: "a webhook message needs content, an embed, a component or a poll" }
     }
     if data.content.char_count() > 2000 { fail Error { reason: "webhook content exceeds 2000 characters" } }
     let allowed = WEBHOOK_SUPPRESS_EMBEDS | WEBHOOK_SUPPRESS_NOTIFICATIONS
@@ -48,7 +49,7 @@ priv fn webhook_post(data: MessageSend, options: WebhookExecuteOptions) -> str f
     }
     std.json.encode(WebhookPost {
         content: data.content.clone(), embeds: data.embeds.clone(), tts: data.tts, flags: data.flags,
-        poll: data.poll.clone(), allowed_mentions: data.allowed_mentions.clone(),
+        components: data.components.clone(), poll: data.poll.clone(), allowed_mentions: data.allowed_mentions.clone(),
         thread_name: options.thread_name.clone(), applied_tags: options.applied_tags.clone(),
         username: options.username.clone(), avatar_url: options.avatar_url.clone(),
     })
@@ -64,6 +65,7 @@ pub fn Bot.execute_webhook(b: Bot, webhook: Id, token: std.Redacted<str>, data: 
     let path = webhook_token_path(b, webhook, token)?
     let query = webhook_thread_query(options.thread_id)
     if options.wait { query.push(if query.is_empty() { "?wait=true" } else { "&wait=true" }) }
+    if !data.components.is_empty() { query.push(if query.is_empty() { "?with_components=true" } else { "&with_components=true" }) }
     let reply = b.request(.Post, "$path$query", "", webhook_post(data, options)?)?
     if !options.wait { return .None }
     .Some(reply.decode<Message>()?)
@@ -87,6 +89,7 @@ pub fn Bot.edit_webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, m
     if edit.flags is .Some(flags) && flags != 0 && flags != WEBHOOK_SUPPRESS_EMBEDS {
         fail Error { reason: "invalid webhook message edit flags" }
     }
+    if edit.components.is_some() { path.push(if thread_id.is_some() { "&with_components=true" } else { "?with_components=true" }) }
     b.request(.Patch, path, "", response_edit(edit)?)?.decode<Message>()?
 }
 

@@ -34,13 +34,6 @@ pub fn Event.guild_members_chunk(e: Event) -> Option<MemberChunk> fails { Error 
     .Some(chunk)
 }
 
-priv struct MemberQuery { guild: Id, all: bool, frame: str }
-
-priv struct MemberRequests {
-    pending: Vec<MemberQuery> = [],
-    sent: Map<Id, u64> = Map.new(),
-}
-
 /// Enqueue a request for the guild's shard. Match chunk events by nonce.
 pub fn Bot.request_members(b: Bot, r: MemberRequest) fails { Error } {
     if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
@@ -52,7 +45,7 @@ pub fn Bot.request_members(b: Bot, r: MemberRequest) fails { Error } {
     if !accepted { fail Error { reason: "member request queue full" } }
 }
 
-priv fn member_query(r: MemberRequest, intents: u64) -> MemberQuery fails { Error } {
+priv fn member_query(r: MemberRequest, intents: u64) -> GatewayQuery fails { Error } {
     if r.nonce.len() > 32 { fail Error { reason: "member request nonce exceeds 32 bytes" } }
     if r.presences && (intents & INTENT_GUILD_PRESENCES) == 0 { fail Error { reason: "missing Guild Presences intent" } }
     let filter = match r.filter {
@@ -71,30 +64,5 @@ priv fn member_query(r: MemberRequest, intents: u64) -> MemberQuery fails { Erro
     }
     let frame = "{\"op\":8,\"d\":{\"guild_id\":\"${r.guild_id}\",$filter,\"presences\":${r.presences},\"nonce\":${std.json.encode(r.nonce)}}}"
     if frame.len() > 4096 { fail Error { reason: "member request exceeds 4096 bytes" } }
-    MemberQuery { guild: r.guild_id, all: r.filter is .All, frame }
-}
-
-priv fn next_query(q: MemberRequests, s: Session, now: u64) -> Option<MemberQuery> {
-    for item in q.pending {
-        if (item.guild.value >> 22) % s.shards != s.shard { continue }
-        if item.all && q.sent.lookup(item.guild) is .Some(at) && now.saturating_sub(at) < 30 * SECOND { continue }
-        return .Some(item.clone())
-    }
-    .None
-}
-
-priv fn query_sent(mut q: MemberRequests, item: MemberQuery, now: u64) {
-    for i in 0..q.pending.len() {
-        if q.pending[i].frame != item.frame { continue }
-        let _ = try q.pending.remove(i)
-        break
-    }
-    if item.all {
-        for guild in q.sent.keys() {
-            if q.sent.lookup(guild) is .Some(at) && now.saturating_sub(at) >= 30 * SECOND {
-                let _ = q.sent.remove(guild)
-            }
-        }
-        q.sent.insert(item.guild, now)
-    }
+    GatewayQuery { guild: r.guild_id, kind: if r.filter is .All { .AllMembers } else { .Members }, frame }
 }

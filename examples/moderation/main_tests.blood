@@ -1,0 +1,26 @@
+namespace moderation
+
+test "deletion preview requires both permissions and skips pins and other channels" {
+    let event = discordblood.Event { shard: 0, name: "INTERACTION_CREATE", json: r#"{
+        "id":"1","application_id":"2","guild_id":"3","type":2,"token":"fake","channel_id":"4",
+        "member":{"permissions":"8192"},"app_permissions":"8",
+        "data":{"id":"5","type":3,"name":"Preview deletion","target_id":"6",
+            "resolved":{"messages":{"6":{"id":"6","channel_id":"4","content":"private"},
+                                    "7":{"id":"7","channel_id":"4","pinned":true}}}}
+    }"# }
+    let i = event.interaction_create()?.get()?
+    let .Some(command) = i.command else { assert false; return }
+    assert preview(i, command) == "Selected message 6. This is a preview. Nothing was deleted."
+    i.app_permissions = "1024"
+    assert preview(i, command).starts_with("The bot needs")
+    i.app_permissions = "8192"
+    i.member = .None
+    assert preview(i, command).starts_with("You need")
+    i.member = .Some(discordblood.Member { permissions: .Some("bad") })
+    assert preview(i, command).starts_with("You need")
+    i.member = .Some(discordblood.Member { permissions: .Some("8") })
+    command.target_id = .Some(discordblood.Id { value: 7 })
+    assert preview(i, command) == "Skipping a pinned message."
+    i.channel_id = .Some(discordblood.Id { value: 9 })
+    assert preview(i, command) == "Select a message in this channel."
+}
