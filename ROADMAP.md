@@ -44,7 +44,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Update last message IDs for messages and new forum or media posts
 - [ ] Update or clear the last pin time on CHANNEL_PINS_UPDATE
 - [x] Sync active threads for the parents named in THREAD_LIST_SYNC or the whole server
-- [ ] Evict archived threads and children of deleted channels
+- [x] Evict archived threads and children of deleted channels
 - [ ] Track thread membership changes, including removal of the bot
 - [ ] Cache presences from server events and member chunks without clearing omitted user fields
 - [ ] Track normal and burst reactions, including removals by emoji and duplicate bot events
