@@ -1,9 +1,28 @@
 namespace discordblood
 
+@derive(Copy, std.Json)
+pub struct GuildSoundboardSoundDelete { pub guild_id: Id, pub sound_id: Id }
+
 @derive(std.Json)
 pub struct SoundboardSoundsEvent {
     pub guild_id: Id,
     pub soundboard_sounds: Vec<SoundboardSound>,
+}
+
+pub fn Event.guild_soundboard_sound_create(e: Event) -> Option<SoundboardSound> fails { Error } {
+    e.decode<SoundboardSound>("GUILD_SOUNDBOARD_SOUND_CREATE")?
+}
+
+pub fn Event.guild_soundboard_sound_update(e: Event) -> Option<SoundboardSound> fails { Error } {
+    e.decode<SoundboardSound>("GUILD_SOUNDBOARD_SOUND_UPDATE")?
+}
+
+pub fn Event.guild_soundboard_sound_delete(e: Event) -> Option<GuildSoundboardSoundDelete> fails { Error } {
+    e.decode<GuildSoundboardSoundDelete>("GUILD_SOUNDBOARD_SOUND_DELETE")?
+}
+
+pub fn Event.guild_soundboard_sounds_update(e: Event) -> Option<SoundboardSoundsEvent> fails { Error } {
+    e.decode<SoundboardSoundsEvent>("GUILD_SOUNDBOARD_SOUNDS_UPDATE")?
 }
 
 pub fn Event.soundboard_sounds(e: Event) -> Option<SoundboardSoundsEvent> fails { Error } {

@@ -74,15 +74,15 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 ### Typed gateway events from the fork
 
 - [x] Decode voice states on server creation and updates, including nested member server IDs, without requiring the cache
-- [ ] Decode voice server changes with a redacted token, voice channel effects, status and start time
+- [x] Decode voice server changes with a redacted token, voice channel effects, status and start time
 - [x] Decode reaction additions and removals, including bulk and emoji removals, and poll votes
 - [x] Read `newly_created` and the embedded thread membership on `THREAD_CREATE`
 - [x] Decode thread list syncs, member updates and membership changes
 - [x] Decode stage and scheduled event changes, including attendance
-- [ ] Decode emoji, sticker and soundboard changes
+- [x] Decode emoji, sticker and soundboard changes
 - [x] Decode channel pin updates
-- [ ] Decode session resumes and legacy presence replacements
-- [ ] Use the library's typed decoders for every event counted in the benchmark
+- [x] Decode session resumes and legacy presence replacements
+- [x] Use the library's typed decoders for every event counted in the benchmark
 
 ### Models and permissions
 
@@ -337,7 +337,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 
 - [x] Exercise typed user, channel, thread, member and role changes through fake dispatches
 - [x] Run a bot against a local gateway and HTTP server through ordered updates, permissions, interaction replies, uploads, rate limits and deletion
-- [ ] Fail the stress run on missing sends, early logins, invalid resumes or broken rate limits
+- [x] Fail the stress run on missing sends, early logins, invalid resumes or broken rate limits
 - [ ] Check the README from a fresh clone and run all tests, isolated stress and three benchmark passes per mode and workload
 - [ ] Verify the final build against fake Discord, including REST stubs, gateway faults, concurrent handlers and voice peers
 - [ ] A run against the real Discord with a test bot

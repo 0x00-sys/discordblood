@@ -8,6 +8,17 @@ pub const EVENT_TERMINAL_DISCONNECT: str = "__TERMINAL_DISCONNECT__"
 pub struct Connect {}
 
 @derive(std.Json)
+pub struct Resumed {
+    @std.Json(rename: "_trace", raw: true, omit_empty: true)
+    pub raw_trace: str = "",
+}
+
+/// Discord may omit _trace or change its format.
+pub fn Resumed.trace(r: Resumed) -> Option<Vec<str>> {
+    (try std.json.decode<Vec<str>>(r.raw_trace)).ok()
+}
+
+@derive(std.Json)
 pub struct Disconnect { pub close_code: Option<u64> = .None }
 
 @derive(std.Json)
@@ -16,6 +27,10 @@ pub struct TerminalDisconnect { pub close_code: u64 }
 /// Queued once after the first READY or RESUMED on each connection.
 pub fn Event.connect(e: Event) -> Option<Connect> fails { Error } {
     e.decode<Connect>(EVENT_CONNECT)?
+}
+
+pub fn Event.resumed(e: Event) -> Option<Resumed> fails { Error } {
+    e.decode<Resumed>("RESUMED")?
 }
 
 /// Queued when a connected shard stops, even on local shutdown.

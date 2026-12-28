@@ -125,6 +125,9 @@ Each [typed event](discordblood/events/dispatch.blood) checks the name before de
 | Event method | What to expect |
 |---|---|
 | `event.channel_pins_update()?` | The channel ID and latest pin time. The time can be absent, and DMs have no server ID. |
+| `resumed()` and `presences_replace()` | Detect the end of replay and read legacy presence lists with optional server IDs. |
+| `voice_server_update()`, `voice_channel_effect_send()`, `voice_channel_status_update()` and `voice_channel_start_time_update()` | Read a redacted server token, effects, channel status or the session start time. |
+| `guild_emojis_update()`, `guild_stickers_update()` and `guild_soundboard_sounds_update()` | Read the server’s replacement lists, including empty lists. |
 | `stage_instance_create()`, `guild_scheduled_event_update()` and `guild_scheduled_event_user_add()` | Read stage changes, scheduled events and subscriber IDs. |
 | `thread_list_sync()`, `thread_member_update()` and `thread_members_update()` | Sync active threads, check the bot’s membership and handle additions and removals. |
 | `message_reaction_add()` and `message_poll_vote_add()` | Read burst colors, the optional member or the selected poll answer. |
@@ -182,6 +185,8 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" \
   -v discordblood-cache:/root/.cache/blood -e SCENARIO=1 \
   blood-toolchain:0.0.25 sh stress/run.sh
 ```
+
+For the fault test, replace `-e SCENARIO=1` with `-e SHARDS=2 -e EVENTS=8000 -e WORKERS=4 -e WORK_US=2000`. Expect 16,000 events and 20 successful sends. The fake counts retries separately. The test fails on lost, duplicate or unreadable events, missed sends, early logins, invalid resumes and broken rate limits.
 
 ## Benchmarks
 

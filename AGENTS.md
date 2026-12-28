@@ -73,6 +73,8 @@ For `cache/voice_states.blood`, test the same user in two servers. A null `chann
 
 Run the [local scenario](README.md#test-against-fake-discord) for changes to `stress/scenario.blood` or `stress/fake/scenario.go`. Use only the fixed fake credentials. Leave `SCENARIO` unset for the fault and stress run.
 
+Run `go test ./...` in `stress/fake` when changing the peer. Keep injected disconnects and 429s separate from client errors in the stress verdict.
+
 New logic needs a test that would fail without it. Keep protocol logic free of I/O so its tests are instant.
 
 ## Code

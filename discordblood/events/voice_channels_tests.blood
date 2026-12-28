@@ -1,0 +1,81 @@
+namespace discordblood
+
+test "voice server updates redact tokens and allow a null endpoint during failover" {
+    let e = Event { shard: 0, name: "VOICE_SERVER_UPDATE",
+        json: r#"{"guild_id":"8","endpoint":"host.discord.media:2048","token":"sample","future":1}"# }
+    let server = e.voice_server_update()?.get()?
+    assert server.guild_id.value == 8 && server.endpoint == .Some("host.discord.media:2048")
+    assert server.token.eq_str("sample") && std.text.show(server.token) == "<REDACTED>"
+    e.json = r#"{"guild_id":"8","endpoint":null,"token":"old"}"#
+    let gone = e.voice_server_update()?.get()?
+    assert gone.endpoint.is_none() && gone.token.eq_str("old")
+    e.json = r#"{"guild_id":"8","endpoint":null}"#
+    assert e.voice_server_update()?.get()?.endpoint.is_none()
+}
+
+test "voice channel effects keep integer and string sound IDs and optional animation details" {
+    let json = r#"{"channel_id":"7","guild_id":"8","user_id":"9","sound_id":123,"sound_volume":0.75,
+        "emoji":{"id":null,"name":"\u2605"},"animation_type":0,"animation_id":12,"future":[1]}"#
+    let e = Event { shard: 0, name: "VOICE_CHANNEL_EFFECT_SEND", json: json.clone() }
+    let effect = e.voice_channel_effect_send()?.get()?
+    assert effect.channel_id.value == 7 && effect.guild_id.value == 8 && effect.user_id.value == 9
+    assert effect.sound_id.get()?.value == 123 && effect.sound_volume == .Some(0.75)
+    assert effect.emoji is .Some(emoji) && emoji.id.is_none() && emoji.name == .Some("\u{2605}")
+    assert effect.animation_type == .Some(0) && effect.animation_id == .Some(12) && e.json == json
+    e.json = r#"{"channel_id":7,"guild_id":8,"user_id":9,"sound_id":"9007199254740993","emoji":null,"animation_type":null}"#
+    let sound = e.voice_channel_effect_send()?.get()?
+    assert sound.sound_id.get()?.value == 9007199254740993 && sound.sound_volume.is_none()
+    assert sound.emoji.is_none() && sound.animation_type.is_none() && sound.animation_id.is_none()
+    e.json = r#"{"channel_id":7,"guild_id":8,"user_id":9,"emoji":{"id":"10","animated":true},"animation_type":42}"#
+    let reaction = e.voice_channel_effect_send()?.get()?
+    assert reaction.emoji is .Some(custom) && custom.id.get()?.value == 10 && custom.animated
+    assert reaction.animation_type == .Some(42) && reaction.sound_id.is_none()
+}
+
+test "voice channel updates read the channel id and cleared status or start time" {
+    let e = Event { shard: 0, name: "VOICE_CHANNEL_STATUS_UPDATE", json: r#"{"id":"7","guild_id":"8","status":"Live","extra":0}"# }
+    let status = e.voice_channel_status_update()?.get()?
+    assert status.id.value == 7 && status.guild_id.value == 8 && status.status == .Some("Live")
+    e.json = r#"{"id":7,"guild_id":8,"status":null}"#
+    assert e.voice_channel_status_update()?.get()?.status.is_none()
+    e.name = "VOICE_CHANNEL_START_TIME_UPDATE"
+    e.json = r#"{"id":"7","guild_id":"8","voice_start_time":1770000001,"extra":false}"#
+    let start = e.voice_channel_start_time_update()?.get()?
+    assert start.id.value == 7 && start.guild_id.value == 8 && start.voice_start_time == .Some(1770000001)
+    for data in [r#"{"id":7,"guild_id":8}"#, r#"{"id":7,"guild_id":8,"voice_start_time":null}"#] {
+        e.json = data.clone()
+        assert e.voice_channel_start_time_update()?.get()?.voice_start_time.is_none()
+    }
+}
+
+test "voice channel decoders skip unrelated events and reject malformed matches without payload details" {
+    let e = Event { shard: 0, name: "VOICE_STATE_UPDATE", json: "not JSON" }
+    assert e.voice_server_update()?.is_none() && e.voice_channel_effect_send()?.is_none()
+    assert e.voice_channel_status_update()?.is_none() && e.voice_channel_start_time_update()?.is_none()
+    e.name = "VOICE_SERVER_UPDATE"
+    for data in [
+        r#"{"guild_id":8,"token":"sample"}"#,
+        r#"{"guild_id":8,"endpoint":"host.discord.media"}"#,
+        r#"{"guild_id":8,"endpoint":"","token":"sample"}"#,
+        r#"{"guild_id":8,"endpoint":false,"token":"sample"}"#,
+    ] {
+        e.json = data.clone()
+        assert (try e.voice_server_update()) is .Err(Error { reason: "unreadable event payload" })
+    }
+    e.name = "VOICE_CHANNEL_EFFECT_SEND"
+    for data in [
+        r#"{"channel_id":7,"guild_id":8}"#,
+        r#"{"channel_id":7,"guild_id":8,"user_id":9,"sound_id":"bad"}"#,
+        r#"{"channel_id":7,"guild_id":8,"user_id":9,"emoji":{}}"#,
+        r#"{"channel_id":7,"guild_id":8,"user_id":9,"sound_volume":1.1}"#,
+    ] {
+        e.json = data.clone()
+        assert (try e.voice_channel_effect_send()).is_err()
+    }
+    e.name = "VOICE_CHANNEL_STATUS_UPDATE"
+    e.json = r#"{"id":7,"guild_id":8}"#
+    assert (try e.voice_channel_status_update()).is_err()
+    e.name = "VOICE_CHANNEL_START_TIME_UPDATE"
+    e.json = r#"{"id":7,"guild_id":8,"voice_start_time":"bad"}"#
+    assert (try e.voice_channel_start_time_update()).is_err()
+}

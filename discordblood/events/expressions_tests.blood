@@ -1,0 +1,50 @@
+namespace discordblood
+
+test "guild emoji updates carry the full list and role IDs" {
+    let json = r#"{"guild_id":"9007199254740993","emojis":[
+        {"id":"11","name":"wave","roles":["12"],"animated":true,"future":true},
+        {"id":13,"name":"hello","available":false}
+    ],"extra":42}"#
+    let e = Event { shard: 0, name: "GUILD_EMOJIS_UPDATE", json: json.clone() }
+    let update = e.guild_emojis_update()?.get()?
+    assert update.guild_id.value == 9007199254740993 && update.emojis.len() == 2
+    let wave = update.emojis[0]
+    assert wave.id.value == 11 && wave.animated && wave.roles == [Id { value: 12 }]
+    assert update.emojis[1].id.value == 13 && update.emojis[1].available == .Some(false)
+    assert e.json == json
+    e.json = r#"{"guild_id":"9007199254740993","emojis":[]}"#
+    assert e.guild_emojis_update()?.get()?.emojis.is_empty()
+}
+
+test "guild sticker updates carry the full list and preserve unknown formats" {
+    let json = r#"{"guild_id":7,"stickers":[
+        {"id":"21","guild_id":"7","name":"hello","tags":"wave","type":2,"format_type":1,"user":{"id":"8"}},
+        {"id":"22","name":"bye","description":null,"tags":"bye","type":2,"format_type":90,"extra":true}
+    ]}"#
+    let e = Event { shard: 0, name: "GUILD_STICKERS_UPDATE", json: json.clone() }
+    let update = e.guild_stickers_update()?.get()?
+    assert update.guild_id.value == 7 && update.stickers.len() == 2
+    let hello = update.stickers[0]
+    assert hello.id.value == 21 && hello.guild_id == .Some(update.guild_id)
+    assert hello.user is .Some(user) && user.id.value == 8
+    assert update.stickers[1].id.value == 22 && update.stickers[1].format_type == 90 && e.json == json
+    e.json = r#"{"guild_id":"7","stickers":[]}"#
+    assert e.guild_stickers_update()?.get()?.stickers.is_empty()
+}
+
+test "expression updates skip unrelated events and reject missing lists and malformed IDs" {
+    let e = Event { shard: 0, name: "UNKNOWN", json: "not JSON" }
+    assert e.guild_emojis_update()?.is_none() && e.guild_stickers_update()?.is_none()
+    e.name = "GUILD_EMOJIS_UPDATE"
+    for json in [r#"{"guild_id":"7"}"#, r#"{"emojis":[]}"#, r#"{"guild_id":"7","emojis":[{"id":"bad","name":"wave"}]}"#] {
+        e.json = json.clone()
+        assert (try e.guild_emojis_update()) is .Err(Error { reason: "unreadable event payload" })
+        assert e.json == json
+    }
+    e.name = "GUILD_STICKERS_UPDATE"
+    for json in [r#"{"guild_id":"7"}"#, r#"{"guild_id":"bad","stickers":[]}"#, r#"{"guild_id":"7","stickers":[{}]}"#] {
+        e.json = json.clone()
+        assert (try e.guild_stickers_update()) is .Err(Error { reason: "unreadable event payload" })
+        assert e.json == json
+    }
+}

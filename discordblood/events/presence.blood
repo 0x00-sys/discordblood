@@ -13,3 +13,18 @@ pub struct PresenceUpdate {
 pub fn Event.presence_update(e: Event) -> Option<PresenceUpdate> fails { Error } {
     e.decode<PresenceUpdate>("PRESENCE_UPDATE")?
 }
+
+@derive(std.Json)
+pub struct LegacyPresence {
+    pub guild_id: Option<Id> = .None,
+    pub user: User,
+    pub status: str = "",
+    pub activities: Vec<RichActivity> = [],
+    pub client_status: Map<str, str> = Map.new(),
+    /// Unix milliseconds when the user went idle.
+    pub since: Option<u64> = .None,
+}
+
+pub fn Event.presences_replace(e: Event) -> Option<Vec<LegacyPresence>> fails { Error } {
+    e.decode<Vec<LegacyPresence>>("PRESENCES_REPLACE")?
+}
