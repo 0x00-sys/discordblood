@@ -20,7 +20,9 @@ pub fn Bot.edit_webhook_message_with_files(
 ) -> Message needs { Io } fails { Error } {
     let path = webhook_edit_path(b, webhook, token, message, edit, thread_id)?
     check_message_edit(edit, files, !keep.is_empty())?
-    let payload = UploadEdit { message: edit_payload(edit, true), attachments: upload_attachments(keep, files)? }
+    if edit.attachments.is_some() { fail Error { reason: "use keep instead of attachments when uploading files" } }
+    let payload = edit_payload(edit, true)
+    payload.attachments = .Some(upload_attachments(keep, files)?)
     b.upload_webhook_message(.Patch, path, std.json.encode(payload), files)?
 }
 

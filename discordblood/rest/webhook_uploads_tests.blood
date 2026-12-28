@@ -103,6 +103,8 @@ test "webhook uploads reject invalid attachments and webhook fields before sendi
         let edit = MessageEdit {}
         assert (try b.execute_webhook_with_files(id, token, data, [])).is_err()
         assert (try b.edit_webhook_message_with_files(id, token, id, edit, [id], [])).is_err()
+        let conflict = MessageEdit { attachments: .Some([]) }
+        assert (try b.edit_webhook_message_with_files(id, token, id, conflict, [], files)) is .Err(Error { reason: "use keep instead of attachments when uploading files" })
         assert (try b.execute_webhook_with_files(id, token, data, Vec.filled(11, file.clone()))).is_err()
         assert (try b.edit_webhook_message_with_files(id, token, id, edit, [id], Vec.filled(10, file))).is_err()
         assert (try b.edit_webhook_message_with_files(id, token, id, edit, [id, id], files)).is_err()
