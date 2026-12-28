@@ -1,0 +1,31 @@
+Package {
+    name: "discordvoice"
+    toolchain: "0.0.25"
+    deps: [
+        Dep {
+            name: "discordblood"
+            source: .Git { url: "https://github.com/0x00-sys/discordblood", branch: "main", path: "discordblood" }
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+        }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "db_modes", "db_packet", "db_create", "db_destroy", "db_peer", "db_ssrc",
+            "db_reply", "db_package", "db_external", "db_proposals", "db_commit",
+            "db_epoch", "db_prepare", "db_execute", "db_encrypt", "db_decrypt",
+            "daveMaxSupportedProtocolVersion"
+        ]
+        common: Link {
+            c_sources: ["dave.c", "transport.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-I/usr/local/include"]
+            libs: ["dave", "sodium"]
+            ld_flags: ["-L/usr/local/lib"]
+        }
+    }
+}

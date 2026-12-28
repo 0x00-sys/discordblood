@@ -1,0 +1,45 @@
+namespace discordvoice
+
+priv fn exercise_mode(mode: str) needs { NativeVoice } {
+    let session = discordblood.VoiceTransportSession.new(SodiumTransport { modes: sodium_modes() }, 1)
+    defer session.close()
+    assert session.receive("{\"op\":2,\"d\":{\"ip\":\"127.0.0.1\",\"port\":5000,\"ssrc\":234,\"modes\":[\"$mode\"]}}") is .Discover { .. }
+    assert session.discovered(std.sys.SocketAddr.localhost(1234)) is .Send(_)
+    let key = "[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]"
+    assert session.receive("{\"op\":4,\"d\":{\"mode\":\"$mode\",\"secret_key\":$key,\"dave_protocol_version\":1}}") is .Described { .. }
+    for i in 0..2 {
+        let .Some(wire) = session.seal_with(7, 42, b"opus", { mut b, n, h, data => packet(b, true, n, h, data) }) else {
+            assert false
+            return
+        }
+        assert wire.len() == 36 && std.bytes.load_u32_be(wire, 32) == i.to_u32()
+        // discordgo a23b69d, encryptVoicePacket with nonce counter 1.
+        if i == 1 {
+            let expected = if mode == discordblood.VOICE_AES {
+                "807800070000002a000000ea2b46b8d97536531b62d3c9ae3ff349c4140a248700000001"
+            } else {
+                "807800070000002a000000ea66d7245339f4f1374262bee123de755f3b846b2d00000001"
+            }
+            assert std.enc.hex_str(wire) == expected
+        }
+        for index in [2u64, 12, 31, 35, 36] {
+            if index < 36 { wire[index] ^= 1 }
+            let .Some(parsed) = discordblood.VoiceRtpPacket.parse(wire) else { assert false; return }
+            let decoded = session.open_with(parsed, { mut b, n, h, data => packet(b, false, n, h, data) })
+            if index == 36 {
+                assert decoded is .Some(bytes) && bytes[..].eq(b"opus")
+            } else {
+                assert decoded.is_none()
+                wire[index] ^= 1
+            }
+        }
+    }
+}
+
+test "authenticated RTP rejects altered headers, ciphertext, tags and counters" {
+    provide { NativeVoice } {
+        assert sodium_modes().xchacha20_poly1305
+        exercise_mode(discordblood.VOICE_XCHACHA)
+        if sodium_modes().aes256_gcm { exercise_mode(discordblood.VOICE_AES) }
+    }
+}

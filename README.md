@@ -187,7 +187,9 @@ Keep the `issuance` field on credentials from the bot. `VoiceSetup.connect` and 
 
 For a send-only bot, omit the receive queue. Set `self_deaf: true` in the `VoiceJoinRequest` you pass to `bot.request_voice_join`. Use `discordblood.VoiceOpusQueues.new(true)` to create only the send queue. With these queues, `VoiceOpusReceiver.read` returns `.Closed` without reading a UDP packet.
 
-Your app must supply a DAVE implementation for key exchange and frame encryption. It must also supply a verified AEAD backend that supports XChaCha20-Poly1305 for RTP packets. `VoiceTransportSession` prefers `aead_aes256_gcm_rtpsize` when both the voice server and your backend support it. Otherwise it selects `aead_xchacha20_poly1305_rtpsize` if offered.
+For encrypted Opus, see the [optional voice package](native/README.md). It uses Discord's libdave and libsodium. The core library needs neither. The voice package has been tested on Linux x86-64 with local peers. Live Discord audio remains unverified.
+
+If you provide your own backends, supply DAVE for key exchange and frame encryption and an AEAD backend with XChaCha20-Poly1305 for RTP packets. `VoiceTransportSession` prefers `aead_aes256_gcm_rtpsize` when both the voice server and your backend support it. Otherwise it selects `aead_xchacha20_poly1305_rtpsize` if offered.
 
 Blood 0.0.25 allows native calls in callbacks. Use `bot.join_with_driver`, `next_driven_event` and `resume_with_driver` with the same [DAVE callback](discordblood/voice/driver.blood). Use `send_with` and `read_with` for media. For a server change or move, call `session.replace_with_driver` on both updates. Keep the current connection until it closes and use the new connection when returned. Both paths require owned backend state (`std.Storable`) so a backend cannot keep a borrowed packet.
 

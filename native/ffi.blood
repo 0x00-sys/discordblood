@@ -1,0 +1,25 @@
+namespace discordvoice
+
+@repr(transparent)
+@derive(Copy)
+priv struct DaveHandle { priv raw: u64 }
+
+pub shareable extern service NativeVoice {
+    priv fn modes() -> i32 = "db_modes"
+    priv fn packet(seal: bool, key: [u8], nonce: [u8], header: [u8], data: [u8], mut out: [u8]) -> bool = "db_packet"
+    priv fn version() -> u16 = "daveMaxSupportedProtocolVersion"
+    priv fn create(user: u64, channel: u64) -> Option<DaveHandle> = "db_create"
+    priv fn destroy(s: DaveHandle) = "db_destroy"
+    priv fn peer(s: DaveHandle, id: u64, add: bool) -> bool = "db_peer"
+    priv fn ssrc(s: DaveHandle, id: u32) = "db_ssrc"
+    priv fn reply(s: DaveHandle, mut out: [u8]) -> bool = "db_reply"
+    priv fn key_package(s: DaveHandle, version: u16) -> i64 = "db_package"
+    priv fn external_sender(s: DaveHandle, data: [u8]) -> bool = "db_external"
+    priv fn proposals(s: DaveHandle, data: [u8]) -> i64 = "db_proposals"
+    priv fn commit(s: DaveHandle, welcome: bool, data: [u8]) -> i32 = "db_commit"
+    priv fn epoch(s: DaveHandle, version: u16) -> bool = "db_epoch"
+    priv fn prepare(s: DaveHandle, id: u16, version: u16) -> bool = "db_prepare"
+    priv fn execute(s: DaveHandle, id: u16) -> bool = "db_execute"
+    priv fn encrypt(s: DaveHandle, ssrc: u32, data: [u8], mut out: [u8]) -> u64 = "db_encrypt"
+    priv fn decrypt(s: DaveHandle, user: u64, data: [u8], mut out: [u8]) -> u64 = "db_decrypt"
+}

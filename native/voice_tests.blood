@@ -1,0 +1,21 @@
+namespace discordvoice
+
+test "native join waits for the requested credentials and rejects an expired deadline" {
+    provide { NativeVoice, std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let bot = discordblood.Bot.new("fake", discordblood.Options { intents: discordblood.INTENT_GUILD_VOICE_STATES })
+        defer bot.close()
+        let request = discordblood.VoiceJoinRequest {
+            guild_id: discordblood.Id { value: 4194304 }, channel_id: discordblood.Id { value: 7 },
+        }
+        bot.request_voice_join(request)?
+        let spoke = false
+        let result = join(bot, request, std.sys.Clock.now() + 1_000_000_000, { _ => spoke = true })?
+        if move result is .Some(voice) { voice.close(); assert false }
+        match try join(bot, request, 0, { _ => spoke = true }) {
+            .Err(e) => assert e.reason == "voice join timed out",
+            .Ok(.Some(voice)) => { voice.close(); assert false },
+            .Ok(.None) => assert false,
+        }
+        assert !spoke
+    }
+}

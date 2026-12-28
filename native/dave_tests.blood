@@ -1,0 +1,25 @@
+namespace discordvoice
+
+test "libdave uses fresh MLS packages, ignores stale commits and gates audio until execute" {
+    provide { NativeVoice } {
+        assert NativeVoice.create(0, 7).is_none() && NativeVoice.create(9, 0).is_none()
+        let .Some(handle) = NativeVoice.create(9, 7) else { assert false; return }
+        defer NativeVoice.destroy(handle)
+        let b = DaveState { handle, version: NativeVoice.version() }
+        defer discordblood.VoiceDaveBackend.close(move b)
+        assert drive(mut b, .Local(42)) is .Accepted
+        assert drive(mut b, .Join(discordblood.Id { value: 8 })) is .Accepted
+        assert drive(mut b, .KeyPackage(0)) is .Failed
+        let .Reply(first) = drive(mut b, .KeyPackage(1)) else { assert false; return }
+        let .Reply(second) = drive(mut b, .KeyPackage(1)) else { assert false; return }
+        assert !first.is_empty() && first != second
+        assert drive(mut b, .Message(.AnnounceCommit { transition_id: 1, commit: b"x" })) is .Ignored
+        assert drive(mut b, .Message(.ExternalSender(b"x"))) is .Failed
+        assert drive(mut b, .Message(.Welcome { transition_id: 1, welcome: b"x" })) is .Failed
+        assert drive(mut b, .Message(.PrepareTransition { transition_id: 1, protocol_version: 1 })) is .Failed
+        assert drive(mut b, .Message(.ExecuteTransition { transition_id: 1 })) is .Failed
+        assert !b.ready && encrypt(b, 42, b"opus").is_none()
+        assert decrypt(handle, discordblood.Id { value: 8 }, b"plain").is_none()
+        assert drive(mut b, .Leave(discordblood.Id { value: 8 })) is .Accepted
+    }
+}
