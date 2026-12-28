@@ -1,0 +1,92 @@
+namespace discordblood
+
+test "application identities encode each external field as one path segment" {
+    assert external_identity_path("CUSTOM/type", "player/one ?#%+") == "CUSTOM%2Ftype/player%2Fone%20%3F%23%25%2B"
+    assert external_identity_path("NONE", "player%one") == "NONE/player%25one"
+}
+
+test "application identities by user can be unlinked with or without a provider ID" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let user = Id { value: 20 }
+        let path = "/api/v10/users/20/application-identities/10"
+        http.ClientStubCtrl.on(.Get, .Target { target: path.clone() }, 200, r#"{"identities":[
+            {"user_id":"20","provider_type":"NEW TYPE","provider_id":"issuer/?#+","provider_issued_user_id":"café +","token":"fake-secret"},
+            {"user_id":"20","provider_type":"NONE","provider_issued_user_id":"player"}
+        ]}"#)
+        http.ClientStubCtrl.on(.Post, .Target { target: "$path/NEW%20TYPE/caf%C3%A9%20%2B/delete" }, 204, "")
+        http.ClientStubCtrl.on(.Post, .Target { target: "$path/NONE/player/delete" }, 204, "")
+        let ids = b.user_application_identities(user, app)?
+        assert ids.len() == 2 && ids[0].user_id == user && ids[0].provider_type == "NEW TYPE"
+        assert ids[0].provider_id == "issuer/?#+" && ids[0].provider_issued_user_id == "café +"
+        assert ids[1].provider_id.is_empty() && !std.json.encode(ids).contains("fake-secret")
+        for identity in ids { b.delete_application_identity(app, identity)? }
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3 && seen[0].body.is_empty()
+        for req in seen { assert req.headers.get("authorization") == .Some("Bot test") }
+        assert seen[1].body is .Json { data } && data == r#"{"provider_id":"issuer/?#+"}"#
+        assert seen[2].body is .Json { data } && data == "{}"
+        let routes = b.limits.with { mut l => l.buckets.keys() }
+        assert routes.len() == 2 && routes.contains("GET /users/:user/application-identities/:app")
+        assert routes.contains("POST /users/:user/application-identities/:app/:provider/:external/delete")
+    }
+}
+
+test "application identities by external ID encode the optional query and return empty matches" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let path = "/api/v10/applications/10/application-identities/NEW%20TYPE/player%2Bone"
+        let query = "provider_id=issuer%2F%3F%23%2B%26%3D%25"
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?$query" }, 200, r#"{"identities":[
+            {"user_id":"42","provider_type":"NEW TYPE","provider_issued_user_id":"player+one","provider_id":"issuer/?#+&=%"}
+        ]}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: path }, 200, r#"{"identities":[]}"#)
+        let ids = b.application_identities(app, "NEW TYPE", "player+one", "issuer/?#+&=%")?
+        assert ids.len() == 1 && ids[0].user_id.value == 42 && ids[0].provider_id == "issuer/?#+&=%"
+        assert b.application_identities(app, "NEW TYPE", "player+one")?.is_empty()
+        for req in http.ClientStubCtrl.requests() {
+            assert req.body.is_empty() && req.headers.get("authorization") == .Some("Bot test")
+        }
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["GET /applications/:app/application-identities/:provider/:external"]
+    }
+}
+
+test "application identities reject unsafe provider and user IDs before HTTP" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        for bad in ["", ".", "..", "a/../b", "a/./b", "%2e%2E", "%2F", "a\\b", "x\r\n", "a／b"] {
+            assert (try b.application_identities(app, bad, "user")).is_err()
+            let identity = ApplicationIdentity {
+                user_id: Id { value: 20 }, provider_type: "CUSTOM", provider_issued_user_id: bad.clone(),
+            }
+            assert (try b.delete_application_identity(app, identity)).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "application identity errors keep credentials, identifiers and response bodies private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let user = Id { value: 20 }
+        let path = "/api/v10/users/20/application-identities/10"
+        http.ClientStubCtrl.on_get(path, 200, r#"{"secret":"fake-secret"}"#)
+        http.ClientStubCtrl.on_get("/api/v10/applications/10/application-identities/CUSTOM/private", 200,
+            r#"{"identities":[{"user_id":"fake-secret","provider_type":"CUSTOM","provider_issued_user_id":"private"}]}"#)
+        http.ClientStubCtrl.on_post("$path/CUSTOM/private/delete", 403, r#"{"code":50001,"message":"fake-secret"}"#)
+        assert (try b.user_application_identities(user, app)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.application_identities(app, "CUSTOM", "private")) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        let identity = ApplicationIdentity { user_id: user, provider_type: "CUSTOM", provider_issued_user_id: "private" }
+        assert (try b.delete_application_identity(app, identity)) is .Err(Error {
+            reason: "Discord returned HTTP 403 (code 50001)", status: .Some(403), code: .Some(50001),
+        })
+    }
+}
