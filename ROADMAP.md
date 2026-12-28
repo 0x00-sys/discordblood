@@ -142,7 +142,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Create, sync, edit and delete templates
 - [ ] Read and update onboarding prompts and default channels
 - [ ] Read and edit welcome screens, including clearing fields
-- [ ] Read new member home settings and handle an empty response
+- [x] Read new member home settings and handle an empty response
 - [x] List and delete integrations
 - [ ] Preview and start a member prune for 1 to 30 days
 - [ ] Set and clear incident restrictions on invites and direct messages
