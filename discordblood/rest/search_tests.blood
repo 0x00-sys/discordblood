@@ -1,0 +1,63 @@
+namespace discordblood
+
+@derive(Copy, std.Json)
+priv struct SearchCount { total_results: u64 }
+
+test "message and thread searches return indexing progress without replaying the request" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on(.Get, .Target { target: "/api/v10/guilds/10/messages/search?content=a%20b" }, 202,
+            r#"{"message":"Try again later","code":110000,"documents_indexed":7,"retry_after":2}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "/api/v10/channels/20/threads/search" }, 202,
+            r#"{"message":"Index not yet available","code":110000,"documents_indexed":0,"retry_after":0}"#)
+        let messages = b.search<SearchCount>(.GuildMessages(Id { value: 10 }), "content=a%20b")?
+        assert messages is .Indexing(p) && p.message == "Try again later" && p.code == 110000 &&
+            p.documents_indexed == 7 && p.retry_after == 2
+        let threads = b.search<ArchivedThreads>(.ChannelThreads(Id { value: 20 }))?
+        assert threads is .Indexing(p) && p.documents_indexed == 0 && p.retry_after == 0
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && seen[0].body == .Empty && seen[1].body == .Empty
+        assert seen[0].headers.get("authorization") == .Some("Bot test")
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.contains("GET /guilds/10/messages/search")
+        assert routes.contains("GET /channels/20/threads/search")
+    }
+}
+
+test "indexed searches decode the requested page type even when there are no matches" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/messages/search", 200,
+            r#"{"total_results":3,"documents_indexed":7,"doing_deep_historical_index":true,"messages":[]}"#)
+        http.ClientStubCtrl.on_get("/api/v10/channels/20/threads/search", 200,
+            r#"{"threads":[],"members":[],"has_more":false,"total_results":0}"#)
+        assert b.search<SearchCount>(.GuildMessages(Id { value: 10 }))? is .Ready(page) && page.total_results == 3
+        let threads = b.search<ArchivedThreads>(.ChannelThreads(Id { value: 20 }))?
+        assert threads is .Ready(page) && page.threads.is_empty() && !page.has_more
+    }
+}
+
+test "malformed search replies and HTTP errors keep the response body private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let path = "/api/v10/guilds/10/messages/search"
+        let target = SearchTarget.GuildMessages(Id { value: 10 })
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?offset=1" }, 202, "null")
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?offset=2" }, 202,
+            r#"{"message":"secret","code":110000,"documents_indexed":7,"total_results":0}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?offset=3" }, 200, "null")
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?offset=4" }, 400, r#"{"message":"secret","code":50035}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?offset=5" }, 201, r#"{"total_results":0}"#)
+        for offset in 1..=2 {
+            let result = try b.search<SearchCount>(target, "offset=$offset")
+            assert result is .Err(Error { reason: "unreadable Discord response (HTTP 202)" })
+        }
+        assert (try b.search<SearchCount>(target, "offset=3")) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.search<SearchCount>(target, "offset=4")) is .Err(Error { reason: "Discord returned HTTP 400 (code 50035)" })
+        assert (try b.search<SearchCount>(target, "offset=5")) is .Err(Error { reason: "Discord returned HTTP 201" })
+        assert http.ClientStubCtrl.request_count() == 5
+    }
+}
