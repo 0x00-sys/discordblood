@@ -80,7 +80,9 @@ pub fn Bot.guild_onboarding(b: Bot, guild: Id) -> GuildOnboarding needs { Io } f
     b.request(.Get, path, "GET $path", "")?.decode<GuildOnboarding>()?
 }
 
-pub fn Bot.edit_guild_onboarding(b: Bot, guild: Id, edit: GuildOnboardingEdit) -> GuildOnboarding needs { Io } fails { Error } {
+pub fn Bot.edit_guild_onboarding(
+    b: Bot, guild: Id, edit: GuildOnboardingEdit, audit_reason: str = "",
+) -> GuildOnboarding needs { Io } fails { Error } {
     if edit.mode is .Some(mode) && mode > ONBOARDING_ADVANCED { fail Error { reason: "invalid onboarding mode" } }
     if edit.default_channel_ids is .Some(ids) && ids.len() > 500 {
         fail Error { reason: "onboarding allows at most 500 default channels" }
@@ -90,7 +92,8 @@ pub fn Bot.edit_guild_onboarding(b: Bot, guild: Id, edit: GuildOnboardingEdit) -
         for prompt in prompts { prompt.check()? }
     }
     let path = "/guilds/$guild/onboarding"
-    b.request(.Put, path, "PUT $path", std.json.encode(edit))?.decode<GuildOnboarding>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Put, path, "PUT $path", std.json.encode(edit), options)?.decode<GuildOnboarding>()?
 }
 
 priv fn OnboardingPromptEdit.check(prompt: OnboardingPromptEdit) fails { Error } {

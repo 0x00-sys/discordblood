@@ -43,7 +43,8 @@ pub fn Bot.integrations(b: Bot, guild: Id) -> Vec<Integration> needs { Io } fail
 }
 
 /// Discord also deletes associated webhooks and kicks the associated bot.
-pub fn Bot.delete_integration(b: Bot, guild: Id, integration: Id) needs { Io } fails { Error } {
+pub fn Bot.delete_integration(b: Bot, guild: Id, integration: Id, audit_reason: str = "") needs { Io } fails { Error } {
     let path = "/guilds/$guild/integrations"
-    let _ = b.request(.Delete, "$path/$integration", "DELETE $path/:integration", "")?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Delete, "$path/$integration", "DELETE $path/:integration", "", options)?
 }

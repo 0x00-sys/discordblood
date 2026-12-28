@@ -33,9 +33,10 @@ test "guild onboarding edits distinguish omitted fields from empty lists, false 
             r#"{"guild_id":"10","enabled":false,"default_channel_ids":[],"prompts":[]}"#)
         let config = b.edit_guild_onboarding(Id { value: 10 }, GuildOnboardingEdit {
             prompts: .Some([]), default_channel_ids: .Some([]), enabled: .Some(false), mode: .Some(ONBOARDING_DEFAULT),
-        })?
+        }, "reset prompts")?
         assert !config.enabled && config.prompts.is_empty() && config.mode == ONBOARDING_DEFAULT
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("reset%20prompts")
         assert seen[0].body == .Json { data: r#"{"prompts":[],"default_channel_ids":[],"enabled":false,"mode":0}"# }
         assert seen[0].headers.get("authorization") == .Some("Bot test")
         assert b.limits.with { mut l => l.buckets.contains("PUT /guilds/10/onboarding") }
