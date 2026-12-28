@@ -64,7 +64,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 
 - [x] Optional message cache, off by default, with a size limit and partial updates
 - [x] Servers, channels, threads and roles within the same cache limit
-- [ ] Users, members and member chunks within the same cache limit
+- [x] Users, members and member chunks within the same cache limit
 
 ## Voice
 
