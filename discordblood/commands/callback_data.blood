@@ -27,7 +27,7 @@ pub struct InteractionCallbackResource {
 pub struct CallbackActivityInstance { pub id: str }
 
 pub fn Bot.respond_with_callback(b: Bot, i: Interaction, data: MessageSend) -> InteractionCallbackResponse needs { Io } fails { Error } {
-    callback_data(b, i, 4, response_message(data)?)?
+    callback_data(b, i, 4, response_message(data, [], b.options.allowed_mentions)?)?
 }
 
 pub fn Bot.defer_reply_with_callback(b: Bot, i: Interaction, ephemeral: bool) -> InteractionCallbackResponse needs { Io } fails { Error } {
@@ -42,7 +42,7 @@ pub fn Bot.defer_update_with_callback(b: Bot, i: Interaction) -> InteractionCall
 pub fn Bot.update_component_message_with_callback(
     b: Bot, i: Interaction, edit: MessageEdit,
 ) -> InteractionCallbackResponse needs { Io } fails { Error } {
-    callback_data(b, i, 7, component_update_data(i, edit)?)?
+    callback_data(b, i, 7, component_update_data(i, edit, b.options.allowed_mentions)?)?
 }
 
 pub fn Bot.autocomplete_with_callback(
