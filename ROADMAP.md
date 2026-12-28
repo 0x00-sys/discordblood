@@ -80,7 +80,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Decode stage and scheduled event changes, including attendance
 - [x] Decode emoji, sticker and soundboard changes
 - [x] Decode channel pin updates
-- [ ] Decode session resumes and legacy presence replacements
+- [x] Decode session resumes and legacy presence replacements
 - [ ] Use the library's typed decoders for every event counted in the benchmark
 
 ### Models and permissions
