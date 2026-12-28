@@ -1,0 +1,25 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct User {
+    pub id: Id,
+    pub username: str = "",
+    pub discriminator: str = "0",
+    pub global_name: Option<str> = .None,
+    pub avatar: Option<str> = .None,
+    pub banner: Option<str> = .None,
+    pub accent_color: Option<u64> = .None,
+    pub bot: bool = false,
+    pub system: bool = false,
+    pub public_flags: u64 = 0,
+    pub flags: u64 = 0,
+    pub premium_type: u64 = 0,
+    pub locale: Option<str> = .None,
+}
+
+pub fn User.display_name(user: User) -> str {
+    if user.global_name is .Some(name) && !name.is_empty() { return name.clone() }
+    user.username.clone()
+}
+
+pub fn User.mention(user: User) -> str { "<@${user.id}>" }

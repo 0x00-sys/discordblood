@@ -1,0 +1,7 @@
+namespace discordblood
+
+test "role permissions keep decimal bits beyond the machine word" {
+    let role = std.json.decode<Role>(r#"{"id":"5","permissions":"18446744073709551616","colors":{"primary_color":1,"secondary_color":null}}"#)?
+    assert role.permissions == "18446744073709551616" && role.mention() == "<@&5>"
+    assert role.colors is .Some(colors) && colors.primary_color == 1 && colors.secondary_color.is_none()
+}

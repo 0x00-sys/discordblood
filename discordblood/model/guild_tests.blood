@@ -1,0 +1,10 @@
+namespace discordblood
+
+test "unavailable guilds and new features decode" {
+    let down = std.json.decode<Guild>(r#"{"id":"1","unavailable":true}"#)?
+    assert down.unavailable && down.owner_id.is_none()
+    let guild = std.json.decode<Guild>(r#"{"id":"1","features":["NEW"],"roles":[{"id":"2"}],"members":[{"user":{"id":"3"}}],"channels":[{"id":"4","type":0}]}"#)?
+    assert guild.features == ["NEW"] && guild.roles[0].id.value == 2
+    assert guild.members[0].user is .Some(user) && user.id.value == 3
+    assert guild.channels[0].id.value == 4
+}

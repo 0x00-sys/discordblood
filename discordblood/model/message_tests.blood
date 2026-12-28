@@ -1,0 +1,11 @@
+namespace discordblood
+
+test "messages keep unknown types and components alongside partial member data" {
+    let message = std.json.decode<Message>(r#"{"id":"1","channel_id":"2","type":999,"author":{"id":"3","username":"alice"},"member":{"nick":"Ali"},"components":[{"type":99,"future":true}],"attachments":[{"id":"4","filename":"a","width":null}],"new":{}}"#)?
+    assert message.kind == 999 && message.content.is_empty()
+    assert message.components == r#"[{"type":99,"future":true}]"#
+    assert message.author_name() == "Ali" && message.attachments[0].width.is_none()
+    message.member = .None
+    assert message.author_name() == "alice"
+    assert (try std.json.decode<Message>(r#"{"id":"1"}"#)).is_err()
+}

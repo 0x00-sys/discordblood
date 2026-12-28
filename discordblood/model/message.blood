@@ -1,0 +1,62 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct Message {
+    pub id: Id,
+    pub channel_id: Id,
+    pub guild_id: Option<Id> = .None,
+    @std.Json(rename: "type")
+    pub kind: u64 = 0,
+    pub author: Option<User> = .None,
+    pub member: Option<Member> = .None,
+    pub content: str = "",
+    pub timestamp: str = "",
+    pub edited_timestamp: Option<str> = .None,
+    pub tts: bool = false,
+    pub mention_everyone: bool = false,
+    pub mentions: Vec<User> = [],
+    pub mention_roles: Vec<Id> = [],
+    pub attachments: Vec<Attachment> = [],
+    pub pinned: bool = false,
+    pub flags: u64 = 0,
+    pub webhook_id: Option<Id> = .None,
+    pub application_id: Option<Id> = .None,
+    pub message_reference: Option<MessageReference> = .None,
+    @std.Json(raw: true)
+    pub components: str = "[]",
+    @std.Json(raw: true)
+    pub embeds: str = "[]",
+}
+
+@derive(std.Json)
+pub struct MessageReference {
+    @std.Json(rename: "type")
+    pub kind: u64 = 0,
+    pub message_id: Option<Id> = .None,
+    pub channel_id: Option<Id> = .None,
+    pub guild_id: Option<Id> = .None,
+    pub fail_if_not_exists: bool = true,
+}
+
+@derive(std.Json)
+pub struct Attachment {
+    pub id: Id,
+    pub filename: str,
+    pub title: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub content_type: Option<str> = .None,
+    pub size: u64 = 0,
+    pub url: str = "",
+    pub proxy_url: str = "",
+    pub height: Option<u64> = .None,
+    pub width: Option<u64> = .None,
+    pub ephemeral: bool = false,
+    pub duration_secs: Option<f64> = .None,
+    pub waveform: Option<str> = .None,
+    pub flags: u64 = 0,
+}
+
+pub fn Message.author_name(message: Message) -> str {
+    if message.member is .Some(member) && member.nick is .Some(nick) && !nick.is_empty() { return nick.clone() }
+    if message.author is .Some(author) { author.display_name() } else { "" }
+}

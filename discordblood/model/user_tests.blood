@@ -1,0 +1,9 @@
+namespace discordblood
+
+test "display name falls back to username" {
+    let user = std.json.decode<User>(r#"{"id":"7","username":"casey","global_name":null,"avatar":null,"future":{}}"#)?
+    assert user.display_name() == "casey" && user.mention() == "<@7>"
+    user.global_name = .Some("Casey")
+    assert user.display_name() == "Casey"
+    assert (try std.json.decode<User>("{}")).is_err()
+}

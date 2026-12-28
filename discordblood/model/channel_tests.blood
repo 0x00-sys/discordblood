@@ -1,0 +1,8 @@
+namespace discordblood
+
+test "unknown channel and overwrite kinds are readable" {
+    let channel = std.json.decode<Channel>(r#"{"id":"2","type":300,"name":null,"parent_id":null,"permission_overwrites":[{"id":"7","type":3,"allow":"4","deny":"0"}]}"#)?
+    assert channel.kind == 300 && channel.mention() == "<#2>"
+    assert channel.name.is_none() && channel.permission_overwrites[0].kind == 3
+    assert std.json.Cursor.new(std.json.encode(channel)).field("type")?.as_u64()? == 300
+}

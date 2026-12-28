@@ -36,7 +36,9 @@ Dep {
 - Events: a bounded queue and a fixed number of workers
 - REST: sending messages, interaction replies, any other request by path, rate limits
 
-Events are raw JSON for now. There is no cache, no voice and no typed API yet. See the [roadmap](ROADMAP.md).
+Decode the payloads you need with `std.json.decode<discordblood.Message>(event.json)?`. The [models](discordblood/model) also include `User`, `Member`, `Role`, `Guild` (server) and `Channel`. Numeric kinds keep unknown values. The original JSON stays on the event.
+
+See the [roadmap](ROADMAP.md) for what is still missing.
 
 ## Benchmarks
 
