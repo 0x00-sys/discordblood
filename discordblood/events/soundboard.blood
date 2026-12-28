@@ -1,0 +1,11 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct SoundboardSoundsEvent {
+    pub guild_id: Id,
+    pub soundboard_sounds: Vec<SoundboardSound>,
+}
+
+pub fn Event.soundboard_sounds(e: Event) -> Option<SoundboardSoundsEvent> fails { Error } {
+    e.decode<SoundboardSoundsEvent>("SOUNDBOARD_SOUNDS")?
+}
