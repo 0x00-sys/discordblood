@@ -1,0 +1,108 @@
+namespace discordblood
+
+priv const BOTH_MODES: str = r#"["aead_xchacha20_poly1305_rtpsize","aead_aes256_gcm_rtpsize"]"#
+priv const VOICE_TEST_KEY: str = "[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,255]"
+
+priv fn voice_ready(modes: str) -> str {
+    "{\"op\":2,\"d\":{\"ip\":\"192.0.2.1\",\"port\":5000,\"ssrc\":4294967295,\"modes\":$modes}}"
+}
+
+priv fn voice_description(mode: str, key: str = VOICE_TEST_KEY, version: u16 = 1) -> str {
+    "{\"op\":4,\"d\":{\"mode\":\"$mode\",\"secret_key\":$key,\"dave_protocol_version\":$version}}"
+}
+
+priv fn selected_transport() -> VoiceTransport {
+    let t = VoiceTransport.new(VoiceModes { xchacha20_poly1305: true }, 1)
+    assert t.receive(voice_ready(BOTH_MODES)) is .Discover { .. }
+    assert t.discovered(std.sys.SocketAddr.localhost(1234)) is .Send(_)
+    t
+}
+
+test "voice transport prefers supported AES and sends the discovered address once across resumes" {
+    let t = VoiceTransport.new(VoiceModes { xchacha20_poly1305: true, aes256_gcm: true }, 1)
+    let server = std.sys.SocketAddr.parse("192.0.2.1:5000")?
+    assert t.receive(voice_ready(BOTH_MODES)) == .Discover { server, ssrc: 4294967295 }
+    let addr = std.sys.SocketAddr.parse("[2001:db8::1]:65535")?
+    assert t.discovered(addr) == .Send(r#"{"op":1,"d":{"protocol":"udp","data":{"address":"2001:db8::1","port":65535,"mode":"aead_aes256_gcm_rtpsize"}}}"#)
+    assert t.discovered(addr) == .Nothing
+    assert t.receive(r#"{"op":9,"d":null}"#) == .Nothing
+    assert t.discovered(addr) == .Nothing
+    assert t.receive(voice_description(VOICE_AES)) == .Described { dave_version: 1 }
+    assert t.receive(r#"{"op":9,"d":null}"#) == .Nothing
+    assert t.discovered(addr) == .Nothing
+    assert t.phase is .Confirmed(_)
+}
+
+test "voice transport uses XChaCha when either side lacks AES" {
+    for aes in [true, false] {
+        let t = VoiceTransport.new(VoiceModes { xchacha20_poly1305: true, aes256_gcm: aes }, 1)
+        let modes = if aes { r#"["unknown","aead_xchacha20_poly1305_rtpsize"]"# } else { BOTH_MODES }
+        assert t.receive(voice_ready(modes)) is .Discover { .. }
+        assert t.discovered(std.sys.SocketAddr.localhost(1234)) == .Send(r#"{"op":1,"d":{"protocol":"udp","data":{"address":"127.0.0.1","port":1234,"mode":"aead_xchacha20_poly1305_rtpsize"}}}"#)
+        assert t.receive(voice_description(VOICE_XCHACHA)) == .Described { dave_version: 1 }
+        let .Confirmed(key) = t.phase else { fail std.Malformed { at: 0 } }
+        assert key.eq_bytes(std.json.decode<Vec<u8>>(VOICE_TEST_KEY)?)
+    }
+}
+
+test "voice transport refuses missing local support and unsupported offers" {
+    for aes in [false, true] {
+        let t = VoiceTransport.new(VoiceModes { aes256_gcm: aes })
+        assert t.receive(voice_ready(BOTH_MODES)) is .Rejoin { .. }
+    }
+    for modes in ["[]", "null", "[1]", r#"["xsalsa20_poly1305","aead_aes256_gcm"]"#, r#"["aead_aes256_gcm_rtpsize"]"#] {
+        let t = VoiceTransport.new(VoiceModes { xchacha20_poly1305: true })
+        assert t.receive(voice_ready(modes)) is .Rejoin { .. }
+        assert t.receive(voice_ready(BOTH_MODES)) is .Rejoin { .. }
+        assert t.discovered(std.sys.SocketAddr.localhost(1234)) is .Rejoin { .. }
+    }
+}
+
+test "voice transport rejects malformed ready and out of order handshakes" {
+    let ready = voice_ready(BOTH_MODES)
+    for frame in ["{", ready.replace("192.0.2.1", "invalid"), ready.replace("5000", "0"),
+                  ready.replace("4294967295", "0"), ready.replace("4294967295", "4294967296"), voice_description(VOICE_XCHACHA)] {
+        let t = VoiceTransport.new(VoiceModes { xchacha20_poly1305: true }, 1)
+        assert t.receive(frame) is .Rejoin { .. }
+    }
+    let t = VoiceTransport.new(VoiceModes { xchacha20_poly1305: true }, 1)
+    assert t.receive(ready) is .Discover { .. }
+    assert t.receive(voice_description(VOICE_XCHACHA)) is .Rejoin { .. }
+    let other = VoiceTransport.new(VoiceModes { xchacha20_poly1305: true })
+    assert other.receive(ready) is .Discover { .. }
+    assert other.discovered(std.sys.SocketAddr.localhost(0)) is .Rejoin { .. }
+}
+
+test "voice transport requires exactly 32 byte values and never echoes a bad description" {
+    for key in ["null", "[]", "\"private\"", VOICE_TEST_KEY.replace(",255", ""), VOICE_TEST_KEY.replace("255", "255,0"),
+                VOICE_TEST_KEY.replace("255", "-1"), VOICE_TEST_KEY.replace("255", "256"),
+                VOICE_TEST_KEY.replace("255", "1.5"), VOICE_TEST_KEY.replace("255", "\"255\"")] {
+        let t = selected_transport()
+        let result = t.receive(voice_description(VOICE_XCHACHA, key))
+        assert result is .Rejoin { .. }
+        assert !std.text.show(result).contains(key)
+        assert t.receive(voice_description(VOICE_XCHACHA)) is .Rejoin { .. }
+    }
+}
+
+test "voice transport rejects a different mode or an unsupported DAVE version" {
+    for frame in [voice_description(VOICE_AES), voice_description("private"), voice_description(VOICE_XCHACHA, VOICE_TEST_KEY, 2),
+                  r#"{"op":4,"d":{}}"#, voice_description(VOICE_XCHACHA).replace("\"mode\":", "\"mode\":\"bad\",\"mode\":")] {
+        let t = selected_transport()
+        let result = t.receive(frame)
+        assert result is .Rejoin { .. }
+        assert !std.text.show(result).contains("private")
+        assert t.phase is .Failed
+    }
+}
+
+test "voice transport drops the key on a second ready or description and cannot renegotiate" {
+    for frame in [voice_ready(BOTH_MODES), voice_description(VOICE_XCHACHA), voice_description(VOICE_AES), "{"] {
+        let t = selected_transport()
+        assert t.receive(voice_description(VOICE_XCHACHA)) is .Described { .. }
+        assert t.receive(frame) is .Rejoin { .. }
+        assert t.phase is .Failed
+        assert t.mode.is_empty()
+        assert t.discovered(std.sys.SocketAddr.localhost(1234)) is .Rejoin { .. }
+    }
+}
