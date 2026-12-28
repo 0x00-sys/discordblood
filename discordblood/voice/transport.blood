@@ -35,7 +35,7 @@ pub enum VoiceTransportStep {
 }
 
 @derive(std.Json)
-priv struct VoiceReady { ip: str, port: u16, ssrc: u32, modes: Vec<str> }
+priv struct VoiceTransportReady { ip: str, port: u16, ssrc: u32, modes: Vec<str> }
 
 @derive(std.Json)
 priv struct VoiceDescription { mode: str, secret_key: Vec<u8>, dave_protocol_version: u16 = 0 }
@@ -58,12 +58,13 @@ pub fn VoiceTransport.receive(mut t: VoiceTransport, text: str) -> VoiceTranspor
     match f.op {
         2 => {
             if !(t.phase is .Waiting) { return t.reject("duplicate voice ready") }
-            let ready = std.json.decode<VoiceReady>(f.d) catch {
+            let ready = std.json.decode<VoiceTransportReady>(f.d) catch {
                 std.json.Bad { .. } => return t.reject("unreadable voice ready")
             }
             let server = std.sys.SocketAddr.parse_ip(ready.ip, ready.port) catch {
                 std.Malformed { .. } => return t.reject("invalid voice server address")
             }
+            if ready.ssrc == 0 { return t.reject("invalid voice SSRC") }
             if ready.port == 0 { return t.reject("invalid voice server port") }
             if !t.supported.xchacha20_poly1305 { return t.reject("voice requires XChaCha20-Poly1305") }
             if t.supported.aes256_gcm && ready.modes.contains(VOICE_AES) {

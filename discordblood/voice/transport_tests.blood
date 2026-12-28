@@ -61,7 +61,7 @@ test "voice transport refuses missing local support and unsupported offers" {
 test "voice transport rejects malformed ready and out of order handshakes" {
     let ready = voice_ready(BOTH_MODES)
     for frame in ["{", ready.replace("192.0.2.1", "invalid"), ready.replace("5000", "0"),
-                  ready.replace("4294967295", "4294967296"), voice_description(VOICE_XCHACHA)] {
+                  ready.replace("4294967295", "0"), ready.replace("4294967295", "4294967296"), voice_description(VOICE_XCHACHA)] {
         let t = VoiceTransport.new(VoiceModes { xchacha20_poly1305: true }, 1)
         assert t.receive(frame) is .Rejoin { .. }
     }
