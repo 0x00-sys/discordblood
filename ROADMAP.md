@@ -4,10 +4,10 @@ One item is about one pull request. Split an item if it gets large. The order ca
 
 ## Base
 
-- [ ] Say why a connection failed. Today `Bot.run` retries in silence.
+- [x] Say why a connection failed before retrying.
 - [x] IDs as their own type, with the creation time
 - [x] Models for users, members, roles, servers, channels and messages
-- [ ] Typed events, with unknown events and values kept instead of failing
+- [x] Typed events, with unknown events and values kept instead of failing
 - [x] Intents by name
 - [x] Handle events in batches
 - [ ] An option to handle events of one channel in order
@@ -68,7 +68,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Request a join and wait for both voice state and voice server updates, in either order
 - [ ] Time out a pending join without cancelling a newer one
 - [ ] Connect to Voice Gateway v8 and advertise the supported DAVE version
-- [ ] Send heartbeats with the last sequence number and detect missed replies
+- [x] Send heartbeats with the last sequence number and detect missed replies
 - [x] Discover the public IP address and port over UDP
 - [ ] Select the transport mode once per session and check the session description
 - [ ] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`
