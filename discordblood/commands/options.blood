@@ -1,0 +1,73 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct InteractionOption {
+    pub name: str,
+    @std.Json(rename: "type")
+    pub kind: u64,
+    @std.Json(rename: "value", raw: true)
+    pub raw_value: str = "null",
+    pub options: Vec<InteractionOption> = [],
+    pub focused: bool = false,
+}
+
+pub enum InteractionValue {
+    Subcommand,
+    Group,
+    String(str),
+    Integer(i64),
+    Boolean(bool),
+    User(Id),
+    Channel(Id),
+    Role(Id),
+    Mentionable(Id),
+    Number(f64),
+    Attachment(Id),
+    Unknown,
+}
+
+pub fn InteractionOption.value(o: InteractionOption) -> InteractionValue fails { Error } {
+    try {
+        match o.kind {
+            1 => .Subcommand,
+            2 => .Group,
+            3 => .String(std.json.decode<str>(o.raw_value)?),
+            4 => .Integer(std.json.decode<i64>(o.raw_value)?),
+            5 => .Boolean(std.json.decode<bool>(o.raw_value)?),
+            6 => .User(std.json.decode<Id>(o.raw_value)?),
+            7 => .Channel(std.json.decode<Id>(o.raw_value)?),
+            8 => .Role(std.json.decode<Id>(o.raw_value)?),
+            9 => .Mentionable(std.json.decode<Id>(o.raw_value)?),
+            10 => .Number(std.json.decode<f64>(o.raw_value)?),
+            11 => .Attachment(std.json.decode<Id>(o.raw_value)?),
+            _ => .Unknown,
+        }
+    } catch { _ => fail Error { reason: "unreadable interaction option" } }
+}
+
+pub fn InteractionCommand.option(c: InteractionCommand, name: str) -> Option<view InteractionOption> {
+    find_option(c.options, name)
+}
+
+pub fn InteractionOption.option(o: InteractionOption, name: str) -> Option<view InteractionOption> {
+    find_option(o.options, name)
+}
+
+priv fn find_option(options: Vec<InteractionOption>, name: str) -> Option<view InteractionOption> {
+    for i in 0..options.len() {
+        if options[i].name == name { return options.get_view(i) }
+    }
+    .None
+}
+
+pub fn InteractionCommand.focused_option(c: InteractionCommand) -> Option<view InteractionOption> {
+    find_focused(c.options)
+}
+
+priv fn find_focused(options: Vec<InteractionOption>) -> Option<view InteractionOption> {
+    for i in 0..options.len() {
+        if options[i].focused { return options.get_view(i) }
+        if find_focused(options[i].options) is .Some(focused) { return .Some(focused) }
+    }
+    .None
+}
