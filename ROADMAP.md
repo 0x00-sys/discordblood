@@ -288,7 +288,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [ ] Cancel in-flight handshakes and UDP discovery on close
 - [ ] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
 - [ ] Apply the voice message size limit during resume and back off after repeated oversized messages
-- [ ] Send UDP keepalives and recover from write failures only if the socket is still current
+- [x] Send UDP keepalives and recover from write failures only if the socket is still current
 - [ ] Replace a pending WebSocket resume with one fresh join on UDP failure
 - [ ] Ignore stale events, retries and teardown from a previous connection or join
 - [ ] Restore active voice connections after a shard reconnect with the latest channel, mute and deaf settings
