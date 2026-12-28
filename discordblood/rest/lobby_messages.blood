@@ -1,0 +1,47 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct LobbyMessage {
+    pub id: Id,
+    @std.Json(rename: "type") pub kind: u64,
+    pub content: str,
+    pub lobby_id: Id,
+    pub channel_id: Id,
+    pub author: User,
+    pub lobby_member: Option<LobbyMessageMember> = .None,
+    pub metadata: Option<Map<str, str>> = .None,
+    pub moderation_metadata: Option<Map<str, str>> = .None,
+    pub flags: u64,
+    pub application_id: Id,
+}
+
+@derive(std.Json)
+pub struct LobbyMessageMember {
+    pub additional_name: str,
+}
+
+@derive(std.Json)
+pub struct LobbyMessageSend {
+    pub content: str,
+    @std.Json(omit_empty) pub metadata: std.FieldPatch<Map<str, str>> = .Unchanged,
+    @std.Json(omit_empty) pub flags: Option<u64> = .None,
+}
+
+/// Requires a lobby member's access token with the sdk.social_layer scope.
+pub fn Bot.send_lobby_message(
+    b: Bot, lobby: Id, token: std.Redacted<str>, data: LobbyMessageSend,
+) -> LobbyMessage needs { Io } fails { Error } {
+    if data.content.is_empty() { fail Error { reason: "a lobby message needs content" } }
+    let path = "/lobbies/$lobby/messages"
+    bearer_request(b, token, .Post, path, "POST /lobbies/:lobby/messages", std.json.encode(data))?.decode<LobbyMessage>()?
+}
+
+/// Requires a lobby member's sdk.social_layer token. A limit of 0 uses Discord's default of 50.
+pub fn Bot.lobby_messages(
+    b: Bot, lobby: Id, token: std.Redacted<str>, limit: u64 = 0,
+) -> Vec<LobbyMessage> needs { Io } fails { Error } {
+    if limit > 200 { fail Error { reason: "a page holds at most 200 lobby messages" } }
+    let path = "/lobbies/$lobby/messages"
+    if limit != 0 { path.push("?limit=$limit") }
+    bearer_request(b, token, .Get, path, "GET /lobbies/:lobby/messages")?.decode<Vec<LobbyMessage>>()?
+}

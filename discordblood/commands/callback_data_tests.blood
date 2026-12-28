@@ -1,0 +1,125 @@
+namespace discordblood
+
+priv const CALLBACK_TARGET: str = "/api/v10/interactions/11/fake.token/callback?with_response=true"
+
+test "a reply requests its callback message without bot authorization or a second request" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on(.Post, .Target { target: CALLBACK_TARGET }, 200, r#"{
+            "interaction":{"id":"11","type":2,"response_message_id":"9007199254740993",
+                "response_message_loading":false,"response_message_ephemeral":true},
+            "resource":{"type":4,"message":{"id":"9007199254740993","channel_id":"9","content":"@everyone","flags":64}}
+        }"#)
+        let data = MessageSend { content: "@everyone", flags: .Some(MESSAGE_EPHEMERAL) }
+        let result = b.respond_with_callback(reply_interaction()?, data)?
+        assert result.interaction.id.value == 11 && result.interaction.kind == 2
+        assert result.interaction.response_message_loading == .Some(false)
+        assert result.interaction.response_message_ephemeral == .Some(true)
+        let resource = result.resource.get()?
+        assert resource.kind == 4 && resource.activity_instance.is_none()
+        let message = resource.message.get()?
+        assert message.id.value == 9007199254740993 && result.interaction.response_message_id == .Some(message.id)
+        assert message.content == "@everyone" && message.flags == MESSAGE_EPHEMERAL
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1 && seen[0].headers.get("authorization").is_none()
+        assert seen[0].body == .Json { data: r#"{"type":4,"data":{"allowed_mentions":{"parse":[],"replied_user":false},"content":"@everyone","flags":64}}"# }
+        assert b.limits.with({ mut l => l.buckets.len() == 0 })
+    }
+}
+
+test "deferred replies can return loading metadata without a resource" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on(.Post, .Target { target: CALLBACK_TARGET }, 200,
+            r#"{"interaction":{"id":"11","type":2,"response_message_loading":true}}"#)
+        let result = b.defer_reply_with_callback(reply_interaction()?, true)?
+        assert result.resource.is_none() && result.interaction.response_message_id.is_none()
+        assert result.interaction.response_message_loading == .Some(true)
+        assert result.interaction.response_message_ephemeral.is_none()
+        assert http.ClientStubCtrl.requests()[0].body == .Json { data: r#"{"type":5,"data":{"flags":64}}"# }
+    }
+}
+
+test "component callbacks keep v2 flags when returning the edited message" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = read_interaction(r#"{"id":"11","application_id":"22","token":"fake.token","type":3,
+            "message":{"id":"4","channel_id":"3","flags":32836},"data":{"custom_id":"go","component_type":2}}"#)?
+        http.ClientStubCtrl.on(.Post, .Target { target: CALLBACK_TARGET }, 200, r#"{
+            "interaction":{"id":"11","type":3},
+            "resource":{"type":7,"message":{"id":"4","channel_id":"3","flags":32772,"components":[{"type":10,"content":"Updated"}]}}
+        }"#)
+        assert (try b.update_component_message_with_callback(i, MessageEdit { content: .Some("legacy") })).is_err()
+        let edit = MessageEdit { components_v2: .Some([v2_text("Updated")]) }
+        let resource = b.update_component_message_with_callback(i, edit)?.resource.get()?
+        assert resource.kind == 7 && resource.message.get()?.components == r#"[{"type":10,"content":"Updated"}]"#
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1
+        let .Json { data } = seen[0].body else { assert false; return }
+        assert data.contains(r#""type":7"#) && data.contains(r#""flags":32772"#)
+    }
+}
+
+test "deferred updates, autocomplete and modals can request callback metadata" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let button = read_interaction(r#"{"id":"11","application_id":"22","token":"fake.token","type":3,"data":{"custom_id":"go","component_type":2}}"#)?
+        let focus = autocomplete_interaction(r#"[{"type":3,"name":"title","value":"b","focused":true}]"#)?
+        focus.id = Id { value: 12 }
+        let modal = Modal { custom_id: "form", title: "Title", components: [.TextDisplay(ModalTextDisplay { content: "Hi" })] }
+        http.ClientStubCtrl.on(.Post, .Target { target: CALLBACK_TARGET }, 200, r#"{"interaction":{"id":"11","type":3}}"#)
+        http.ClientStubCtrl.on(.Post, .Target { target: "/api/v10/interactions/12/fake.token/callback?with_response=true" },
+            200, r#"{"interaction":{"id":"12","type":4}}"#)
+        assert b.defer_update_with_callback(button)?.resource.is_none()
+        assert b.autocomplete_with_callback(focus, [])?.interaction.kind == 4
+        assert b.open_modal_with_callback(button, modal)?.interaction.kind == 3
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3
+        assert seen[0].body == .Json { data: r#"{"type":6}"# }
+        assert seen[1].body == .Json { data: r#"{"type":8,"data":{"choices":[]}}"# }
+        assert seen[2].body == .Json { data: r#"{"type":9,"data":{"custom_id":"form","title":"Title","components":[{"type":10,"content":"Hi"}]}}"# }
+    }
+}
+
+test "callback resources keep Activity instance strings and unknown type numbers" {
+    let activity = std.json.decode<InteractionCallbackResponse>(r#"{
+        "interaction":{"id":"11","type":2,"activity_instance_id":"abc:123"},
+        "resource":{"type":12,"activity_instance":{"id":"abc:123"}}
+    }"#)?
+    assert activity.interaction.activity_instance_id == .Some("abc:123")
+    let resource = activity.resource.get()?
+    assert resource.kind == 12 && resource.activity_instance.get()?.id == "abc:123" && resource.message.is_none()
+    let future = std.json.decode<InteractionCallbackResponse>(r#"{"interaction":{"id":"11","type":91},"resource":{"type":92,"new_field":true}}"#)?
+    assert future.interaction.kind == 91 && future.resource.get()?.kind == 92
+}
+
+test "callback validation rejects bad requests before sending and errors omit tokens" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        assert (try b.respond_with_callback(i, MessageSend {})).is_err()
+        assert (try b.defer_update_with_callback(i)).is_err()
+        assert (try b.update_component_message_with_callback(i, MessageEdit {})).is_err()
+        assert (try b.autocomplete_with_callback(i, [])).is_err()
+        i.kind = 5
+        let modal = Modal { custom_id: "form", title: "Title", components: [.TextDisplay(ModalTextDisplay { content: "Hi" })] }
+        assert (try b.open_modal_with_callback(i, modal)).is_err()
+        i.token = std.Redacted.new("fake?token")
+        assert (try b.defer_reply_with_callback(i, false)) is .Err(Error { reason: "invalid Discord API path" })
+        assert http.ClientStubCtrl.request_count() == 0
+        let command = reply_interaction()?
+        http.ClientStubCtrl.on(.Post, .Target { target: CALLBACK_TARGET }, 200, r#"{"token":"fake.token"}"#)
+        assert (try b.defer_reply_with_callback(command, false)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        command.id = Id { value: 12 }
+        http.ClientStubCtrl.on(.Post, .Target { target: "/api/v10/interactions/12/fake.token/callback?with_response=true" },
+            400, r#"{"code":50035,"message":"fake.token"}"#)
+        let .Err(err) = try b.defer_reply_with_callback(command, false) else { assert false; return }
+        assert err.status == .Some(400) && err.code == .Some(50035)
+        assert err.reason == "Discord returned HTTP 400 (code 50035)"
+    }
+}

@@ -1,0 +1,66 @@
+namespace discordblood
+
+/// Received in presence updates. Use Activity to set the bot's presence.
+@derive(std.Json)
+pub struct RichActivity {
+    pub name: str,
+    @std.Json(rename: "type")
+    pub kind: u64,
+    pub url: Option<str> = .None,
+    /// Unix time in milliseconds.
+    pub created_at: Option<i64> = .None,
+    pub timestamps: Option<ActivityTimestamps> = .None,
+    pub application_id: Option<Id> = .None,
+    pub status_display_type: Option<u64> = .None,
+    pub details: Option<str> = .None,
+    pub details_url: Option<str> = .None,
+    pub state: Option<str> = .None,
+    pub state_url: Option<str> = .None,
+    pub emoji: Option<ActivityEmoji> = .None,
+    pub party: Option<ActivityParty> = .None,
+    pub assets: Option<ActivityAssets> = .None,
+    pub secrets: Option<ActivitySecrets> = .None,
+    pub instance: Option<bool> = .None,
+    pub flags: u64 = 0,
+    pub buttons: Vec<str> = [],
+}
+
+/// Both times are Unix milliseconds.
+@derive(Copy, std.Json)
+pub struct ActivityTimestamps {
+    pub start: Option<i64> = .None,
+    pub end: Option<i64> = .None,
+}
+
+@derive(std.Json)
+pub struct ActivityEmoji {
+    pub name: str,
+    pub id: Option<Id> = .None,
+    pub animated: bool = false,
+}
+
+@derive(std.Json)
+pub struct ActivityParty {
+    pub id: Option<str> = .None,
+    /// Current size followed by maximum size, or empty when omitted.
+    pub size: Vec<u64> = [],
+}
+
+@derive(std.Json)
+pub struct ActivityAssets {
+    pub large_image: Option<str> = .None,
+    pub large_text: Option<str> = .None,
+    pub large_url: Option<str> = .None,
+    pub small_image: Option<str> = .None,
+    pub small_text: Option<str> = .None,
+    pub small_url: Option<str> = .None,
+    pub invite_cover_image: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct ActivitySecrets {
+    pub join: Option<str> = .None,
+    pub spectate: Option<str> = .None,
+    @std.Json(rename: "match")
+    pub match_secret: Option<str> = .None,
+}

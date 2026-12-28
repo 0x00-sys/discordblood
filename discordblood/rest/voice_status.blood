@@ -1,0 +1,14 @@
+namespace discordblood
+
+@derive(std.Json)
+priv struct VoiceChannelStatus { status: Option<str> }
+
+/// Pass .None to clear the status.
+pub fn Bot.set_voice_channel_status(b: Bot, channel: Id, status: Option<str>) needs { Io } fails { Error } {
+    if status is .Some(text) && text.char_count() > 500 {
+        fail Error { reason: "voice channel status exceeds 500 characters" }
+    }
+    let path = "/channels/$channel/voice-status"
+    let body = VoiceChannelStatus { status: status.clone() }
+    let _ = b.request(.Put, path, "PUT $path", std.json.encode(body))?
+}
