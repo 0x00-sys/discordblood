@@ -1,0 +1,161 @@
+namespace discordblood
+
+test "join request filters and cursors share a guild route with the default page" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let path = "/api/v10/guilds/10/requests"
+        let empty = r#"{"total":0,"guild_join_requests":[]}"#
+        http.ClientStubCtrl.on(.Get, .Target { target: path.clone() }, 200, r#"{"total":2,"guild_join_requests":[{
+            "id":"30","guild_id":"10","user_id":"20","created_at":"2026-07-12T10:00:00Z",
+            "reviewed_at":null,"application_status":"SUBMITTED","rejection_reason":null,
+            "user":{"id":"20","username":"Sam"},"actioned_by_user":null,"form_responses":null
+        }]}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?status=SUBMITTED&limit=100&before=30&after=5" }, 200, empty)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?status=STARTED" }, 200, empty)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?status=APPROVED" }, 200, empty)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?status=REJECTED&limit=1" }, 200, empty)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?after=30" }, 200, empty)
+
+        let page = b.join_requests(guild)?
+        assert page.total == 2 && page.requests.len() == 1
+        let r = page.requests[0]
+        assert r.id.value == 30 && r.guild_id == guild && r.user_id.value == 20
+        assert r.user is .Some(user) && user.username == "Sam"
+        assert r.created_at == "2026-07-12T10:00:00Z" && r.application_status == .Some("SUBMITTED")
+        assert r.reviewed_at.is_none() && r.rejection_reason.is_none()
+        assert r.actioned_by_user.is_none() && r.form_responses.is_none()
+        let filter = JoinRequestPage {
+            status: .Some(.Submitted), limit: .Some(100), before: .Some(r.id), after: .Some(Id { value: 5 }),
+        }
+        let filtered = b.join_requests(guild, filter)?
+        assert filtered.total == 0 && filtered.requests.is_empty()
+        assert b.join_requests(guild, JoinRequestPage { status: .Some(.Started) })?.requests.is_empty()
+        assert b.join_requests(guild, JoinRequestPage { status: .Some(.Approved) })?.requests.is_empty()
+        assert b.join_requests(guild, JoinRequestPage { status: .Some(.Rejected), limit: .Some(1) })?.requests.is_empty()
+        assert b.join_requests(guild, JoinRequestPage { after: .Some(r.id) })?.requests.is_empty()
+        for request in http.ClientStubCtrl.requests() {
+            assert request.body == .Empty && request.headers.get("authorization") == .Some("Bot test")
+        }
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes == ["GET /guilds/10/requests"]
+    }
+}
+
+test "join request forms keep typed answers, unanswered fields and unknown field data" {
+    let reply = Reply { status: 200, body: r#"{
+        "id":"30","guild_id":"10","user_id":"20","created_at":"2026-07-12T10:00:00Z",
+        "reviewed_at":"2026-07-12T11:00:00Z","actioned_by_user":{"id":"40"},
+        "application_status":"FUTURE","rejection_reason":null,"user":null,
+        "form_responses":[
+            {"choices":["One","Two"],"response":0,"field_type":"MULTIPLE_CHOICE","label":"Pick","required":true},
+            {"field_type":"TERMS","description":"Rules","values":["Be kind"],"response":false},
+            {"field_type":"PARAGRAPH","placeholder":"Details","response":"About me"},
+            {"field_type":"TEXT_INPUT","response":"Sam"},
+            {"field_type":"TEXT_INPUT"},
+            {"field_type":"NEW","response":{"answer":123}}
+        ]
+    }"# }
+    let r = reply.decode<JoinRequest>()?
+    assert r.reviewed_at == .Some("2026-07-12T11:00:00Z") && r.application_status == .Some("FUTURE")
+    assert r.actioned_by_user is .Some(user) && user.id.value == 40
+    let .Some(fields) = r.form_responses else { assert false; return }
+    assert fields.len() == 6
+    let .MultipleChoice(choice) = fields[0] else { assert false; return }
+    assert choice.choices == ["One", "Two"] && choice.response == .Some(0)
+    assert choice.question.required && choice.question.label == "Pick"
+    let .Terms(terms) = fields[1] else { assert false; return }
+    assert terms.values == ["Be kind"] && terms.question.description == "Rules" && terms.response == .Some(false)
+    assert fields[2] is .Paragraph(p) && p.placeholder == "Details" && p.response == .Some("About me")
+    assert fields[3] is .TextInput(t) && t.response == .Some("Sam")
+    assert fields[4] is .TextInput(blank) && blank.response.is_none()
+    assert fields[5] is .Unknown { field_type: "NEW", .. }
+    assert std.json.encode(fields[5]) == r#"{"field_type":"NEW","response":{"answer":123}}"#
+    let copy = std.json.decode<JoinRequest>(std.json.encode(r))?
+    assert copy.form_responses is .Some(answers) && answers.len() == 6
+}
+
+test "join request decisions send only the chosen action and rejection reason" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let path = "/api/v10/guilds/10/requests"
+        http.ClientStubCtrl.on_patch("$path/30", 200, r#"{"id":"30","guild_id":"10","user_id":"20",
+            "created_at":"2026-07-12T10:00:00Z","application_status":"APPROVED"}"#)
+        http.ClientStubCtrl.on_patch("$path/31", 200, r#"{"id":"31","guild_id":"10","user_id":"21",
+            "created_at":"2026-07-12T10:00:00Z","application_status":"REJECTED","rejection_reason":"Missing \"name\""}"#)
+        for id in 32..=33 {
+            http.ClientStubCtrl.on_patch("$path/$id", 200, r#"{"id":"32","guild_id":"10","user_id":"22",
+                "created_at":"2026-07-12T10:00:00Z","reviewed_at":null,"application_status":null,
+                "rejection_reason":null,"user":null,"actioned_by_user":null,"form_responses":null}"#)
+        }
+        let approved = b.approve_join_request(guild, Id { value: 30 })?
+        assert approved.application_status == .Some("APPROVED")
+        let rejected = b.reject_join_request(guild, Id { value: 31 }, .Set("Missing \"name\""))?
+        assert rejected.application_status == .Some("REJECTED") && rejected.rejection_reason == .Some("Missing \"name\"")
+        let cleared = b.reject_join_request(guild, Id { value: 32 }, .Clear)?
+        assert cleared.application_status.is_none() && cleared.rejection_reason.is_none() && cleared.user.is_none()
+        let _ = b.reject_join_request(guild, Id { value: 33 })?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 4
+        assert seen[0].body == .Json { data: r#"{"action":"APPROVED"}"# }
+        assert seen[1].body == .Json { data: r#"{"action":"REJECTED","rejection_reason":"Missing \"name\""}"# }
+        assert seen[2].body == .Json { data: r#"{"action":"REJECTED","rejection_reason":null}"# }
+        assert seen[3].body == .Json { data: r#"{"action":"REJECTED"}"# }
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes == ["PATCH /guilds/10/requests/:request"]
+    }
+}
+
+test "join request limits and reason lengths are checked before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let id = Id { value: 30 }
+        assert (try b.join_requests(guild, JoinRequestPage { limit: .Some(0) })).is_err()
+        assert (try b.join_requests(guild, JoinRequestPage { limit: .Some(101) })).is_err()
+        assert (try b.reject_join_request(guild, id, .Set(std.text.repeat("é", 161)))).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_patch("/api/v10/guilds/10/requests/30", 200,
+            r#"{"id":"30","guild_id":"10","user_id":"20","created_at":"2026-07-12T10:00:00Z"}"#)
+        let _ = b.reject_join_request(guild, id, .Set(std.text.repeat("é", 160)))?
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "join requests reject malformed lists and answers without exposing the body" {
+    for body in [
+        "{", "null", r#"{"total":0}"#, r#"{"total":0,"guild_join_requests":null}"#,
+        r#"{"total":1,"guild_join_requests":[null]}"#, r#"{"total":1,"guild_join_requests":[{}]}"#,
+        r#"{"total":1,"guild_join_requests":[{"id":"30","guild_id":"10","user_id":"20",
+            "created_at":"2026-07-12T10:00:00Z","form_responses":[{"field_type":"TERMS","values":[],"response":"secret"}]}]}"#,
+    ] {
+        let reply = Reply { status: 200, body: body.clone() }
+        assert (try reply.decode<JoinRequests>()) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+    }
+    for body in [
+        "null", "{}", r#"{"field_type":"MULTIPLE_CHOICE","choices":[],"response":"bad"}"#,
+        r#"{"field_type":"TEXT_INPUT","response":false}"#, r#"{"field_type":"PARAGRAPH","response":12}"#,
+        r#"{"field_type":"TERMS","response":true}"#, r#"{"field_type":"MULTIPLE_CHOICE","response":0}"#,
+    ] {
+        assert (try std.json.decode<JoinFormResponse>(body)).is_err()
+    }
+}
+
+test "join request HTTP and decision errors do not include private answers" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let path = "/api/v10/guilds/10/requests"
+        http.ClientStubCtrl.on_get(path, 403, r#"{"code":50013,"message":"secret"}"#)
+        http.ClientStubCtrl.on_patch("$path/30", 400, r#"{"code":50035,"message":"secret"}"#)
+        http.ClientStubCtrl.on_patch("$path/31", 200, "null")
+        assert (try b.join_requests(guild)) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+        assert (try b.approve_join_request(guild, Id { value: 30 })) is .Err(Error { reason: "Discord returned HTTP 400 (code 50035)" })
+        assert (try b.reject_join_request(guild, Id { value: 31 })) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+    }
+}

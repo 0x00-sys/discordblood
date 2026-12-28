@@ -1,0 +1,114 @@
+namespace discordblood
+
+test "voice leave replaces a queued join even when the shard has picked it up" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES, queue: 1 })
+        defer b.close()
+        let r = voice_request()
+        let s = Session.new(1, 2, 0)
+        voice_dispatch(b, "READY", r#"{"user":{"id":"9"}}"#)
+        b.request_voice_join(r)?
+        let .Some(old) = b.requests.with({ mut q => next_query(q, s, 0) }) else { assert false; return }
+        b.request_voice_leave(r.guild_id)?
+        b.request_voice_leave(r.guild_id)?
+        b.requests.with { mut q => assert q.joins.is_empty() && q.pending.len() == 1 }
+        assert (try b.request_voice_join(r)).is_err()
+        std.sys.Clock.Test.advance(std.time.nanos(11 * SECOND))
+        b.requests.with { mut q =>
+            query_sent(mut q, old, std.sys.Clock.now())
+            assert q.joins.is_empty() && q.pending.len() == 1
+            assert next_query(q, Session.new(0, 2, 0), 11 * SECOND).is_none()
+            let .Some(leave) = next_query(q, s, 11 * SECOND) else { assert false; return }
+            assert leave.frame == r#"{"op":4,"d":{"guild_id":"4194304","channel_id":null,"self_mute":true,"self_deaf":true}}"#
+            query_sent(mut q, leave, std.sys.Clock.now())
+            assert q.pending.is_empty()
+        }
+        b.request_voice_join(r)?
+    }
+}
+
+test "voice leave cancels sent joins and works after credentials have been taken" {
+    provide { std.sys.Clock.Fixed } {
+        for stage in ["sent", "state", "server", "ready", "taken"] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES, queue: 1 })
+            defer b.close()
+            let guild = voice_request().guild_id
+            start_voice_join(b)?
+            if stage == "state" || stage == "ready" || stage == "taken" { voice_state(b) }
+            if stage == "server" || stage == "ready" || stage == "taken" { voice_server(b) }
+            if stage == "taken" { assert b.take_voice_credentials(guild).is_some() }
+            b.request_voice_leave(guild)?
+            voice_server(b)
+            voice_state(b)
+            assert b.take_voice_credentials(guild).is_none()
+            b.requests.with { mut q =>
+                assert q.joins.is_empty() && q.pending.len() == 1
+                assert q.pending[0].guild == guild && q.pending[0].kind is .VoiceLeave(_)
+            }
+        }
+    }
+}
+
+test "old voice writes cannot acknowledge a new join or leave" {
+    provide { std.sys.Clock.Fixed } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES, queue: 2 })
+        defer b.close()
+        let r = voice_request()
+        let s = Session.new(1, 2, 0)
+        voice_dispatch(b, "READY", r#"{"user":{"id":"9"}}"#)
+        b.request_voice_join(r)?
+        let .Some(old) = b.requests.with({ mut q => next_query(q, s, 0) }) else { assert false; return }
+        b.request_voice_leave(r.guild_id)?
+        b.request_voice_join(r)?
+        let .Some(leave) = b.requests.with({ mut q => next_query(q, s, 0) }) else { assert false; return }
+        assert leave.kind is .VoiceLeave(_)
+        b.requests.with { mut q =>
+            query_sent(mut q, old, 0)
+            query_sent(mut q, leave, 0)
+        }
+        voice_state(b)
+        voice_server(b)
+        assert b.take_voice_credentials(r.guild_id).is_none()
+        b.requests.with { mut q =>
+            let .Some(join) = next_query(q, s, 0) else { assert false; return }
+            assert join.frame == old.frame && join.kind != old.kind
+            query_sent(mut q, join, 0)
+        }
+        voice_server(b)
+        assert b.take_voice_credentials(r.guild_id).is_none()
+        voice_state(b)
+        assert b.take_voice_credentials(r.guild_id).is_some()
+        b.request_voice_leave(r.guild_id)?
+        b.request_voice_join(r)?
+        b.request_voice_leave(r.guild_id)?
+        b.requests.with { mut q =>
+            query_sent(mut q, leave, 0)
+            assert q.joins.is_empty() && q.pending.len() == 1
+            assert q.pending[0].kind is .VoiceLeave(_) && q.pending[0].kind != leave.kind
+        }
+    }
+}
+
+test "voice leave preserves other requests and keeps a sent join if the queue is full" {
+    provide { std.sys.Clock.Fixed } {
+        let b = Bot.new("test", Options { intents: INTENTS_ALL, queue: 2 })
+        defer b.close()
+        let r = voice_request()
+        let other = Id { value: 10 }
+        assert (try b.request_voice_leave(Id { value: 0 })).is_err()
+        start_voice_join(b)?
+        b.request_members(MemberRequest { guild_id: r.guild_id, filter: .All })?
+        b.request_voice_join(VoiceJoinRequest { guild_id: other, ..r })?
+        assert (try b.request_voice_leave(r.guild_id)).is_err()
+        voice_state(b)
+        voice_server(b)
+        assert b.take_voice_credentials(r.guild_id).is_some()
+        b.request_voice_leave(other)?
+        b.requests.with { mut q =>
+            assert q.pending.len() == 2 && q.pending[0].kind is .AllMembers
+            assert q.pending[1].guild == other && q.pending[1].kind is .VoiceLeave(_)
+        }
+        b.stop()
+        assert (try b.request_voice_leave(other)).is_err()
+    }
+}

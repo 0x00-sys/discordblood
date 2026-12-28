@@ -1,0 +1,45 @@
+namespace discordblood
+
+test "widget settings read and edit return the server's settings" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let path = "/api/v10/guilds/10/widget"
+        http.ClientStubCtrl.on_get(path, 200, r#"{"enabled":true,"channel_id":"41771983444115456"}"#)
+        http.ClientStubCtrl.on_patch(path, 200, r#"{"enabled":true,"channel_id":null}"#)
+        let before = b.widget_settings(guild)?
+        assert before.enabled && before.channel_id == .Some(Id { value: 41771983444115456 })
+        let after = b.edit_widget_settings(guild, WidgetSettingsEdit { channel_id: .Clear })?
+        assert after.enabled && after.channel_id.is_none()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && seen[0].body.is_empty()
+        assert seen[1].body is .Json { data } && data == r#"{"channel_id":null}"#
+        for request in seen {
+            assert request.headers.get("authorization") == .Some("Bot test")
+        }
+        assert b.limits.with { mut l =>
+            l.buckets.contains("GET /guilds/10/widget") && l.buckets.contains("PATCH /guilds/10/widget")
+        }
+    }
+}
+
+test "widget settings edits preserve false and omit unchanged fields" {
+    assert std.json.encode(WidgetSettingsEdit {}) == "{}"
+    assert std.json.encode(WidgetSettingsEdit { enabled: .Some(false) }) == r#"{"enabled":false}"#
+    let edit = WidgetSettingsEdit { enabled: .Some(true), channel_id: .Set(Id { value: 20 }) }
+    assert std.json.encode(edit) == r#"{"enabled":true,"channel_id":"20"}"#
+}
+
+test "widget settings propagate permission errors and reject malformed replies" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/widget", 403, r#"{"code":50013}"#)
+        http.ClientStubCtrl.on_patch("/api/v10/guilds/10/widget", 200, r#"{"enabled":false,"channel_id":"bad"}"#)
+        assert (try b.widget_settings(guild)) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+        let edit = WidgetSettingsEdit { enabled: .Some(false) }
+        assert (try b.edit_widget_settings(guild, edit)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+    }
+}

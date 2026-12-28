@@ -110,31 +110,6 @@ priv fn is_select(kind: u64) -> bool {
     kind == SELECT_STRING || (kind >= SELECT_USER && kind <= SELECT_CHANNEL)
 }
 
-priv fn check_components(rows: Vec<ActionRow>) fails { Error } {
-    if rows.is_empty() { return }
-    if rows.len() > 5 { fail Error { reason: "a message can have at most 5 action rows" } }
-    let ids = Set.new<u64>()
-    let custom = Set.new<str>()
-    for row in rows {
-        if row.kind != 1 { fail Error { reason: "expected an action row" } }
-        check_component_id(mut ids, row.id)?
-        match row.components {
-            .Buttons(buttons) => {
-                if buttons.is_empty() || buttons.len() > 5 { fail Error { reason: "a button row needs 1 to 5 buttons" } }
-                for button in buttons {
-                    check_component_id(mut ids, button.id)?
-                    check_button(button, mut custom)?
-                }
-            },
-            .Select(menu) => {
-                check_component_id(mut ids, menu.id)?
-                check_custom_id(mut custom, menu.custom_id)?
-                check_select(menu)?
-            },
-        }
-    }
-}
-
 priv fn check_component_id(mut ids: Set<u64>, id: Option<u64>) fails { Error } {
     if id is .Some(n) && n != 0 && (n > 2147483647 || !ids.insert(n)) {
         fail Error { reason: "component IDs must be unique 32-bit integers" }

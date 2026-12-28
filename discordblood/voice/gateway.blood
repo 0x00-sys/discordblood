@@ -3,6 +3,8 @@ namespace discordblood
 pub struct VoiceGateway {
     conn: http.WsConn,
     heartbeat: VoiceHeartbeat,
+    sinks: VoiceSinks,
+    sinks_ready: bool = false,
 }
 
 priv fn voice_gateway_url(endpoint: str) -> Option<str> {
@@ -37,7 +39,8 @@ priv struct VoiceIdentify {
 }
 
 /// Sends Identify. The caller must keep reading for heartbeats. This does not complete a voice join.
-pub fn VoiceGateway.connect(server: Id, user: Id, session_id: str, endpoint: str, token: std.Redacted<str>) -> VoiceGateway
+pub fn VoiceGateway.connect(server: Id, user: Id, session_id: str, endpoint: str, token: std.Redacted<str>,
+    sinks: VoiceSinks = VoiceSinks {}) -> VoiceGateway
     needs { Io } fails { Error } {
     let .Some(url) = voice_gateway_url(endpoint) else { fail Error { reason: "invalid voice gateway endpoint" } }
     if server.value == 0 || user.value == 0 || session_id.is_empty() || token.expose().is_empty() {
@@ -46,10 +49,11 @@ pub fn VoiceGateway.connect(server: Id, user: Id, session_id: str, endpoint: str
     let conn = http.WsConn.connect(url, [], .None, http.WsDialConfig {}) catch {
         err => fail Error { reason: "voice gateway connect failed: ${socket_reason(err)}" },
     }
-    identify_voice(move conn, server, user, session_id, token)?
+    identify_voice(move conn, server, user, session_id, token, sinks)?
 }
 
-priv fn identify_voice(move conn: http.WsConn, server: Id, user: Id, session_id: str, token: std.Redacted<str>) -> VoiceGateway
+priv fn identify_voice(move conn: http.WsConn, server: Id, user: Id, session_id: str, token: std.Redacted<str>,
+    sinks: VoiceSinks) -> VoiceGateway
     needs { Io } fails { Error } {
     let heartbeat = VoiceHeartbeat.new()
     heartbeat.opened(std.sys.Clock.now())
@@ -61,7 +65,22 @@ priv fn identify_voice(move conn: http.WsConn, server: Id, user: Id, session_id:
         conn.abort()
         fail Error { reason: "could not send voice Identify" }
     }
-    VoiceGateway { conn, heartbeat }
+    VoiceGateway { conn, heartbeat, sinks: sinks.clone() }
+}
+
+/// Pass this snapshot to connect to restore the latest settings on a fresh session.
+pub fn VoiceGateway.media_sinks(g: VoiceGateway) -> VoiceSinks { g.sinks.clone() }
+
+/// Before Voice Ready, only the last update is sent when Ready arrives.
+pub fn VoiceGateway.media_sink_wants(mut g: VoiceGateway, wants: VoiceMediaSinkWants) needs { Io } fails { Error } {
+    g.sinks.set(wants)?
+    if g.sinks_ready { g.send_sinks()? }
+}
+
+priv fn VoiceGateway.send_sinks(mut g: VoiceGateway) needs { Io } fails { Error } {
+    if g.sinks.frame is .Some(frame) && !say(mut g.conn, frame) {
+        fail Error { reason: "could not send voice media sink wants" }
+    }
 }
 
 priv fn voice_heartbeat_step(mut conn: http.WsConn, move step: VoiceHeartbeatStep) needs { Io } fails { Error } {
@@ -92,6 +111,15 @@ pub fn VoiceGateway.next_message(mut g: VoiceGateway, deadline: u64) -> Option<h
             .Binary(bytes) => g.heartbeat.receive_binary(bytes),
         }
         voice_heartbeat_step(mut g.conn, move reply)?
+        if !g.sinks_ready && message is .Text(text) {
+            let op = try { std.json.Cursor.new(text).field("op")?.as_u64()? } catch {
+                std.json.Bad { .. } => fail Error { reason: "unreadable voice frame" }
+            }
+            if op == 2 {
+                g.sinks_ready = true
+                g.send_sinks()?
+            }
+        }
         return .Some(move message)
     }
 }

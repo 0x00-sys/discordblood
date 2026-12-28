@@ -73,9 +73,9 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Read message interaction metadata and resolved command targets
 - [ ] Preserve string and integer nonces on incoming messages
 - [ ] Read embed media details, including audio, video and dimensions
-- [ ] Read server incident timestamps for raids, DM spam and restrictions
+- [x] Read server incident timestamps for raids, DM spam and restrictions
 - [x] Read unusual DM activity expiry without rejecting members on malformed dates
-- [ ] Read forum tags, layout and default reactions from channels
+- [x] Read forum tags, layout and default reactions from channels
 - [ ] Decode rich presence activities with timestamps, assets and application IDs
 - [ ] Build avatar URLs with server, user and default avatar fallbacks
 - [ ] Resolve mentions in message text without revealing hidden channels
@@ -100,7 +100,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Autocomplete
 - [x] Buttons and select menus
 - [x] Modals
-- [ ] Components v2
+- [x] Components v2
 
 ## REST
 
@@ -142,15 +142,15 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Create, sync, edit and delete templates
 - [x] Read and update onboarding prompts and default channels
 - [x] Read and edit welcome screens, including clearing fields
-- [ ] Read new member home settings and handle an empty response
+- [x] Read new member home settings and handle an empty response
 - [x] List and delete integrations
-- [ ] Preview and start a member prune for 1 to 30 days
+- [x] Preview and start a member prune for 1 to 30 days
 - [x] Set and clear incident restrictions on invites and direct messages
-- [ ] List, filter, approve and reject join requests
-- [ ] Read public widgets and build widget image URLs
-- [ ] Read and edit widget settings
-- [ ] Get member counts by role
-- [ ] Fetch computed server permissions for a member or role
+- [x] List, filter, approve and reject join requests
+- [x] Read public widgets and build widget image URLs
+- [x] Read and edit widget settings
+- [x] Get member counts by role
+- [x] Fetch computed server permissions for a member or role
 - [ ] Send URL-encoded audit log reasons on supported requests
 
 ### Channels and messages
@@ -261,7 +261,8 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Resume voice and process missed messages while keeping the UDP connection and DAVE session
 - [ ] Start a fresh join if the session has expired
 - [ ] Move channels with a fresh session even if the server address stays the same
-- [ ] Leave the channel and cancel pending joins and reconnects
+- [x] Request a channel leave and cancel pending joins
+- [ ] Cancel voice reconnects when leaving the channel
 - [x] Signal speaking before audio and send five frames of silence before stopping
 - [ ] Encrypt and send Opus frames when DAVE is ready, paced by frame duration
 - [x] Match each audio stream to its speaker and forget it when they leave
@@ -273,7 +274,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the join, speaking,
 Signaling and recovery can use test backends. Secure audio needs a verified RTP backend with XChaCha20-Poly1305 support.
 Keep signaling and routing in discordblood. Leave MLS and frame encryption to an app-supplied DAVE backend.
 
-- [ ] Send Media Sink Wants (op 15) only when configured. Check `any` and each SSRC (0 to 100) and resend the latest settings on fresh sessions
+- [x] Send Media Sink Wants (op 15) only when configured. Check `any` and each SSRC (0 to 100) and resend the latest settings on fresh sessions
 - [x] Let callers combine microphone, soundshare and priority speaking flags
 - [ ] Deliver speaking flags and speaker IDs to handlers without delaying disconnects
 - [ ] Apply voice server updates in order after joining. Disconnect on a null endpoint and wait for its replacement

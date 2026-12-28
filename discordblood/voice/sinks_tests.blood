@@ -1,0 +1,39 @@
+namespace discordblood
+
+test "voice media sink wants leave defaults alone until an explicit empty update" {
+    let s = VoiceSinks.new()
+    assert s.frame.is_none()
+    s.set(VoiceMediaSinkWants {})?
+    assert s.frame == .Some(r#"{"op":15,"d":{"any":0}}"#)
+}
+
+test "voice media sink wants snapshot all SSRCs and replace the previous settings" {
+    let s = VoiceSinks.new()
+    let wants = VoiceMediaSinkWants { any: 100 }
+    wants.ssrcs.insert(2, 0)
+    wants.ssrcs.insert(7, 50)
+    s.set(wants)?
+    wants.ssrcs.insert(2, 100)
+    assert s.frame == .Some(r#"{"op":15,"d":{"2":0,"7":50,"any":100}}"#)
+    let next = VoiceMediaSinkWants {}
+    next.ssrcs.insert(std.u32.MAX, 100)
+    s.set(next)?
+    assert s.frame == .Some(r#"{"op":15,"d":{"4294967295":100,"any":0}}"#)
+}
+
+test "voice media sink wants reject out of range values without changing stored settings" {
+    let s = VoiceSinks.new()
+    let invalid: Vec<i64> = [-1, 101]
+    for bad in invalid {
+        assert (try s.set(VoiceMediaSinkWants { any: bad })).is_err()
+        assert s.frame.is_none()
+    }
+    s.set(VoiceMediaSinkWants { any: 100 })?
+    for bad in invalid {
+        let wants = VoiceMediaSinkWants {}
+        wants.ssrcs.insert(1, 100)
+        wants.ssrcs.insert(2, bad)
+        assert (try s.set(wants)).is_err()
+        assert s.frame == .Some(r#"{"op":15,"d":{"any":100}}"#)
+    }
+}
