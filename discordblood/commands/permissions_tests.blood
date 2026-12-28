@@ -69,3 +69,82 @@ test "command permissions distinguish empty lists, HTTP errors and malformed rep
         assert (try bot.command_permissions(app, guild, Id { value: 31 })) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
     }
 }
+
+test "edit command permissions replaces all overrides or clears them with a bearer token" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("fake-bot", Options { intents: 0 })
+        defer bot.close()
+        let app = Id { value: 10 }
+        let guild = Id { value: 20 }
+        let token = std.Redacted.new("fake-access")
+        let path = "/api/v10/applications/10/guilds/20/commands"
+        let entries = r#"[{"id":"20","type":1,"permission":false},{"id":"9007199254740993","type":2,"permission":true},{"id":"19","type":3,"permission":false}]"#
+        http.ClientStubCtrl.on(.Put, .Target { target: "$path/30/permissions" }, 200,
+            "{\"id\":\"30\",\"application_id\":\"10\",\"guild_id\":\"20\",\"permissions\":$entries}")
+        http.ClientStubCtrl.on_put("$path/31/permissions", 200, r#"{"id":"31","application_id":"10","guild_id":"20","permissions":[]}"#)
+
+        let saved = bot.edit_command_permissions(app, guild, Id { value: 30 }, token, [
+            CommandPermission { id: guild, kind: COMMAND_PERMISSION_ROLE, permission: false },
+            CommandPermission { id: Id { value: 9007199254740993 }, kind: COMMAND_PERMISSION_USER, permission: true },
+            CommandPermission { id: Id { value: 19 }, kind: COMMAND_PERMISSION_CHANNEL, permission: false },
+        ])?
+        assert saved.id.value == 30 && saved.application_id == app && saved.guild_id == guild
+        assert std.json.encode(saved.permissions) == entries
+        assert bot.edit_command_permissions(app, guild, Id { value: 31 }, token, [])?.permissions.is_empty()
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        for request in seen { assert request.headers.get("authorization") == .Some("Bearer fake-access") }
+        assert seen[0].body == .Json { data: "{\"permissions\":$entries}" }
+        assert seen[1].body == .Json { data: r#"{"permissions":[]}"# }
+        let routes = bot.limits.with { mut l => l.buckets.keys() }
+        assert routes.len() == 1 && routes.contains("Bearer PUT /applications/:app/guilds/20/commands/:command/permissions")
+    }
+}
+
+test "edit command permissions accepts 100 overrides and rejects 101 before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("", Options { intents: 0 })
+        defer bot.close()
+        let app = Id { value: 10 }
+        let guild = Id { value: 20 }
+        let command = Id { value: 30 }
+        let token = std.Redacted.new("fake-access")
+        let permissions: Vec<CommandPermission> = []
+        for i in 1..=100 {
+            permissions.push(CommandPermission { id: Id { value: i }, kind: COMMAND_PERMISSION_USER, permission: true })
+        }
+        let entries = std.json.encode(permissions)
+        http.ClientStubCtrl.on_put("/api/v10/applications/10/guilds/20/commands/30/permissions", 200,
+            "{\"id\":\"30\",\"application_id\":\"10\",\"guild_id\":\"20\",\"permissions\":$entries}")
+        assert bot.edit_command_permissions(app, guild, command, token, permissions)?.permissions.len() == 100
+        assert http.ClientStubCtrl.requests()[0].body == .Json { data: "{\"permissions\":$entries}" }
+        permissions.push(CommandPermission { id: Id { value: 101 }, kind: COMMAND_PERMISSION_USER, permission: true })
+        assert (try bot.edit_command_permissions(app, guild, command, token, permissions)).is_err()
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "edit command permissions never falls back to bot credentials or exposes response bodies" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("fake-bot", Options { intents: 0 })
+        defer bot.close()
+        let app = Id { value: 10 }
+        let guild = Id { value: 20 }
+        let command = Id { value: 30 }
+        for bad in ["", "Bearer fake-access", "fake\r\nother"] {
+            assert (try bot.edit_command_permissions(app, guild, command, std.Redacted.new(bad.clone()), [])) is
+                .Err(Error { reason: "invalid OAuth2 access token" })
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        let token = std.Redacted.new("fake-access")
+        let path = "/api/v10/applications/10/guilds/20/commands"
+        http.ClientStubCtrl.on_put("$path/30/permissions", 403, r#"{"code":50013,"message":"fake-access"}"#)
+        http.ClientStubCtrl.on_put("$path/31/permissions", 200, r#"{"id":"fake-access"}"#)
+        assert (try bot.edit_command_permissions(app, guild, command, token, [])) is
+            .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+        assert (try bot.edit_command_permissions(app, guild, Id { value: 31 }, token, [])) is
+            .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
