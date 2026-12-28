@@ -104,6 +104,8 @@ The [models](discordblood/model) include `User`, `Member`, `Role`, `Guild` (serv
 
 Use `bot.request_members(discordblood.MemberRequest { guild_id: guild, filter: .All, nonce: "list" })?` to request every member. Enable the Guild Members intent first. Use `.Users(ids)` or `.Prefix { query: "sam", limit: 10 }` for smaller requests. Match `event.guild_members_chunk()?` by nonce and collect all chunk indexes. Discord limits full lists to one per server every 30 seconds. The bot queues up to `Options.queue` requests and returns an error when full.
 
+Caching is off by default. Set `Options.cache_limit` to a positive record count to share a bounded cache across shards. The oldest entry leaves first. `bot.cached_message(id)` returns a snapshot or `None`. The cache updates before dispatch, so a handler may see a later edit.
+
 See the [roadmap](ROADMAP.md) for what is still missing.
 
 ## Benchmarks

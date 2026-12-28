@@ -169,6 +169,7 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
             .Identify => login_at = .Some(b.login_slot(s.shard % pace)),
             .Dispatch { name, json } => {
                 let event = Event { shard: s.shard, name, json }
+                cache_event(b, event)
                 let index = event_queue(event, b.events.len_linear())
                 if (try b.offer(Pending { index, event })) is .Err(back) { held = .Some(back) }
             },

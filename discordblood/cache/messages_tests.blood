@@ -1,0 +1,68 @@
+namespace discordblood
+
+priv fn remember(b: Bot, id: u64, shard: u64 = 0) {
+    cache_event(b, Event { shard, name: "MESSAGE_CREATE", json: "{\"id\":\"$id\",\"guild_id\":\"3\",\"channel_id\":\"2\",\"content\":\"hi\",\"pinned\":true,\"author\":{\"id\":\"5\"},\"embeds\":[{\"title\":\"old\"}]}" })
+}
+
+test "cache is opt in and evicts the oldest record across shards" {
+    let off = Bot.new("test", Options { intents: 0 })
+    defer off.close()
+    remember(off, 1)
+    assert off.cached_message(Id { value: 1 }).is_none()
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+    defer b.close()
+    remember(b, 1)
+    remember(b, 2, 1)
+    remember(b, 2, 1)
+    assert b.cached_message(Id { value: 1 }).is_some()
+    remember(b, 3)
+    assert b.cached_message(Id { value: 1 }).is_none()
+    assert b.cached_message(Id { value: 2 }).is_some()
+    cache_event(b, Event { shard: 1, name: "READY", json: "{}" })
+    assert b.cached_message(Id { value: 2 }).is_none()
+    assert b.cached_message(Id { value: 3 }).is_some()
+}
+
+test "message patches preserve omitted fields and previously returned snapshots" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    let id = Id { value: 1 }
+    remember(b, 1)
+    let .Some(before) = b.cached_message(id) else { assert false; return }
+    let edit = Event { shard: 0, name: "MESSAGE_UPDATE", json: r#"{"channel_id":"2","id":"1","content":"","pinned":false,"embeds":[],"author":null}"# }
+    cache_event(b, edit)
+    let .Some(after) = b.cached_message(id) else { assert false; return }
+    assert before.content == "hi" && before.pinned && before.embeds.len() == 1 && before.author.is_some()
+    assert after.content.is_empty() && !after.pinned && after.embeds.is_empty() && after.author.is_none()
+    assert after.guild_id == .Some(Id { value: 3 })
+    assert !edit.json.contains("guild_id")
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"3","unavailable":true}"# })
+    assert b.cached_message(id).is_some()
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"3"}"# })
+    assert b.cached_message(id).is_none()
+}
+
+test "updates on a cache miss can acquire a guild later" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    let id = Id { value: 9 }
+    cache_event(b, Event { shard: 0, name: "MESSAGE_UPDATE", json: r#"{"id":"9","channel_id":"2","content":"new"}"# })
+    cache_event(b, Event { shard: 0, name: "MESSAGE_UPDATE", json: r#"{"id":"9","channel_id":"2","guild_id":"3"}"# })
+    assert b.cached_message(id) is .Some(m) && m.content == "new"
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"3"}"# })
+    assert b.cached_message(id).is_none()
+}
+
+test "malformed and unknown events do not interfere with message deletion" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 4 })
+    defer b.close()
+    for i in 1..5 { remember(b, i) }
+    for name in ["MESSAGE_UPDATE", "NEW"] { cache_event(b, Event { shard: 0, name: name.clone(), json: "null" }) }
+    assert b.cache.with({ mut c => c.entries.len() }) == 4
+    cache_event(b, Event { shard: 0, name: "MESSAGE_DELETE", json: r#"{"id":"4","channel_id":"2"}"# })
+    cache_event(b, Event { shard: 0, name: "MESSAGE_DELETE_BULK", json: r#"{"ids":["2","3"],"channel_id":"2"}"# })
+    assert b.cache.with({ mut c => c.entries.len() }) == 1
+    assert b.cached_message(Id { value: 1 }).is_some()
+    cache_event(b, Event { shard: 0, name: "THREAD_DELETE", json: r#"{"id":"2"}"# })
+    assert b.cached_message(Id { value: 1 }).is_none()
+}

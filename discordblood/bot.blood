@@ -16,6 +16,8 @@ pub struct Options {
     pub queue: u64 = 1024,
     /// Route each channel to one worker. Splits the queue among at most `queue` workers.
     pub ordered: bool = false,
+    /// Maximum cached records across all shards. Zero disables caching.
+    pub cache_limit: u64 = 0,
     pub api: str = "https://discord.com/api/v10",
     /// Only for tests: allows a server that isn't Discord, without encryption.
     pub allow_any_server: bool = false,
@@ -36,6 +38,7 @@ pub struct Bot {
     presence: std.sync.Mutex<str>,
     presence_version: std.sync.Atomic<u64>,
     requests: std.sync.Mutex<MemberRequests>,
+    cache: std.sync.Mutex<Cache>,
     fatal: std.sync.Mutex<Option<str>>,
     quit: std.sync.WaitFlag,
 }
@@ -52,18 +55,20 @@ pub fn Bot.new(token: str, options: Options) -> Bot requires options.workers > 0
         limits: std.sync.Mutex.new(Limits.new()), logins: std.sync.Mutex.new(Map.new()),
         presence: std.sync.Mutex.new(""), presence_version: std.sync.Atomic.new(0),
         requests: std.sync.Mutex.new(MemberRequests {}),
+        cache: std.sync.Mutex.new(Cache { limit: options.cache_limit }),
         fatal: std.sync.Mutex.new(.None), quit: std.sync.WaitFlag.new(),
     }
 }
 
 pub fn Bot.close(move b: Bot) {
-    let Bot { options: _, token: _, events, limits, logins, presence, presence_version, requests, fatal, quit } = move b
+    let Bot { options: _, token: _, events, limits, logins, presence, presence_version, requests, cache, fatal, quit } = move b
     std.Vec.drain_with(move events) { move q => std.sync.Channel.release(move q) }
     let _ = std.sync.Mutex.into_inner(move limits)
     let _ = std.sync.Mutex.into_inner(move logins)
     let _ = std.sync.Mutex.into_inner(move presence)
     let _ = std.sync.Atomic.into_inner(move presence_version)
     let _ = std.sync.Mutex.into_inner(move requests)
+    let _ = std.sync.Mutex.into_inner(move cache)
     let _ = std.sync.Mutex.into_inner(move fatal)
     std.sync.WaitFlag.close(move quit)
 }
