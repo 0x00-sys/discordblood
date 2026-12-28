@@ -17,7 +17,6 @@ pub struct UserRoleConnectionEdit {
 priv fn user_role_connection_request(
     b: Bot, app: Id, token: std.Redacted<str>, method: http.Method, json: str = "",
 ) -> Reply needs { Io } fails { Error } {
-    if !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
     let path = "/users/@me/applications/$app/role-connection"
     let route = "${http.method_name(method)} /users/@me/applications/:app/role-connection"
     bearer_request(b, token, method, path, route, json)?
