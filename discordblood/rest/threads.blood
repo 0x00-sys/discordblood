@@ -1,0 +1,150 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct MessageThreadCreate {
+    pub name: str,
+    @std.Json(omit_empty) pub auto_archive_duration: Option<u64> = .None,
+    @std.Json(omit_empty) pub rate_limit_per_user: Option<u64> = .None,
+}
+
+@derive(std.Json)
+pub struct ThreadCreate {
+    pub name: str,
+    /// 10 for announcement, 11 for public or 12 for private.
+    @std.Json(rename: "type") pub kind: u64,
+    @std.Json(omit_empty) pub invitable: Option<bool> = .None,
+    @std.Json(omit_empty) pub auto_archive_duration: Option<u64> = .None,
+    @std.Json(omit_empty) pub rate_limit_per_user: Option<u64> = .None,
+}
+
+@derive(std.Json)
+pub struct ForumMessage {
+    @std.Json(omit_empty) pub content: str = "",
+    @std.Json(omit_empty) pub embeds: Vec<Embed> = [],
+    @std.Json(omit_empty) pub sticker_ids: Vec<Id> = [],
+    @std.Json(omit_empty) pub flags: Option<u64> = .None,
+    pub allowed_mentions: AllowedMentions = AllowedMentions {},
+}
+
+@derive(std.Json)
+pub struct ForumPostCreate {
+    pub name: str,
+    pub message: ForumMessage,
+    @std.Json(omit_empty) pub applied_tags: Vec<Id> = [],
+    @std.Json(omit_empty) pub auto_archive_duration: Option<u64> = .None,
+    @std.Json(omit_empty) pub rate_limit_per_user: Option<u64> = .None,
+}
+
+@derive(std.Json)
+pub struct ForumPost {
+    @std.Json(flatten) pub thread: Channel,
+    pub message: Message,
+}
+
+@derive(std.Json)
+pub struct ThreadEdit {
+    @std.Json(omit_empty) pub name: Option<str> = .None,
+    @std.Json(omit_empty) pub archived: Option<bool> = .None,
+    @std.Json(omit_empty) pub locked: Option<bool> = .None,
+    @std.Json(omit_empty) pub invitable: Option<bool> = .None,
+    @std.Json(omit_empty) pub auto_archive_duration: Option<u64> = .None,
+    @std.Json(omit_empty) pub rate_limit_per_user: std.FieldPatch<u64> = .Unchanged,
+    @std.Json(omit_empty) pub flags: Option<u64> = .None,
+    @std.Json(omit_empty) pub applied_tags: Option<Vec<Id>> = .None,
+}
+
+@derive(std.Json)
+pub struct ActiveThreads {
+    pub threads: Vec<Channel>,
+    pub members: Vec<ThreadMember>,
+}
+
+@derive(std.Json)
+pub struct ArchivedThreads {
+    pub threads: Vec<Channel>,
+    pub members: Vec<ThreadMember>,
+    pub has_more: bool,
+}
+
+priv fn check_thread_name(name: str) fails { Error } {
+    if name.is_empty() || name.char_count() > 100 { fail Error { reason: "thread name must be 1 to 100 characters" } }
+}
+
+priv fn check_thread_settings(duration: Option<u64>, slowmode: Option<u64>) fails { Error } {
+    if duration is .Some(minutes) && minutes != 60 && minutes != 1440 && minutes != 4320 && minutes != 10080 {
+        fail Error { reason: "invalid thread auto archive duration" }
+    }
+    if slowmode is .Some(seconds) && seconds > 21600 { fail Error { reason: "thread slowmode exceeds 21600 seconds" } }
+}
+
+pub fn Bot.create_thread_from_message(b: Bot, channel: Id, message: Id, data: MessageThreadCreate) -> Channel needs { Io } fails { Error } {
+    check_thread_name(data.name)?
+    check_thread_settings(data.auto_archive_duration, data.rate_limit_per_user)?
+    let path = "/channels/$channel/messages"
+    b.request(.Post, "$path/$message/threads", "POST $path/:id/threads", std.json.encode(data))?.decode<Channel>()?
+}
+
+pub fn Bot.create_thread(b: Bot, channel: Id, data: ThreadCreate) -> Channel needs { Io } fails { Error } {
+    check_thread_name(data.name)?
+    check_thread_settings(data.auto_archive_duration, data.rate_limit_per_user)?
+    if data.kind < 10 || data.kind > 12 { fail Error { reason: "invalid thread type" } }
+    if data.kind != 12 && data.invitable.is_some() { fail Error { reason: "only private threads accept invitable" } }
+    let path = "/channels/$channel/threads"
+    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<Channel>()?
+}
+
+/// Creates a post in a forum or media channel.
+pub fn Bot.create_forum_post(b: Bot, channel: Id, data: ForumPostCreate) -> ForumPost needs { Io } fails { Error } {
+    check_thread_name(data.name)?
+    check_thread_settings(data.auto_archive_duration, data.rate_limit_per_user)?
+    if data.applied_tags.len() > 5 { fail Error { reason: "a thread can have at most 5 tags" } }
+    if data.message.content.is_empty() && data.message.embeds.is_empty() && data.message.sticker_ids.is_empty() {
+        fail Error { reason: "a post needs content, embeds or stickers" }
+    }
+    if data.message.content.char_count() > 2000 { fail Error { reason: "post content exceeds 2000 characters" } }
+    if data.message.embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
+    if data.message.sticker_ids.len() > 3 { fail Error { reason: "a message can have at most 3 stickers" } }
+    let path = "/channels/$channel/threads"
+    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<ForumPost>()?
+}
+
+pub fn Bot.edit_thread(b: Bot, thread: Id, edit: ThreadEdit) -> Channel needs { Io } fails { Error } {
+    if edit.name is .Some(name) { check_thread_name(name)? }
+    let slowmode: Option<u64> = if edit.rate_limit_per_user is .Set(seconds) { .Some(seconds) } else { .None }
+    check_thread_settings(edit.auto_archive_duration, slowmode)?
+    if edit.applied_tags is .Some(tags) && tags.len() > 5 { fail Error { reason: "a thread can have at most 5 tags" } }
+    let path = "/channels/$thread"
+    b.request(.Patch, path, "PATCH $path", std.json.encode(edit))?.decode<Channel>()?
+}
+
+pub fn Bot.active_guild_threads(b: Bot, guild: Id) -> ActiveThreads needs { Io } fails { Error } {
+    let path = "/guilds/$guild/threads/active"
+    b.request(.Get, path, "GET $path", "")?.decode<ActiveThreads>()?
+}
+
+/// Pass the last thread's archive_timestamp as before. Use 0 for Discord's default limit or 2 to 100.
+pub fn Bot.public_archived_threads(b: Bot, channel: Id, before: str = "", limit: u64 = 0) -> ArchivedThreads needs { Io } fails { Error } {
+    b.archived_threads("/channels/$channel/threads/archived/public", before, limit)?
+}
+
+/// Pass the last thread's archive_timestamp as before. Use 0 for Discord's default limit or 2 to 100.
+pub fn Bot.private_archived_threads(b: Bot, channel: Id, before: str = "", limit: u64 = 0) -> ArchivedThreads needs { Io } fails { Error } {
+    b.archived_threads("/channels/$channel/threads/archived/private", before, limit)?
+}
+
+/// Pass the last thread's ID as before. Use 0 for Discord's default limit or 2 to 100.
+pub fn Bot.joined_private_archived_threads(b: Bot, channel: Id, before: Option<Id> = .None, limit: u64 = 0) -> ArchivedThreads needs { Io } fails { Error } {
+    let cursor = if before is .Some(id) { "$id" } else { "" }
+    b.archived_threads("/channels/$channel/users/@me/threads/archived/private", cursor, limit)?
+}
+
+priv fn Bot.archived_threads(b: Bot, path: str, before: str, limit: u64) -> ArchivedThreads needs { Io } fails { Error } {
+    if limit == 1 || limit > 100 { fail Error { reason: "archived thread limit must be 2 to 100 or 0 for the default" } }
+    let query = ""
+    if !before.is_empty() {
+        query.push("?before=")
+        std.url.encode_component(mut query, before)
+    }
+    add_history_limit(mut query, limit)
+    b.request(.Get, "$path$query", "GET $path", "")?.decode<ArchivedThreads>()?
+}
