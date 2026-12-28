@@ -109,6 +109,7 @@ priv fn Bot.give_up(b: Bot, reason: str) -> bool {
 priv fn serve(b: Bot, mut s: Session, mut held: Option<Event>, mut conn: http.WsConn, pace: u64) -> End needs { Io } {
     let login_at: Option<u64> = .None
     let presence = PresenceWindow {}
+    let query_at: u64 = 0
     while !b.quit.is_set() {
         let now = std.sys.Clock.now()
         match s.tick(now) {
@@ -122,6 +123,16 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Event>, mut conn: http.Ws
         }
         if s.ready && next_presence(b, mut presence, now) is .Some(frame) {
             if !say(mut conn, frame) { return .Lost("could not update presence") }
+        }
+        if s.ready && now >= query_at {
+            let query = b.requests.with { mut q => next_query(q, s, now) }
+            if query is .Some(item) {
+                if !say(mut conn, item.frame) { return .Lost("could not request members") }
+                let sent = std.sys.Clock.now()
+                b.requests.with { mut q => query_sent(mut q, item, sent) }
+                // Leave room under Discord's 120 commands a minute for presence and heartbeats.
+                query_at = sent + 750 * MS
+            } else { query_at = now + 250 * MS }
         }
         let waiting = std.mem.replace(mut held, .None)
         if move waiting is .Some(e) {
