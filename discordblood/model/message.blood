@@ -24,8 +24,7 @@ pub struct Message {
     pub message_reference: Option<MessageReference> = .None,
     @std.Json(raw: true)
     pub components: str = "[]",
-    @std.Json(raw: true)
-    pub embeds: str = "[]",
+    pub embeds: Vec<Embed> = [],
 }
 
 @derive(std.Json)

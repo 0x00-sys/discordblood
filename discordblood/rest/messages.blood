@@ -1,0 +1,53 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct AllowedMentions {
+    pub parse: Vec<str> = [],
+    @std.Json(omit_empty: true)
+    pub roles: Vec<Id> = [],
+    @std.Json(omit_empty: true)
+    pub users: Vec<Id> = [],
+    pub replied_user: bool = false,
+}
+
+@derive(std.Json)
+pub struct MessageSend {
+    @std.Json(omit_empty: true)
+    pub content: str = "",
+    @std.Json(omit_empty: true)
+    pub embeds: Vec<Embed> = [],
+    pub tts: bool = false,
+    @std.Json(omit_empty: true)
+    pub nonce: Option<str> = .None,
+    pub enforce_nonce: bool = false,
+    @std.Json(omit_empty: true)
+    pub flags: Option<u64> = .None,
+    @std.Json(omit_empty: true)
+    pub sticker_ids: Vec<Id> = [],
+    @std.Json(omit_empty: true)
+    pub message_reference: Option<MessageReference> = .None,
+    pub allowed_mentions: AllowedMentions = AllowedMentions {},
+}
+
+@derive(std.Json)
+pub struct MessageEdit {
+    @std.Json(omit_empty: true)
+    pub content: Option<str> = .None,
+    @std.Json(omit_empty: true)
+    pub embeds: Option<Vec<Embed>> = .None,
+    @std.Json(omit_empty: true)
+    pub flags: Option<u64> = .None,
+    pub allowed_mentions: AllowedMentions = AllowedMentions {},
+}
+
+pub fn Bot.create_message(b: Bot, channel: Id, data: MessageSend) -> Message needs { Io } fails { Error } {
+    if data.embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
+    let path = "/channels/$channel/messages"
+    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<Message>()?
+}
+
+pub fn Bot.edit_message(b: Bot, channel: Id, message: Id, data: MessageEdit) -> Message needs { Io } fails { Error } {
+    if data.embeds is .Some(embeds) && embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
+    let path = "/channels/$channel/messages"
+    b.request(.Patch, "$path/$message", "PATCH $path/:id", std.json.encode(data))?.decode<Message>()?
+}

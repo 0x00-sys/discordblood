@@ -1,0 +1,52 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct Embed {
+    @std.Json(omit_empty: true)
+    pub title: str = "",
+    @std.Json(omit_empty: true)
+    pub description: str = "",
+    @std.Json(omit_empty: true)
+    pub url: str = "",
+    @std.Json(omit_empty: true)
+    pub timestamp: str = "",
+    @std.Json(omit_empty: true)
+    pub color: Option<u64> = .None,
+    @std.Json(omit_empty: true)
+    pub footer: Option<EmbedFooter> = .None,
+    @std.Json(omit_empty: true)
+    pub author: Option<EmbedAuthor> = .None,
+    @std.Json(omit_empty: true)
+    pub thumbnail: Option<EmbedImage> = .None,
+    @std.Json(omit_empty: true)
+    pub image: Option<EmbedImage> = .None,
+    @std.Json(omit_empty: true)
+    pub fields: Vec<EmbedField> = [],
+}
+
+@derive(std.Json)
+pub struct EmbedField {
+    pub name: str,
+    pub value: str,
+    @std.Json(rename: "inline")
+    pub inline_field: bool = false,
+}
+
+@derive(std.Json)
+pub struct EmbedAuthor {
+    pub name: str,
+    @std.Json(omit_empty: true)
+    pub url: str = "",
+    @std.Json(omit_empty: true)
+    pub icon_url: str = "",
+}
+
+@derive(std.Json)
+pub struct EmbedFooter {
+    pub text: str,
+    @std.Json(omit_empty: true)
+    pub icon_url: str = "",
+}
+
+@derive(std.Json)
+pub struct EmbedImage { pub url: str }

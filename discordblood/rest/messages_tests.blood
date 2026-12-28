@@ -1,0 +1,39 @@
+namespace discordblood
+
+test "edits distinguish omitted fields from clearing content, flags and embeds" {
+    assert std.json.encode(MessageEdit {}) == r#"{"allowed_mentions":{"parse":[],"replied_user":false}}"#
+    let edit = MessageEdit { content: .Some(""), flags: .Some(0), embeds: .Some([]) }
+    assert std.json.encode(edit) == r#"{"content":"","embeds":[],"flags":0,"allowed_mentions":{"parse":[],"replied_user":false}}"#
+}
+
+test "creating and editing a message uses the channel route and suppresses mentions by default" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 3 }
+        let response = r#"{"channel_id":"3","id":"4","embeds":[{"title":"Title"}]}"#
+        http.ClientStubCtrl.on_post("/api/v10/channels/3/messages", 200, response)
+        http.ClientStubCtrl.on(.Patch, .Exact { path: "/api/v10/channels/3/messages/4" }, 200, response)
+        let data = MessageSend { content: "@everyone", embeds: [Embed { title: "Title" }] }
+        let message = b.create_message(channel, data)?
+        assert message.embeds[0].title == "Title"
+        let edit = MessageEdit { content: .Some("new"), allowed_mentions: AllowedMentions { users: [Id { value: 6 }] } }
+        assert b.edit_message(channel, message.id, edit)?.id == message.id
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].body is .Json { data: body } && body == r#"{"content":"@everyone","embeds":[{"title":"Title"}],"tts":false,"enforce_nonce":false,"allowed_mentions":{"parse":[],"replied_user":false}}"#
+        assert sent[1].body is .Json { data: body } && body == r#"{"content":"new","allowed_mentions":{"parse":[],"users":["6"],"replied_user":false}}"#
+        assert b.limits.with({ mut l => l.buckets.contains("PATCH /channels/3/messages/:id") })
+    }
+}
+
+test "too many embeds never reach Discord" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 1 }
+        let embeds = Vec.filled(11, Embed { title: "Title" })
+        assert (try b.create_message(id, MessageSend { embeds: embeds.clone() })).is_err()
+        assert (try b.edit_message(id, id, MessageEdit { embeds: .Some(embeds) })).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
