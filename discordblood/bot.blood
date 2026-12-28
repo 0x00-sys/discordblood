@@ -37,7 +37,7 @@ pub struct Bot {
     logins: std.sync.Mutex<Map<u64, u64>>,
     presence: std.sync.Mutex<str>,
     presence_version: std.sync.Atomic<u64>,
-    requests: std.sync.Mutex<MemberRequests>,
+    requests: std.sync.Mutex<GatewayRequests>,
     cache: std.sync.Mutex<Cache>,
     fatal: std.sync.Mutex<Option<str>>,
     quit: std.sync.WaitFlag,
@@ -54,7 +54,7 @@ pub fn Bot.new(token: str, options: Options) -> Bot requires options.workers > 0
         options: options.clone(), token: std.Redacted.new(token.clone()), events,
         limits: std.sync.Mutex.new(Limits.new()), logins: std.sync.Mutex.new(Map.new()),
         presence: std.sync.Mutex.new(""), presence_version: std.sync.Atomic.new(0),
-        requests: std.sync.Mutex.new(MemberRequests {}),
+        requests: std.sync.Mutex.new(GatewayRequests {}),
         cache: std.sync.Mutex.new(Cache { limit: options.cache_limit }),
         fatal: std.sync.Mutex.new(.None), quit: std.sync.WaitFlag.new(),
     }

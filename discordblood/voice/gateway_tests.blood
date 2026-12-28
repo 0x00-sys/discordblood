@@ -1,0 +1,95 @@
+namespace discordblood
+
+test "voice gateway uses v8 over TLS and respects Discord's voice port" {
+    assert voice_gateway_url("sweetwater-12345.discord.media:2048") == .Some("wss://sweetwater-12345.discord.media:2048/?v=8")
+    assert voice_gateway_url("US-East.DISCORD.MEDIA") == .Some("wss://us-east.discord.media/?v=8")
+    assert voice_gateway_url("voice.discord.media:80") == .Some("wss://voice.discord.media/?v=8")
+    assert voice_gateway_url("voice.discord.media:65535") == .Some("wss://voice.discord.media:65535/?v=8")
+}
+
+test "voice gateway refuses ambiguous authorities and non-Discord hosts" {
+    for endpoint in [
+        "", "discord.media", ".discord.media", "x..discord.media", "-x.discord.media", "x-.discord.media",
+        "x_discord.media", "xdiscord.media", "x.discord.media.example", "127.0.0.1", "[::1]", "gateway.discord.gg",
+        "wss://x.discord.media", "ws://x.discord.media", "x.discord.media/", "x.discord.media?x", "x.discord.media#x",
+        "evil.example@x.discord.media", "x.discord.media@evil.example", "evil.example/.discord.media",
+        "evil.example\\x.discord.media", "evil.example?.discord.media", "evil.example#.discord.media",
+        "x%2e.discord.media", "vóice.discord.media", "x.discord.media.", " x.discord.media", "x\r\n.discord.media",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.discord.media",
+        "x.discord.media:", "x.discord.media:0", "x.discord.media:080", "x.discord.media:65536",
+        "x.discord.media:+443", "x.discord.media:443:80", "x.discord.media:443/?v=4",
+    ] {
+        assert voice_gateway_url(endpoint).is_none()
+    }
+}
+
+priv fn voice_connect_error(server: u64, user: u64, session: str, endpoint: str, token: str) -> str needs { Io } {
+    let gateway = VoiceGateway.connect(Id { value: server }, Id { value: user }, session, endpoint, std.Redacted.new(token.clone())) catch {
+        err => return err.reason,
+    }
+    gateway.close()
+    "unexpected connection"
+}
+
+test "voice gateway rejects incomplete credentials before lookup and hides dial details" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let host = "voice.discord.media"
+        let missing = "missing voice gateway credentials"
+        assert voice_connect_error(0, 2, "session", host, "token") == missing
+        assert voice_connect_error(1, 0, "session", host, "token") == missing
+        assert voice_connect_error(1, 2, "", host, "token") == missing
+        assert voice_connect_error(1, 2, "session", host, "") == missing
+        assert voice_connect_error(1, 2, "session", "secret@voice.discord.media", "token") == "invalid voice gateway endpoint"
+        assert voice_connect_error(1, 2, "session", host, "token") == "voice gateway connect failed: DNS lookup failed"
+    }
+}
+
+test "voice gateway sends Identify before heartbeats and returns text and binary messages in order" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let client = http.Socket.from_fd(std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?), .None)?)?
+        let peer = http.Socket.from_fd(std.sys.Net.accept(listener)?) catch {
+            e => { client.close_before(0); fail e },
+        }
+        defer peer.close_before(deadline)
+        let nonce: [u8; 16] = [116, 104, 101, 32, 115, 97, 109, 112, 108, 101, 32, 110, 111, 110, 99, 101]
+        let ws = http.WsClient.connect("voice.discord.media", "/?v=8", nonce, [], .None, http.WsClientConfig {}) catch {
+            e => { client.close_before(0); fail e },
+        }
+        let response = std.bytes.Bytes.new()
+        response.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+        http.ws_encode_frame_into(mut response, true, 2, b"\x00\x07\x19", .None)
+        http.ws_encode_frame_into(mut response, true, 1, VOICE_HELLO, .None)
+        peer.write_all(response, deadline) catch { e => { client.close_before(0); fail e } }
+        let conn = http.WsConn.from_socket(move client, move ws, deadline)?
+        let g = identify_voice(move conn, Id { value: 123 }, Id { value: 456 }, "s\"1", std.Redacted.new("fake\\token"))?
+        defer g.close()
+        assert g.next_message(0)?.is_none()
+        assert g.next_message(deadline)? == .Some(.Binary([0, 7, 25]))
+        assert g.next_message(deadline)? == .Some(.Text(VOICE_HELLO))
+        while peer.read_line_str(4096, deadline)? is .Some(line) && !line.is_empty() {}
+        let rx = std.bytes.Bytes.new()
+        for expected in [
+            r#"{"op":0,"d":{"server_id":"123","user_id":"456","session_id":"s\"1","token":"fake\\token","max_dave_protocol_version":0}}"#,
+            r#"{"op":3,"d":{"t":1,"seq_ack":7}}"#,
+        ] {
+            loop {
+                match http.ws_decode_frame(rx, 4096) {
+                    .Incomplete => assert peer.read(mut rx, 4096, deadline)? > 0,
+                    .Frame { frame, consumed } => {
+                        assert frame.masked && frame.fin && frame.opcode == 1
+                        assert std.text.from_utf8(frame.payload)? == expected
+                        rx.consume(consumed)
+                        break
+                    },
+                    _ => { assert false; return },
+                }
+            }
+        }
+        peer.write_all(http.ws_encode_frame(true, 8, b"\x0f\xa4secret", .None), deadline)?
+        let .Err(err) = try g.next_message(deadline) else { assert false; return }
+        assert err.reason == "voice gateway closed with code 4004"
+    }
+}

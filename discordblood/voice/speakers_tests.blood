@@ -1,0 +1,68 @@
+namespace discordblood
+
+test "voice speaking identifies a stream even when speech stops" {
+    let s = VoiceSpeakers.new()
+    assert s.lookup(2).is_none()
+    s.receive(r#"{"op":5,"seq":7,"d":{"user_id":"104694319306248192","ssrc":2,"speaking":5}}"#)?
+    let user = Id { value: 104694319306248192 }
+    assert s.lookup(2) == .Some(user)
+    s.receive(r#"{"op":5,"seq":8,"d":{"user_id":"104694319306248192","ssrc":2,"speaking":0}}"#)?
+    assert s.lookup(2) == .Some(user)
+    assert s.lookup(3).is_none()
+}
+
+test "voice disconnect forgets every stream still owned by the departing user" {
+    let s = VoiceSpeakers.new()
+    s.receive(r#"{"op":5,"d":{"user_id":"1","ssrc":10,"speaking":1}}"#)?
+    s.receive(r#"{"op":5,"d":{"user_id":"1","ssrc":11,"speaking":2}}"#)?
+    s.receive(r#"{"op":5,"d":{"user_id":"1","ssrc":12,"speaking":0}}"#)?
+    assert s.lookup(10) == .Some(Id { value: 1 })
+    assert s.lookup(11) == .Some(Id { value: 1 })
+    assert s.lookup(12) == .Some(Id { value: 1 })
+    s.receive(r#"{"op":5,"d":{"user_id":"2","ssrc":11,"speaking":1}}"#)?
+    assert s.lookup(11) == .Some(Id { value: 2 })
+    s.receive(r#"{"op":13,"d":{"user_id":"1"}}"#)?
+    assert s.lookup(10).is_none()
+    assert s.lookup(12).is_none()
+    s.receive(r#"{"op":13,"d":{"user_id":"1"}}"#)?
+    assert s.lookup(11) == .Some(Id { value: 2 })
+    s.receive(r#"{"op":13,"d":{"user_id":"2"}}"#)?
+    assert s.lookup(11).is_none()
+}
+
+test "voice streams survive resume and unrelated frames until reset" {
+    let s = VoiceSpeakers.new()
+    s.receive(r#"{"op":5,"d":{"user_id":"18446744073709551615","ssrc":4294967295,"speaking":8}}"#)?
+    s.receive(r#"{"op":5,"d":{"user_id":2,"ssrc":7,"speaking":true}}"#)?
+    s.receive(r#"{"op":9,"d":null}"#)?
+    s.receive(r#"{"op":11,"d":{"user_ids":["3"]}}"#)?
+    s.receive(r#"{"op":99,"d":{"user_id":"3","ssrc":7,"speaking":1}}"#)?
+    assert s.lookup(std.u32.MAX) == .Some(Id { value: std.u64.MAX })
+    assert s.lookup(7) == .Some(Id { value: 2 })
+    s.reset()
+    assert s.lookup(std.u32.MAX).is_none()
+    assert s.lookup(7).is_none()
+    s.receive(r#"{"op":5,"d":{"user_id":"3","ssrc":7,"speaking":false}}"#)?
+    assert s.lookup(7) == .Some(Id { value: 3 })
+}
+
+test "invalid voice frames cannot replace or remove a speaker" {
+    let s = VoiceSpeakers.new()
+    s.receive(r#"{"op":5,"d":{"user_id":"1","ssrc":7,"speaking":1}}"#)?
+    for frame in [
+        "{", "{}", r#"{"op":5}"#, r#"{"op":13,"d":null}"#, r#"{"op":13,"d":{"user_id":"0"}}"#,
+        r#"{"op":13,"d":{"user_id":"01"}}"#, r#"{"op":13,"seq":65536,"d":{"user_id":"1"}}"#,
+        r#"{"op":5,"d":{"ssrc":7,"speaking":1}}"#, r#"{"op":5,"d":{"user_id":"2","ssrc":7}}"#,
+        r#"{"op":5,"d":{"user_id":"0","ssrc":7,"speaking":1}}"#,
+        r#"{"op":5,"d":{"user_id":"2","ssrc":0,"speaking":1}}"#,
+        r#"{"op":5,"d":{"user_id":"2","ssrc":-1,"speaking":1}}"#,
+        r#"{"op":5,"d":{"user_id":"2","ssrc":4294967303,"speaking":1}}"#,
+        r#"{"op":5,"d":{"user_id":"2","ssrc":7,"speaking":"1"}}"#,
+        r#"{"op":5,"d":{"user_id":"2","ssrc":7,"speaking":null}}"#,
+        r#"{"op":5,"d":{"user_id":"2","ssrc":7,"speaking":-1}}"#,
+    ] {
+        assert (try s.receive(frame)).is_err()
+        assert s.lookup(7) == .Some(Id { value: 1 })
+    }
+    assert s.lookup(0).is_none()
+}

@@ -1,0 +1,206 @@
+namespace discordblood
+
+test "current application preserves unknown kinds and ignores credentials" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/applications/@me", 200, r#"{
+            "id":"10","name":"Example","type":77,"icon":null,"flags":8192,"flags_new":"1099511635968",
+            "bot_public":true,"bot":{"id":"11","token":"fake-token"},"owner":{"id":"12"},"verify_key":"public-key",
+            "guild_id":"20","guild":{"id":"20","name":"Support"},"secret":"fake-secret","client_secret":"fake-client",
+            "team":{"id":"30","owner_user_id":"12","members":[{"membership_state":99,"team_id":"30",
+                "user":{"id":"12"},"role":"future","permissions":["*"]}]},
+            "approximate_guild_count":12,"approximate_user_install_count":34,"approximate_user_authorization_count":0,
+            "interactions_endpoint_url":null,"event_webhooks_status":99,"event_webhooks_types":["FUTURE_EVENT"],
+            "integration_types_config":{"0":{},"42":{"oauth2_install_params":{"scopes":["new"],"permissions":"2048"}}}
+        }"#)
+        let app = b.current_application()?
+        assert app.id.value == 10 && app.name == "Example" && app.kind == .Some(77) && app.icon.is_none()
+        assert app.flags == APPLICATION_GATEWAY_PRESENCE_LIMITED && app.flags_new == .Some("1099511635968")
+        assert app.bot_public && app.bot is .Some(bot) && bot.id.value == 11
+        assert app.owner is .Some(owner) && owner.id.value == 12 && app.verify_key == "public-key"
+        assert app.guild is .Some(guild) && app.guild_id == .Some(guild.id) && guild.name == "Support"
+        assert app.team is .Some(team) && team.id.value == 30 && team.members[0].role == .Some("future") &&
+            team.members[0].membership_state == 99 && team.members[0].permissions[0] == "*"
+        assert app.approximate_guild_count == .Some(12) && app.approximate_user_install_count == .Some(34)
+        assert app.approximate_user_authorization_count == .Some(0) && app.interactions_endpoint_url.is_none()
+        assert app.event_webhooks_status == .Some(99) && app.event_webhooks_types[0] == "FUTURE_EVENT"
+        assert app.integration_types_config.get("0")?.oauth2_install_params.is_none()
+        assert app.integration_types_config.get("42")?.oauth2_install_params is .Some(params) &&
+            params.scopes[0] == "new" && params.permissions == "2048"
+        assert !std.json.encode(app).contains("fake-")
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body.is_empty() && seen[0].headers.get("authorization") == .Some("Bot test")
+        assert b.limits.with { mut l => l.buckets.contains("GET /applications/@me") }
+    }
+}
+
+test "editing the current application distinguishes omitted, cleared and empty fields" {
+    assert std.json.encode(ApplicationEdit {}) == "{}"
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_patch("/api/v10/applications/@me", 200,
+            r#"{"id":"10","name":"Example","description":"updated","icon":null,"event_webhooks_status":1}"#)
+        let app = b.edit_current_application(ApplicationEdit {
+            description: .Some("updated"), icon: .Clear, cover_image: .Clear, flags: .Some(0),
+            interactions_endpoint_url: .Set(""), tags: .Some([]), event_webhooks_url: .Clear,
+            event_webhooks_status: .Some(EVENT_WEBHOOKS_DISABLED), event_webhooks_types: .Some([]),
+        })?
+        assert app.description == "updated" && app.icon.is_none() && app.event_webhooks_status == .Some(EVENT_WEBHOOKS_DISABLED)
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("authorization") == .Some("Bot test")
+        assert seen[0].body is .Json { data } &&
+            data == r#"{"description":"updated","flags":0,"icon":null,"cover_image":null,"interactions_endpoint_url":"","tags":[],"event_webhooks_url":null,"event_webhooks_status":1,"event_webhooks_types":[]}"#
+        assert b.limits.with { mut l => l.buckets.contains("PATCH /applications/@me") }
+    }
+}
+
+test "application routes by ID and OAuth2 use bot authorization and typed install settings" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let path = "/api/v10/applications/10"
+        http.ClientStubCtrl.on_get("/api/v10/oauth2/applications/@me", 200, r#"{"id":"10","name":"Example","type":null}"#)
+        http.ClientStubCtrl.on_get(path, 200, r#"{"id":"10","name":"Example","team":null,"max_participants":-1}"#)
+        http.ClientStubCtrl.on_patch(path, 200,
+            r#"{"id":"10","name":"Example","install_params":{"scopes":["bot"],"permissions":"0"}}"#)
+        let current = b.oauth2_current_application()?
+        assert current.id.value == 10 && current.kind.is_none()
+        let app = b.application(current.id)?
+        assert app.team.is_none() && app.max_participants == .Some(-1)
+        let config = Map.new<str, ApplicationIntegrationConfig>()
+        config.insert("0", ApplicationIntegrationConfig {})
+        config.insert("1", ApplicationIntegrationConfig {
+            oauth2_install_params: .Some(ApplicationInstallParams { scopes: ["applications.commands"], permissions: "0" }),
+        })
+        let updated = b.edit_application(app.id, ApplicationEdit {
+            install_params: .Set(ApplicationInstallParams { scopes: ["bot"], permissions: "0" }),
+            integration_types_config: .Some(move config), flags: .Some(APPLICATION_GATEWAY_GUILD_MEMBERS_LIMITED),
+            icon: .Set("data:image/png;base64,AAAA"),
+        })?
+        assert updated.install_params is .Some(params) && params.scopes[0] == "bot" && params.permissions == "0"
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3 && seen[0].body.is_empty() && seen[1].body.is_empty()
+        for request in seen { assert request.headers.get("authorization") == .Some("Bot test") }
+        assert seen[2].body is .Json { data } &&
+            data == r#"{"install_params":{"scopes":["bot"],"permissions":"0"},"integration_types_config":{"0":{},"1":{"oauth2_install_params":{"scopes":["applications.commands"],"permissions":"0"}}},"flags":32768,"icon":"data:image/png;base64,AAAA"}"#
+        let routes = b.limits.with { mut l => l.buckets.keys() }
+        assert routes.contains("GET /oauth2/applications/@me")
+        assert routes.contains("GET /applications/:app") && routes.contains("PATCH /applications/:app")
+    }
+}
+
+test "application edits reject unsupported flags, webhook status and oversized tags before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let tag = "ž1234567890123456789"
+        assert (try b.edit_current_application(ApplicationEdit { flags: .Some(1 << 14) })).is_err()
+        let disabled = ApplicationEdit { event_webhooks_status: .Some(EVENT_WEBHOOKS_DISABLED_BY_DISCORD) }
+        assert (try b.edit_application(app, disabled)).is_err()
+        assert (try b.edit_current_application(ApplicationEdit { tags: .Some(["$tag!"]) })).is_err()
+        assert (try b.edit_application(app, ApplicationEdit { tags: .Some(["a", "b", "c", "d", "e", "f"]) })).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_patch("/api/v10/applications/@me", 200, r#"{"id":"10","name":"Example"}"#)
+        let _ = b.edit_current_application(ApplicationEdit {
+            tags: .Some([tag, "b", "c", "d", "e"]),
+            flags: .Some(APPLICATION_GATEWAY_PRESENCE_LIMITED | APPLICATION_GATEWAY_MESSAGE_CONTENT_LIMITED),
+            event_webhooks_status: .Some(EVENT_WEBHOOKS_ENABLED),
+        })?
+    }
+}
+
+test "application activity instances share a route across locations and preserve future kinds" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let path = "/api/v10/applications/10/activity-instances"
+        http.ClientStubCtrl.on_get("$path/i-11-gc-20-30", 200, r#"{"application_id":"10","instance_id":"i-11-gc-20-30",
+            "launch_id":"11","location":{"id":"gc-20-30","kind":"gc","channel_id":"30","guild_id":"20"},"users":["40"]}"#)
+        http.ClientStubCtrl.on_get("$path/next", 200, r#"{"application_id":"10","instance_id":"next","launch_id":"12",
+            "location":{"id":"new-31","kind":"new","channel_id":"31","guild_id":null},"users":[]}"#)
+        let first = b.application_activity_instance(app, "i-11-gc-20-30")?
+        assert first.application_id == app && first.launch_id.value == 11 && first.users[0].value == 40
+        assert first.location.channel_id.value == 30 && first.location.guild_id == .Some(Id { value: 20 })
+        let next = b.application_activity_instance(app, "next")?
+        assert next.location.kind == "new" && next.location.guild_id.is_none() && next.users.is_empty()
+        for request in http.ClientStubCtrl.requests() {
+            assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bot test")
+        }
+        assert b.limits.with { mut l =>
+            l.buckets.len() == 1 && l.buckets.contains("GET /applications/:app/activity-instances/:instance")
+        }
+    }
+}
+
+test "application activity instance IDs cannot add a path segment or query" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        for bad in ["", ".", "..", "a/b", "a\\b", "a?b", "a#b", "%2f", "a b", "a\r\n", "a／b"] {
+            assert (try b.application_activity_instance(Id { value: 10 }, bad)) is .Err(Error { reason: "invalid activity instance ID" })
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "application HTTP and decode failures keep response contents private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/applications/@me", 200, "null")
+        http.ClientStubCtrl.on_patch("/api/v10/applications/@me", 200, r#"{"id":"fake-secret","name":"Example"}"#)
+        http.ClientStubCtrl.on_get("/api/v10/applications/10/activity-instances/missing", 404,
+            r#"{"code":0,"message":"fake-secret"}"#)
+        assert (try b.current_application()) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.edit_current_application(ApplicationEdit {})) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.application_activity_instance(Id { value: 10 }, "missing")) is .Err(Error { reason: "Discord returned HTTP 404 (code 0)" })
+    }
+}
+
+test "application attachment uploads send only the binary file field" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/applications/10/attachment", 200,
+            r#"{"attachment":{"id":"11","filename":"game.png","size":4,"width":640,"height":480}}"#)
+        let file = Upload { filename: "game.png", content_type: "image/png", data: [0, 255, 13, 10] }
+        let attachment = b.upload_application_attachment(Id { value: 10 }, move file)?
+        assert attachment.id.value == 11 && attachment.filename == "game.png" && attachment.width == .Some(640)
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].headers.get("authorization") == .Some("Bot test")
+        let mime = sent[0].headers.get("content-type") ?? ""
+        let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
+        assert !boundary.is_empty()
+        let expected = std.bytes.Bytes.new()
+        expected.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"game.png\"\r\nContent-Type: image/png\r\n\r\n")
+        expected.push_bytes([0, 255, 13, 10])
+        expected.push_str("\r\n--$boundary--\r\n")
+        assert sent[0].body is .Bytes { data } && std.bytes.eq(data, expected)
+        assert b.limits.with { mut l => l.buckets.contains("POST /applications/:app/attachment") }
+    }
+}
+
+test "application uploads reject invalid headers, message metadata and missing attachments" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let invalid: Vec<Upload> = [
+            Upload { filename: "bad\r\nname", data: [0] },
+            Upload { filename: "a", data: [0], content_type: "text/plain\r\nX: bad" },
+            Upload { filename: "a", data: [0], is_spoiler: true },
+            Upload { filename: "a", data: [0], description: "message" },
+        ]
+        for file in move invalid {
+            assert (try b.upload_application_attachment(app, move file)).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_post("/api/v10/applications/10/attachment", 200, r#"{"secret":"fake-secret"}"#)
+        let file = Upload { filename: "a", data: [0] }
+        assert (try b.upload_application_attachment(app, move file)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+    }
+}
