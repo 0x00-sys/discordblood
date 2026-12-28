@@ -1,0 +1,52 @@
+namespace discordblood
+
+@derive(Copy)
+pub struct VoiceSetup {
+    priv token: std.tasks.CancelToken,
+}
+
+/// Run one connection attempt and its UDP discovery here. Only tasks inside this scope are cancelled.
+@inline
+pub fn with_voice_setup<T: ?Discard>(body: (VoiceSetup) -> T from { body } fails E) -> T
+    needs { std.tasks.Tasks } fails E {
+    scope {
+        let setup = VoiceSetup { token: std.tasks.scope_token() }
+        body(setup)?
+    }
+}
+
+/// Interrupt setup from a sibling task. The caller still owns any sockets already returned.
+pub fn VoiceSetup.close(s: VoiceSetup) needs { std.tasks.Tasks } {
+    s.token.cancel()
+}
+
+priv fn VoiceSetup.check(s: VoiceSetup) needs { std.tasks.Tasks } fails { Error } {
+    if s.token.is_cancelled() { fail Error { reason: "voice setup cancelled" } }
+}
+
+pub fn VoiceSetup.connect(s: VoiceSetup, c: VoiceCredentials, sinks: VoiceSinks = VoiceSinks {}) -> VoiceGateway
+    needs { Io } fails { Error } {
+    s.check()?
+    let g = VoiceGateway.connect(c.guild_id, c.user_id, c.session_id, c.endpoint, c.token, sinks) catch {
+        e => { s.check()?; fail e },
+    }
+    errdefer g.conn.abort()
+    s.check()?
+    move g
+}
+
+pub fn VoiceSetup.connect_dave<B: ?Discard + VoiceDaveBackend>(s: VoiceSetup, c: VoiceCredentials,
+    create: (Id, Id) -> Option<B>, sinks: VoiceSinks = VoiceSinks {}) -> VoiceDaveGateway<B>
+    needs { Io } fails { Error } {
+    s.check()?
+    let g = VoiceDaveGateway.connect<B>(c, create, sinks) catch {
+        e => { s.check()?; fail e },
+    }
+    errdefer {
+        let VoiceDaveGateway { gateway, backend, .. } = move g
+        gateway.conn.abort()
+        VoiceDaveBackend.close(move backend)
+    }
+    s.check()?
+    move g
+}

@@ -7,6 +7,18 @@ pub trait VoiceDaveEncryptor {
     fn encrypt_frame(mut b: Self, ssrc: u32, opus: [u8]) -> Option<Vec<u8>>;
 }
 
+priv fn VoiceDaveGateway.check_dave_ready<D: ?Discard + VoiceDaveEncryptor>(g: VoiceDaveGateway<D>) -> bool fails { Error } {
+    if g.gateway.conn.phase() is .Closed || g.gateway.recovery.action.is_some() {
+        fail Error { reason: "voice gateway closed" }
+    }
+    !g.failed && g.dave_version() is .Some(version) && version != 0 && g.backend.ready_for_audio()
+}
+
+/// Outbound DAVE readiness only. Check VoiceTransportSession.ready separately.
+pub fn VoiceDaveGateway.dave_ready<D: ?Discard + VoiceDaveEncryptor>(g: VoiceDaveGateway<D>) -> bool {
+    g.check_dave_ready() ?? false
+}
+
 pub struct VoiceOpusSender {
     priv speaking: VoiceSpeakingSender,
     priv clock: VoiceRtpClock,
@@ -34,10 +46,7 @@ priv fn dave_audio_frame(media: [u8], opus_len: u64) -> bool {
 pub fn VoiceOpusSender.send<D: ?Discard + VoiceDaveEncryptor, B: ?Discard + VoiceTransportBackend>(
     mut s: VoiceOpusSender, mut g: VoiceDaveGateway<D>, mut transport: VoiceTransportSession<B>,
     queues: VoiceOpusQueues, socket: std.os.Fd) -> VoiceSendStep needs { Io } fails { Error } {
-    if g.gateway.conn.phase() is .Closed || g.gateway.recovery.action.is_some() {
-        fail Error { reason: "voice gateway closed" }
-    }
-    if g.failed || g.version == 0 || !g.backend.ready_for_audio() || !transport.ready() { return .NotReady }
+    if !g.check_dave_ready()? || !transport.ready() { return .NotReady }
     if s.speaking.ssrc != transport.ssrc { fail Error { reason: "voice sender SSRC mismatch" } }
     let step = transport.next(mut s.speaking, !s.held.is_empty() || queues.audio_ready())
     if step is .Nothing { return .Idle }
@@ -60,8 +69,11 @@ pub fn VoiceOpusSender.send<D: ?Discard + VoiceDaveEncryptor, B: ?Discard + Voic
     let .Some(samples) = opus_samples(opus) else {
         fail Error { reason: "invalid Opus packet" }
     }
-    errdefer { if step is .Audio { s.held = move opus } }
-    let .Some(media) = g.backend.encrypt_frame(s.speaking.ssrc, opus) else {
+    let sent = false
+    defer { if !sent && step is .Audio { s.held = move opus } }
+    let encrypted = g.backend.encrypt_frame(s.speaking.ssrc, opus)
+    if !g.backend.ready_for_audio() { return .NotReady }
+    let .Some(media) = move encrypted else {
         fail Error { reason: "DAVE encryption failed" }
     }
     if !dave_audio_frame(media, opus.len()) { fail Error { reason: "invalid DAVE audio frame" } }
@@ -72,6 +84,7 @@ pub fn VoiceOpusSender.send<D: ?Discard + VoiceDaveEncryptor, B: ?Discard + Voic
     std.sys.Net.send(socket, packet) catch {
         std.sys.IoError { .. } => fail Error { reason: "voice UDP write failed" }
     }
+    sent = true
     s.clock.sent()
     s.sequence = s.sequence.wrapping_add(1)
     s.speaking.sent()

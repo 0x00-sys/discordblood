@@ -53,6 +53,7 @@ pub fn Bot.reply(b: Bot, interaction: u64, token: str, text: str) -> Reply needs
 
 /// Start `path` with a slash. For `route`, use the method and path with only the channel, server or webhook ID.
 /// An empty route skips the bot's authorization header and rate limit buckets.
+/// Cancel the calling task scope to stop this request, including rate limit waits.
 pub fn Bot.request(
     b: Bot, method: http.Method, path: str, route: str, json: str, options: RequestOptions = RequestOptions {},
 ) -> Reply needs { Io } fails { Error } {
@@ -91,9 +92,10 @@ priv fn request_body(
     q.body = move payload
     q.max_response_bytes = options.max_response_bytes
     let tries: u64 = 0
-    while !b.quit.is_set() {
+    while !b.quit.is_set() && !std.tasks.scope_cancelled() {
         if !route.is_empty() && !b.wait_turn(route, user) { break }
-        let sent = provide { RateLimitCall(b.limits, route, user) } { try http.Call.execute(q) }
+        let received = std.cell.Cell.new(ResponseHead {})
+        let sent = provide { RateLimitCall(b.limits, route, user, received) } { try http.Call.execute(q) }
         tries += 1
         let retry = tries <= options.max_retries.to_u64()
         let oversized = false
@@ -105,9 +107,14 @@ priv fn request_body(
             },
             .Err(_) => {
                 if !route.is_empty() { b.limits.with { mut l => finish_scoped(mut l, route, std.sys.Clock.now(), Answer {}, user) } }
+                if std.tasks.scope_cancelled() { break }
+                let head = received.get()
+                if head.status.is_some() {
+                    fail Error { reason: "incomplete Discord response", status: head.status, retry_after: head.retry_after }
+                }
                 // The client error can include a token in the URL.
                 if !(method is .Get) || !retry { fail Error { reason: "no answer from Discord" } }
-                let _ = b.quit.wait_timeout(tries * 500 * MS)
+                let _ = b.quit.wait_cancel(.Some(tries * 500 * MS))
                 continue
             },
         }
@@ -118,11 +125,11 @@ priv fn request_body(
             fail Error { reason: "Discord response too large", status: .Some(status), retry_after }
         }
         if status == 429 && retry && options.retry_on_rate_limit && retry_after is .Some(delay) && delay > 0 {
-            if route.is_empty() { let _ = b.quit.wait_timeout(delay) }
+            if route.is_empty() { let _ = b.quit.wait_cancel(.Some(delay)) }
             continue
         }
         if retry && retry_server_error(method, status, content_type) {
-            let _ = b.quit.wait_timeout(tries * 500 * MS)
+            let _ = b.quit.wait_cancel(.Some(tries * 500 * MS))
             continue
         }
         if status >= 400 {
@@ -137,6 +144,7 @@ priv fn request_body(
         let body = r.text() catch { _ => fail Error { reason: "unreadable answer", status: .Some(status) } }
         return Reply { status, body }
     }
+    if std.tasks.scope_cancelled() { fail Error { reason: "request cancelled" } }
     fail Error { reason: "the bot is stopping" }
 }
 
@@ -224,12 +232,12 @@ priv fn valid_rest_segment(part: str, reaction: bool, identity: bool = false) ->
 }
 
 priv fn Bot.wait_turn(b: Bot, route: str, user: str) -> bool needs { std.sys.Clock } {
-    while !b.quit.is_set() {
+    while !b.quit.is_set() && !std.tasks.scope_cancelled() {
         let now = std.sys.Clock.now()
         match b.limits.with({ mut l => take_scoped(mut l, route, now, user) }) {
             .Go => return true,
-            .Wait(at) => { let _ = b.quit.wait_timeout(at.saturating_sub(now)) },
-            .Busy => { let _ = b.quit.wait_timeout(5 * MS) },
+            .Wait(at) => { let _ = b.quit.wait_cancel(.Some(at.saturating_sub(now))) },
+            .Busy => { let _ = b.quit.wait_cancel(.Some(5 * MS)) },
         }
     }
     false

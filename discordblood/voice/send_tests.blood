@@ -2,6 +2,7 @@ namespace discordblood
 
 priv struct SendDaveSpy {
     ready: bool = true,
+    pause_on_encrypt: bool = false,
     response: Option<Vec<u8>> = .None,
     frames: Vec<Vec<u8>> = [],
 }
@@ -21,6 +22,7 @@ impl VoiceDaveEncryptor for SendDaveSpy {
     fn encrypt_frame(mut b: Self, ssrc: u32, opus: [u8]) -> Option<Vec<u8>> {
         assert b.ready && ssrc == std.u32.MAX
         b.frames.push(opus.to_vec())
+        if b.pause_on_encrypt { b.ready = false }
         b.response.clone()
     }
 }
@@ -29,7 +31,7 @@ priv fn send_gateway(move conn: http.WsConn) -> VoiceDaveGateway<SendDaveSpy> ne
     let c = dave_credentials()
     let gateway = identify_voice(move conn, c.guild_id, c.user_id, c.session_id, c.token, VoiceSinks {}, 1)?
     let backend = SendDaveSpy { response: .Some(b"xyz12345678\x01\x0c\xfa\xfa".to_vec()) }
-    VoiceDaveGateway { gateway, backend, version: 1 }
+    VoiceDaveGateway { gateway, backend, version: 1, transitions: DaveTransitions { active: .Some(1) } }
 }
 
 priv fn send_transport() -> VoiceTransportSession<TransportSpy> {
@@ -70,14 +72,24 @@ test "voice send gates both backends and paces encrypted UDP audio and silence b
         s.sequence = std.u16.MAX
         assert s.send(mut g, mut t, q, client)? == .Idle
         assert q.send([0x80, 1, 2]).is_ok()
+        g.transitions.active = .None
+        assert !g.dave_ready()
+        assert s.send(mut g, mut t, q, client)? == .NotReady
+        g.transitions.active = .Some(0)
+        assert !g.dave_ready()
+        assert s.send(mut g, mut t, q, client)? == .NotReady
+        g.transitions.active = .Some(1)
         g.backend.ready = false
+        assert !g.dave_ready()
         assert s.send(mut g, mut t, q, client)? == .NotReady
         g.backend.ready = true
         g.failed = true
+        assert !g.dave_ready()
         assert s.send(mut g, mut t, q, client)? == .NotReady
         assert q.audio_ready() && g.backend.frames.is_empty()
         g.failed = false
         t.backend.online = false
+        assert g.dave_ready()
         assert s.send(mut g, mut t, q, client)? == .NotReady
         t.backend.online = true
         let wrong = VoiceOpusSender.new(42)?
@@ -136,6 +148,63 @@ test "voice send gates both backends and paces encrypted UDP audio and silence b
                 }
             }
         }
+        let goodbye = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
+        peer.write_all(goodbye, deadline)?
+    }
+}
+
+test "voice send holds the current frame when DAVE pauses during encryption" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let (conn, peer) = fake_voice_gateway(deadline, [])?
+        defer peer.close_before(deadline)
+        let g = send_gateway(move conn)?
+        defer g.close()
+        let t = send_transport()
+        defer t.close()
+        let q = VoiceOpusQueues.new(true)
+        defer q.release()
+        let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move server)
+        std.sys.Net.set_nonblocking(server, true)?
+        let client = std.sys.dial_udp(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+        defer std.sys.Net.close_quiet(move client)
+        let s = VoiceOpusSender.new(std.u32.MAX)?
+        assert q.send([0x80, 1, 2]).is_ok()
+        assert q.send([0xf8, 3, 4]).is_ok()
+        assert s.send(mut g, mut t, q, client)? == .Speaking
+        g.backend.pause_on_encrypt = true
+        let valid = std.mem.replace(mut g.backend.response, .None)
+        provide { std.sys.Clock.Test } {
+            assert s.send(mut g, mut t, q, client)? == .NotReady
+            assert !g.dave_ready() && t.ready()
+            assert s.send(mut g, mut t, q, client)? == .NotReady
+            assert g.backend.frames.len() == 1
+            g.backend.ready = true
+            g.backend.response = move valid
+            assert s.send(mut g, mut t, q, client)? == .NotReady
+            assert !g.dave_ready() && q.audio_ready()
+            assert t.backend.input.is_empty() && t.counter == 0
+            assert s.sequence == 0 && voice_rtp_due_at(s.clock) == 0
+            let empty = std.bytes.Bytes.new()
+            assert (try std.sys.Net.recv_from(server, mut empty, 128)) is .Err(std.sys.IoError { kind: .WouldBlock, .. })
+            g.backend.ready = true
+            g.backend.pause_on_encrypt = false
+            assert g.dave_ready()
+            assert s.send(mut g, mut t, q, client)? == .Sent
+            expect_sent(server, 0, 0, 0)?
+            assert g.backend.frames.len() == 3
+            for frame in g.backend.frames { assert frame == [0x80, 1, 2] }
+            assert s.send(mut g, mut t, q, client)? == .WaitUntil(2_500_000)
+            std.sys.Clock.Test.advance(std.time.nanos(2_500_000))
+            assert s.send(mut g, mut t, q, client)? == .Sent
+            assert g.backend.frames[3] == [0xf8, 3, 4] && !q.audio_ready()
+            expect_sent(server, 1, 120, 1)?
+        }
+        g.gateway.recovery.action = .Some(.Resume)
+        assert !g.dave_ready()
+        assert (try s.send(mut g, mut t, q, client)) is .Err(Error { reason: "voice gateway closed", .. })
         let goodbye = std.bytes.Bytes.new()
         http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
         peer.write_all(goodbye, deadline)?
