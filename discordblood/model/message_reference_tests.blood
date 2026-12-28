@@ -1,0 +1,100 @@
+namespace discordblood
+
+test "omitted reply targets differ from deleted or unavailable targets" {
+    let reply = Reply { status: 200, body: r#"[
+        {"id":1,"channel_id":2,"type":19,"message_reference":{"message_id":3,"channel_id":2}},
+        {"id":4,"channel_id":2,"type":19,"referenced_message":null},
+        {"id":5,"channel_id":6,"type":21,"referenced_message":null}
+    ]"# }
+    let messages = reply.decode<Vec<Message>>()?
+    assert messages[0].message_reference is .Some(reference) && reference.kind == 0
+    assert messages[0].referenced_message is .Unchanged
+    assert !std.json.encode(messages[0]).contains("\"referenced_message\"")
+    assert messages[1].referenced_message is .Clear && messages[2].referenced_message is .Clear
+    assert std.json.encode(messages[1]).contains("\"referenced_message\":null")
+    assert messages[0].message_snapshots.is_empty()
+}
+
+test "reply targets decode as messages with their own member and references" {
+    let event = Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{
+        "id":1,"channel_id":2,"guild_id":3,"author":{"id":4},"type":19,
+        "message_reference":{"message_id":5,"channel_id":2},
+        "referenced_message":{
+            "id":"5","channel_id":2,"guild_id":6,"type":999,"content":"target",
+            "author":{"id":7,"username":"alice"},"member":{"nick":"Ali"},
+            "nonce":12345678901234567890123,"components":[{"type":99, "future":true}],
+            "message_reference":{"type":88,"message_id":8},"future":{},
+            "referenced_message":{"id":8,"channel_id":2,"content":"original"}
+        }
+    }"# }
+    let message = event.message_create()?.get()?
+    let .Set(target) = message.referenced_message else { assert false; return }
+    assert target.id.value == 5 && target.kind == 999 && target.content == "target"
+    assert target.author_name() == "Ali"
+    let member = target.member.take().get()?
+    assert member.guild_id == .Some(Id { value: 6 }) && member.user is .Some(user) && user.id.value == 7
+    assert target.message_reference is .Some(reference) && reference.kind == 88
+    let decoded = std.json.decode<Message>(std.json.encode(message))?
+    let .Set(copy) = decoded.referenced_message else { assert false; return }
+    assert copy.nonce is .Some(.Text(text)) && text == "12345678901234567890123"
+    assert copy.components == r#"[{"type":99, "future":true}]"#
+    assert copy.referenced_message is .Set(first) && first.content == "original"
+}
+
+test "forwarded snapshots read partial messages without an author or IDs" {
+    let message = std.json.decode<Message>(r#"{
+        "id":1,"channel_id":2,"message_reference":{"type":1,"message_id":"3","channel_id":4},
+        "message_snapshots":[{"message":{
+            "type":987,"content":"forward","timestamp":"then","edited_timestamp":null,"flags":65536,
+            "embeds":[{"title":"preview","video":{"width":128}}],
+            "attachments":[{"id":"5","filename":"a.png"}],
+            "mentions":[{"id":"6"}],"mention_roles":["7"],
+            "sticker_items":[{"id":8,"name":"wave","format_type":99}],
+            "stickers":[{"id":9,"name":"hello","tags":"hi","type":1,"format_type":2}],
+            "components":[{"type":88, "future":true}],"future":[]
+        }},{"message":{"content":"second"}}]
+    }"#)?
+    assert message.message_reference is .Some(reference) && reference.kind == 1
+    assert message.message_snapshots.len() == 2 && message.referenced_message is .Unchanged
+    let snapshot = message.message_snapshots[0].message
+    assert snapshot.kind == 987 && snapshot.content == "forward" && snapshot.flags == 65536
+    assert snapshot.timestamp == "then" && snapshot.edited_timestamp.is_none()
+    assert snapshot.embeds[0].video is .Some(video) && video.width == .Some(128)
+    assert snapshot.attachments[0].filename == "a.png"
+    assert snapshot.mentions[0].id.value == 6 && snapshot.mention_roles[0].value == 7
+    assert snapshot.sticker_items[0].format_type == 99 && snapshot.stickers[0].id.value == 9
+    let decoded = std.json.decode<Message>(std.json.encode(message))?
+    assert decoded.message_snapshots[0].message.components == r#"[{"type":88, "future":true}]"#
+    assert decoded.message_snapshots[1].message.content == "second"
+}
+
+test "cached message edits keep omitted targets and clear explicit nulls" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    let id = Id { value: 1 }
+    let event = Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{
+        "id":1,"channel_id":2,"referenced_message":{
+            "id":3,"channel_id":2,"message_snapshots":[{"message":{"content":"kept"}}]
+        }
+    }"# }
+    cache_event(b, event)
+    event.name = "MESSAGE_UPDATE"
+    event.json = r#"{"id":1,"channel_id":2,"content":"edit"}"#
+    cache_event(b, event)
+    let before = b.cached_message(id).get()?
+    event.json = r#"{"id":1,"channel_id":2,"referenced_message":null}"#
+    assert event.message_update()?.get()?.referenced_message is .Clear
+    cache_event(b, event)
+    assert b.cached_message(id).get()?.referenced_message is .Clear
+    assert before.referenced_message is .Set(target) && target.message_snapshots[0].message.content == "kept"
+}
+
+test "invalid targets and excessive reply nesting fail decoding" {
+    assert (try std.json.decode<Message>(r#"{"id":1,"channel_id":2,"referenced_message":{"id":3}}"#)).is_err()
+    assert (try std.json.decode<Message>(r#"{"id":1,"channel_id":2,"message_snapshots":[{}]}"#)).is_err()
+    let json = r#"{"id":1,"channel_id":2}"#
+    for _ in 0..7 { json = "{\"id\":1,\"channel_id\":2,\"referenced_message\":$json}" }
+    let deepest = std.json.decode<Message>(json)?
+    assert deepest.referenced_message is .Set(target) && target.id.value == 1
+    assert (try std.json.decode<Vec<Message>>("[$json]")).is_err()
+}

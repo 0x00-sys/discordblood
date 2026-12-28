@@ -1,0 +1,113 @@
+namespace discordblood
+
+test "voice DAVE preserves initialization, downgrade and execution IDs" {
+    let init = r#"{"op":21,"seq":0,"d":{"transition_id":0,"protocol_version":1}}"#
+    let .Some(a) = VoiceDaveFrame.parse_text(init)? else { assert false; return }
+    assert a.sequence == .Some(0)
+    assert a.message is .PrepareTransition { transition_id: 0, protocol_version: 1 }
+    let downgrade = r#"{"op":21,"d":{"transition_id":65535,"protocol_version":0}}"#
+    let .Some(b) = VoiceDaveFrame.parse_text(downgrade)? else { assert false; return }
+    assert b.sequence.is_none()
+    assert b.message is .PrepareTransition { transition_id: 65535, protocol_version: 0 }
+    let execute = r#"{"op":22,"seq":65535,"d":{"transition_id":65535}}"#
+    let .Some(c) = VoiceDaveFrame.parse_text(execute)? else { assert false; return }
+    assert c.sequence == .Some(65535)
+    assert c.message is .ExecuteTransition { transition_id: 65535 }
+}
+
+test "voice DAVE reads the full epoch without a transition ID" {
+    let text = r#"{"op":24,"seq":42,"d":{"epoch":18446744073709551615,"protocol_version":65535}}"#
+    let .Some(frame) = VoiceDaveFrame.parse_text(text)? else { assert false; return }
+    assert frame.sequence == .Some(42)
+    let .PrepareEpoch { epoch, protocol_version } = frame.message else { assert false; return }
+    assert epoch == std.u64.MAX && protocol_version == 65535
+}
+
+test "voice DAVE rejects malformed controls, client opcodes and binary opcodes in JSON" {
+    for text in [
+        "{", "{}", r#"{"op":21}"#, r#"{"op":22,"d":null}"#,
+        r#"{"op":21,"d":{"transition_id":0}}"#,
+        r#"{"op":21,"d":{"protocol_version":0}}"#,
+        r#"{"op":21,"d":{"transition_id":null,"protocol_version":1}}"#,
+        r#"{"op":21,"d":{"transition_id":0,"protocol_version":65536}}"#,
+        r#"{"op":22,"d":{}}"#, r#"{"op":22,"d":{"transition_id":-1}}"#,
+        r#"{"op":22,"d":{"transition_id":"7"}}"#, r#"{"op":22,"d":{"transition_id":65536}}"#,
+        r#"{"op":22,"seq":65536,"d":{"transition_id":1}}"#,
+        r#"{"op":24,"d":{"epoch":1}}"#, r#"{"op":24,"d":{"protocol_version":1}}"#,
+        r#"{"op":24,"d":{"epoch":0,"protocol_version":1}}"#,
+        r#"{"op":24,"d":{"epoch":18446744073709551616,"protocol_version":1}}"#,
+        r#"{"op":23,"d":{"transition_id":1}}"#, r#"{"op":29,"d":{"transition_id":1}}"#,
+        r#"{"op":31,"d":{"transition_id":1}}"#,
+    ] {
+        assert (try VoiceDaveFrame.parse_text(text)).is_err()
+    }
+}
+
+test "voice DAVE distinguishes unknown opcodes from malformed frames without echoing payloads" {
+    assert VoiceDaveFrame.parse_text(r#"{"op":8,"d":{}}"#)?.is_none()
+    assert VoiceDaveFrame.parse_text(r#"{"op":99,"seq":1,"d":{"transition_id":7}}"#)?.is_none()
+    assert VoiceDaveFrame.parse_binary([0, 1, 99])?.is_none()
+    assert VoiceDaveFrame.parse_binary([0, 1, 255, 7])?.is_none()
+    let text = r#"{"op":22,"d":{"transition_id":"private"}}"#
+    let .Err(a) = try VoiceDaveFrame.parse_text(text) else { assert false; return }
+    assert a.reason == "invalid DAVE execute transition"
+    let .Err(b) = try VoiceDaveFrame.parse_binary(b"\x00\x01\x1bprivate") else { assert false; return }
+    assert b.reason == "invalid DAVE proposals"
+}
+
+test "voice DAVE preserves the external sender and both proposal operations" {
+    let .Some(sender) = VoiceDaveFrame.parse_binary(b"\x80\x01\x19\x00\xff")? else { assert false; return }
+    assert sender.sequence == .Some(0x8001)
+    let .ExternalSender(data) = sender.message else { assert false; return }
+    assert data.eq(b"\x00\xff")
+    for operation in b"\x00\x01" {
+        let bytes: Vec<u8> = [0, 0, 27, operation, 2, 1, 0xff]
+        let .Some(frame) = VoiceDaveFrame.parse_binary(bytes)? else { assert false; return }
+        assert frame.sequence == .Some(0)
+        let .Proposals(payload) = frame.message else { assert false; return }
+        assert payload.eq(bytes.view_of()[3..])
+    }
+}
+
+test "voice DAVE separates network order sequence and transition IDs from MLS messages" {
+    let .Some(a) = VoiceDaveFrame.parse_binary(b"\xff\xff\x1d\x00\x00\x09")? else { assert false; return }
+    assert a.sequence == .Some(65535)
+    let .AnnounceCommit { transition_id, commit } = a.message else { assert false; return }
+    assert transition_id == 0 && commit.eq(b"\x09")
+    let .Some(b) = VoiceDaveFrame.parse_binary(b"\x12\x34\x1e\xab\xcd\x00\xff")? else { assert false; return }
+    assert b.sequence == .Some(0x1234)
+    let .Welcome { transition_id: id, welcome } = b.message else { assert false; return }
+    assert id == 0xabcd && welcome.eq(b"\x00\xff")
+}
+
+test "voice DAVE rejects every truncated envelope, unknown operations and non-server binary opcodes" {
+    for op in b"\x19\x1b\x1d\x1e" {
+        let bytes: Vec<u8> = [0, 1, op, 0, 1, 9]
+        let minimum: u64 = if op == 25 { 4 } else { 6 }
+        for n in 0..minimum {
+            assert (try VoiceDaveFrame.parse_binary(bytes.view_of()[..n])).is_err()
+        }
+        assert VoiceDaveFrame.parse_binary(bytes.view_of()[..minimum])?.is_some()
+    }
+    assert (try VoiceDaveFrame.parse_binary([0, 1, 27, 2, 1, 9])).is_err()
+    for op in b"\x15\x16\x17\x18\x1a\x1c\x1f" {
+        assert (try VoiceDaveFrame.parse_binary([0, 1, op, 0, 1, 9])).is_err()
+    }
+}
+
+test "voice DAVE checks the proposal list length before handing its contents to MLS" {
+    let frame = std.bytes.Bytes.new()
+    frame.push_bytes(b"\x00\x01\x1b\x00\x40\x40")
+    frame.resize(6 + 64, 0)
+    assert VoiceDaveFrame.parse_binary(frame)?.is_some()
+    frame.push_byte(0)
+    assert (try VoiceDaveFrame.parse_binary(frame)).is_err()
+    frame.resize(8 + 16384, 0)
+    frame.put_u32_be(4, 0x80004000)
+    assert VoiceDaveFrame.parse_binary(frame)?.is_some()
+    frame.put_u32_be(4, 0x80004001)
+    assert (try VoiceDaveFrame.parse_binary(frame)).is_err()
+    assert (try VoiceDaveFrame.parse_binary([0, 1, 27, 0, 0x40, 1, 9])).is_err()
+    assert (try VoiceDaveFrame.parse_binary([0, 1, 27, 1, 0x80, 0, 0, 1, 9])).is_err()
+    assert (try VoiceDaveFrame.parse_binary([0, 1, 27, 1, 0xc0])).is_err()
+}

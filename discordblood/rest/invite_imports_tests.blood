@@ -1,0 +1,76 @@
+namespace discordblood
+
+test "invite imports download CSV, replace it with one file and report completion" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let path = "/api/v10/invites/Ab%2B9/target-users"
+        let csv = "user_id\r\n18446744073709551615\r\n42\r\n"
+        http.ClientStubCtrl.on_get(path, 200, csv)
+        http.ClientStubCtrl.on_put(path, 204, "")
+        http.ClientStubCtrl.on_get("$path/job-status", 200,
+            r#"{"status":2,"total_users":2,"processed_users":2,"created_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:00:01Z"}"#)
+        assert b.invite_target_users_csv("Ab+9")? == csv
+        b.replace_invite_target_users("Ab+9", csv)?
+        let job = b.invite_import_status("Ab+9")?
+        assert job.status == INVITE_IMPORT_COMPLETED && job.total_users == 2 && job.processed_users == 2
+        assert job.created_at == "2026-01-01T00:00:00Z"
+        assert job.completed_at == .Some("2026-01-01T00:00:01Z") && job.error_message.is_none()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3
+        for request in seen { assert request.headers.get("authorization") == .Some("Bot test") }
+        assert seen[0].body == .Empty && seen[2].body == .Empty
+        let mime = seen[1].headers.get("content-type") ?? ""
+        let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
+        assert !boundary.is_empty()
+        let expected = "--$boundary\r\nContent-Disposition: form-data; name=\"target_users_file\"; filename=\"users.csv\"\r\nContent-Type: text/csv\r\n\r\n$csv\r\n--$boundary--\r\n"
+        assert seen[1].body == .Bytes { data: std.bytes.of_str(expected) }
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 3
+        assert routes.contains("GET /invites/:code/target-users")
+        assert routes.contains("PUT /invites/:code/target-users")
+        assert routes.contains("GET /invites/:code/target-users/job-status")
+    }
+}
+
+test "invite imports report partial progress and the failure message on a failed job" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/invites/ab/target-users/job-status", 200,
+            r#"{"status":3,"total_users":100,"processed_users":41,"created_at":"2025-01-08T12:00:00Z","completed_at":null,"error_message":"Failed to parse CSV file"}"#)
+        let job = b.invite_import_status("ab")?
+        assert job.status == INVITE_IMPORT_FAILED && job.total_users == 100 && job.processed_users == 41
+        assert job.completed_at.is_none() && job.error_message == .Some("Failed to parse CSV file")
+    }
+}
+
+test "invite imports reject unsafe invite codes and empty files before HTTP" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        for code in ["", "..", "a/b", "a?b", "a b", "%2f", "a／b"] {
+            assert (try b.invite_target_users_csv(code)) is .Err(Error { reason: "invalid invite code" })
+            assert (try b.replace_invite_target_users(code, "42")) is .Err(Error { reason: "invalid invite code" })
+            assert (try b.invite_import_status(code)) is .Err(Error { reason: "invalid invite code" })
+        }
+        for csv in ["", " \r\n"] {
+            assert (try b.replace_invite_target_users("ab", csv)) is .Err(Error { reason: "empty invite target CSV" })
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "invite import errors hide invite codes, invalid user IDs and unreadable responses" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let path = "/api/v10/invites/private/target-users"
+        http.ClientStubCtrl.on_get(path, 403, r#"{"code":50013,"message":"private"}"#)
+        http.ClientStubCtrl.on_put(path, 400, r#"{"target_users_file":["Invalid user ID: 18446744073709551616"]}"#)
+        http.ClientStubCtrl.on_get("$path/job-status", 200, r#"{"status":"private"}"#)
+        assert (try b.invite_target_users_csv("private")) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+        assert (try b.replace_invite_target_users("private", "user_id\n18446744073709551616\n")) is .Err(Error { reason: "Discord returned HTTP 400" })
+        assert (try b.invite_import_status("private")) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+    }
+}
