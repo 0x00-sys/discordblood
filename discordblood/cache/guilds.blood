@@ -20,6 +20,7 @@ priv fn cache_channel(mut c: Cache, shard: u64, guild: Option<Id>, channel: Chan
 
 priv fn mark_unavailable(mut c: Cache, id: Id, shard: u64) fails { std.json.Bad } {
     let .Some(old) = c.entries.get_view(.Guild(id)) else { return }
+    if old.shard != shard { return }
     let json = merge_fields(old.json, r#"{"unavailable":true}"#)?
     cache_put(mut c, .Guild(id), Record { shard, guild: .Some(id), channel: .None, json })
 }
@@ -27,8 +28,9 @@ priv fn mark_unavailable(mut c: Cache, id: Id, shard: u64) fails { std.json.Bad 
 priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     let g = std.json.decode<Guild>(e.json)?
     let guild = g.id
-    if e.name == "GUILD_UPDATE" && expression_shard(c, guild) is .Some(shard) && shard != e.shard { return }
+    if e.name == "GUILD_UPDATE" && guild_cache_shard(c, guild) is .Some(shard) && shard != e.shard { return }
     if g.unavailable { mark_unavailable(mut c, guild, e.shard)?; return }
+    if !valid_stages(c, guild, g.stage_instances) { return }
     let threads: Vec<ChannelChange> = []
     if e.name == "GUILD_CREATE" && !g.threads.is_empty() {
         threads = std.json.Cursor.new(e.json).field("threads")?.decode<Vec<ChannelChange>>()?
@@ -39,9 +41,13 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     let roles = std.mem.replace(mut g.roles, [])
     let emojis = std.mem.replace(mut g.emojis, [])
     let stickers = std.mem.replace(mut g.stickers, [])
+    let stages = std.mem.replace(mut g.stage_instances, [])
     let json = if e.name == "GUILD_UPDATE" {
-        cache_members_and_presences(mut c, e, guild, [])?
         let patch = std.json.decode<Map<str, std.json.Value>>(e.json)?
+        if patch.remove("stage_instances").is_some() {
+            forget(mut c) { key, item => key is .StageInstance(_) && item.guild == .Some(guild) }
+        }
+        cache_members_and_presences(mut c, e, guild, [])?
         for field in ["channels", "roles", "threads", "members", "presences", "emojis", "stickers"] { let _ = patch.remove(field) }
         let fields = std.json.encode(patch)
         if c.entries.get_view(.Guild(guild)) is .Some(old) { merge_fields(old.json, fields)? } else { fields }
@@ -64,5 +70,6 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     let data = std.json.Cursor.new(e.json)
     if !emojis.is_empty() || data.get_field("emojis")?.is_some() { cache_emojis(mut c, e.shard, guild, emojis) }
     if !stickers.is_empty() || data.get_field("stickers")?.is_some() { cache_stickers(mut c, e.shard, guild, stickers) }
+    for stage in stages { cache_stage(mut c, e.shard, stage) }
     cache_put(mut c, .Guild(guild), Record { shard: e.shard, guild: .Some(guild), channel: .None, json })
 }
