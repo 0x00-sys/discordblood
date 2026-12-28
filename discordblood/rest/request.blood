@@ -35,10 +35,8 @@ pub fn Bot.send_message(b: Bot, channel: u64, text: str) -> Reply needs { Io } f
 
 /// Answers a command or a button. Discord waits three seconds for it.
 pub fn Bot.reply(b: Bot, interaction: u64, token: str, text: str) -> Reply needs { Io } fails { Error } {
-    let part = ""
-    std.url.encode_component(mut part, token)
-    // Interaction callbacks do not count against the bot's global limit.
-    b.request(.Post, "/interactions/$interaction/$part/callback", "", "{\"type\":4,\"data\":{\"content\":${std.json.encode(text)}}}")?
+    let data = "{\"content\":${std.json.encode(text)},\"allowed_mentions\":{\"parse\":[]}}"
+    interaction_callback(b, Id { value: interaction }, token, 4, data)?
 }
 
 /// Start `path` with a slash. For `route`, use the method and path with only the channel, server or webhook ID.
