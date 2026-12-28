@@ -200,3 +200,29 @@ test "a speaking message read for a superseded voice join cannot reach its callb
         assert step is .Err(e) && e.reason == "voice join cancelled" && !spoke
     }
 }
+
+test "voice driver waits across a null endpoint and checks the deadline before creating a replacement" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let _ = joined_voice(b)?
+        let live = udp_voice_connection(b)?
+        let session = live.session()
+        let current = Option.Some(move live)
+        defer { if move current is .Some(rest) { rest.close() } }
+        let created = false
+        for stage in 0..4 {
+            if stage == 1 { server_dispatch(b, 11, r#"{"guild_id":"4194304","endpoint":null}"#) }
+            if stage == 2 { move_server(b, 12) }
+            let result = try session.replace_with_driver(b, mut current, false, 0,
+                { _, _ => created = true; .None }, { => TransportSpy {} }, { _ => () },
+                VoiceSinks.new(), { mut _backend, _action => .Failed })
+            match move result {
+                .Ok(.Some(unexpected)) => { unexpected.close(); assert false },
+                .Ok(.None) => assert stage != 2,
+                .Err(e) => assert stage == 2 && e.reason == "voice join timed out",
+            }
+            assert current.is_some() == (stage == 0) && !created
+        }
+    }
+}
