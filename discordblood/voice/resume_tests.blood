@@ -280,6 +280,21 @@ test "voice replay cannot extend the wait for Resumed" {
     }
 }
 
+test "a failed public DAVE resume keeps participants and speakers without replay" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(.empty()) } {
+        let g = VoiceDaveGateway { gateway: disconnected_voice(), backend: ParticipantSpy {}, version: 1 }
+        defer g.close()
+        let speakers = VoiceSpeakers.new()
+        let _ = receive_dave_participants(mut speakers, Id { value: 456 }, mut g.backend, r#"{"op":11,"d":{"user_ids":["2"]}}"#)?
+        speakers.receive(r#"{"op":5,"d":{"user_id":"2","ssrc":6,"speaking":1}}"#)?
+        let replayed = false
+        let result = try g.resume_with_participants("voice.discord.media", mut speakers, { _, _ => replayed = true })
+        assert result is .Err(err) && err.reason == "voice gateway connect failed: DNS lookup failed"
+        assert !replayed && g.recovery() == .Some(.Rejoin) && g.gateway.conn.is_none()
+        assert speakers.lookup(6) == .Some(Id { value: 2 }) && g.backend.calls == ["add 2"]
+    }
+}
+
 test "voice participant replay keeps the speaker map and delivers membership before MLS" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let deadline = std.sys.Clock.now() + 5 * SECOND
