@@ -154,7 +154,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Read and edit widget settings
 - [x] Get member counts by role
 - [x] Fetch computed server permissions for a member or role
-- [ ] Send URL-encoded audit log reasons in the `X-Audit-Log-Reason` header on raw authenticated requests
+- [x] Send URL-encoded audit log reasons in the `X-Audit-Log-Reason` header on raw authenticated requests
 - [ ] Add audit log reasons for server settings, integration removal, AutoMod rules, stages and scheduled event creation and edits
 - [ ] Add audit log reasons for member edits, kicks, bans, pruning and role changes
 - [ ] Add audit log reasons for channels, permission overwrites, voice status, announcement follows and bot-authenticated webhooks
