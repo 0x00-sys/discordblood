@@ -28,6 +28,7 @@ pub struct Guild {
     pub rules_channel_id: Option<Id> = .None,
     pub public_updates_channel_id: Option<Id> = .None,
     pub safety_alerts_channel_id: Option<Id> = .None,
+    pub incidents_data: Option<GuildIncidents> = .None,
     pub verification_level: u64 = 0,
     pub explicit_content_filter: u64 = 0,
     pub premium_tier: u64 = 0,
