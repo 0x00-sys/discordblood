@@ -1,0 +1,181 @@
+namespace discordblood
+
+pub const APPLICATION_GATEWAY_PRESENCE_LIMITED: u64 = 1 << 13
+pub const APPLICATION_GATEWAY_GUILD_MEMBERS_LIMITED: u64 = 1 << 15
+pub const APPLICATION_GATEWAY_MESSAGE_CONTENT_LIMITED: u64 = 1 << 19
+
+pub const EVENT_WEBHOOKS_DISABLED: u64 = 1
+pub const EVENT_WEBHOOKS_ENABLED: u64 = 2
+pub const EVENT_WEBHOOKS_DISABLED_BY_DISCORD: u64 = 3
+
+@derive(std.Json)
+pub struct Application {
+    pub id: Id,
+    pub name: str,
+    @std.Json(rename: "type") pub kind: Option<u64> = .None,
+    pub icon: Option<str> = .None,
+    pub description: str = "",
+    pub rpc_origins: Vec<str> = [],
+    pub bot_public: bool = false,
+    pub bot_require_code_grant: bool = false,
+    pub bot: Option<User> = .None,
+    pub terms_of_service_url: Option<str> = .None,
+    pub privacy_policy_url: Option<str> = .None,
+    pub owner: Option<User> = .None,
+    pub verify_key: str = "",
+    pub team: Option<ApplicationTeam> = .None,
+    pub guild_id: Option<Id> = .None,
+    pub guild: Option<Guild> = .None,
+    pub primary_sku_id: Option<Id> = .None,
+    pub slug: Option<str> = .None,
+    pub cover_image: Option<str> = .None,
+    pub flags: u64 = 0,
+    /// Full decimal bitset, including flags beyond bit 30.
+    pub flags_new: Option<str> = .None,
+    pub approximate_guild_count: Option<u64> = .None,
+    pub approximate_user_install_count: Option<u64> = .None,
+    pub approximate_user_authorization_count: Option<u64> = .None,
+    pub explicit_content_filter: Option<u64> = .None,
+    pub max_participants: Option<i64> = .None,
+    pub redirect_uris: Vec<str> = [],
+    pub interactions_endpoint_url: Option<str> = .None,
+    pub role_connections_verification_url: Option<str> = .None,
+    pub event_webhooks_url: Option<str> = .None,
+    pub event_webhooks_status: Option<u64> = .None,
+    pub event_webhooks_types: Vec<str> = [],
+    pub tags: Vec<str> = [],
+    pub install_params: Option<ApplicationInstallParams> = .None,
+    pub integration_types_config: Map<str, ApplicationIntegrationConfig> = Map.new(),
+    pub custom_install_url: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct ApplicationTeam {
+    pub id: Id,
+    pub name: str = "",
+    pub icon: Option<str> = .None,
+    pub owner_user_id: Option<Id> = .None,
+    pub members: Vec<ApplicationTeamMember> = [],
+}
+
+@derive(std.Json)
+pub struct ApplicationTeamMember {
+    pub membership_state: u64 = 0,
+    pub permissions: Vec<str> = [],
+    pub team_id: Option<Id> = .None,
+    pub user: Option<User> = .None,
+    pub role: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct ApplicationInstallParams { pub scopes: Vec<str>, pub permissions: str }
+
+@derive(std.Json)
+pub struct ApplicationIntegrationConfig {
+    @std.Json(omit_empty) pub oauth2_install_params: Option<ApplicationInstallParams> = .None,
+}
+
+@derive(std.Json)
+pub struct ApplicationEdit {
+    @std.Json(omit_empty) pub custom_install_url: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub description: Option<str> = .None,
+    @std.Json(omit_empty) pub role_connections_verification_url: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub install_params: std.FieldPatch<ApplicationInstallParams> = .Unchanged,
+    @std.Json(omit_empty) pub integration_types_config: Option<Map<str, ApplicationIntegrationConfig>> = .None,
+    @std.Json(omit_empty) pub flags: Option<u64> = .None,
+    @std.Json(omit_empty) pub icon: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub cover_image: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub interactions_endpoint_url: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub tags: Option<Vec<str>> = .None,
+    @std.Json(omit_empty) pub event_webhooks_url: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub event_webhooks_status: Option<u64> = .None,
+    @std.Json(omit_empty) pub event_webhooks_types: Option<Vec<str>> = .None,
+}
+
+@derive(std.Json)
+pub struct ActivityInstance {
+    pub application_id: Id,
+    pub instance_id: str,
+    pub launch_id: Id,
+    pub location: ActivityLocation,
+    pub users: Vec<Id>,
+}
+
+@derive(std.Json)
+pub struct ActivityLocation {
+    pub id: str,
+    pub kind: str,
+    pub channel_id: Id,
+    pub guild_id: Option<Id> = .None,
+}
+
+pub fn Bot.current_application(b: Bot) -> Application needs { Io } fails { Error } {
+    b.request(.Get, "/applications/@me", "GET /applications/@me", "")?.decode<Application>()?
+}
+
+pub fn Bot.oauth2_current_application(b: Bot) -> Application needs { Io } fails { Error } {
+    b.request(.Get, "/oauth2/applications/@me", "GET /oauth2/applications/@me", "")?.decode<Application>()?
+}
+
+pub fn Bot.application(b: Bot, app: Id) -> Application needs { Io } fails { Error } {
+    b.request(.Get, "/applications/$app", "GET /applications/:app", "")?.decode<Application>()?
+}
+
+pub fn Bot.edit_current_application(b: Bot, edit: ApplicationEdit) -> Application needs { Io } fails { Error } {
+    edit.check()?
+    b.request(.Patch, "/applications/@me", "PATCH /applications/@me", std.json.encode(edit))?.decode<Application>()?
+}
+
+pub fn Bot.edit_application(b: Bot, app: Id, edit: ApplicationEdit) -> Application needs { Io } fails { Error } {
+    edit.check()?
+    b.request(.Patch, "/applications/$app", "PATCH /applications/:app", std.json.encode(edit))?.decode<Application>()?
+}
+
+priv fn ApplicationEdit.check(edit: ApplicationEdit) fails { Error } {
+    let allowed = APPLICATION_GATEWAY_PRESENCE_LIMITED | APPLICATION_GATEWAY_GUILD_MEMBERS_LIMITED |
+        APPLICATION_GATEWAY_MESSAGE_CONTENT_LIMITED
+    if edit.flags is .Some(flags) && (flags & ~allowed) != 0 {
+        fail Error { reason: "only limited gateway intent flags can be edited" }
+    }
+    if edit.event_webhooks_status is .Some(status) && status != EVENT_WEBHOOKS_DISABLED && status != EVENT_WEBHOOKS_ENABLED {
+        fail Error { reason: "invalid event webhook status" }
+    }
+    if edit.tags is .Some(tags) {
+        if tags.len() > 5 { fail Error { reason: "an application can have at most 5 tags" } }
+        for tag in tags {
+            if tag.char_count() > 20 { fail Error { reason: "an application tag exceeds 20 characters" } }
+        }
+    }
+}
+
+pub fn Bot.application_activity_instance(b: Bot, app: Id, instance: str) -> ActivityInstance needs { Io } fails { Error } {
+    if instance.is_empty() || instance.contains(" ") || !valid_rest_segment(instance, false) {
+        fail Error { reason: "invalid activity instance ID" }
+    }
+    let path = "/applications/$app/activity-instances/"
+    std.url.encode_component(mut path, instance)
+    b.request(.Get, path, "GET /applications/:app/activity-instances/:instance", "")?.decode<ActivityInstance>()?
+}
+
+@derive(std.Json)
+priv struct ApplicationAttachment { attachment: Attachment }
+
+pub fn Bot.upload_application_attachment(b: Bot, app: Id, move file: Upload) -> Attachment needs { Io } fails { Error } {
+    if file.is_spoiler || !file.description.is_empty() {
+        fail Error { reason: "application attachments do not support spoilers or descriptions" }
+    }
+    let files: Vec<Upload> = [move file]
+    let _ = upload_attachments([], files)?
+    let bytes = std.sys.Random.bytes(24) catch { _ => fail Error { reason: "cannot create upload boundary" } }
+    let boundary = std.enc.hex_str(bytes)
+    let start = "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"${files[0].filename}\"\r\nContent-Type: ${files[0].content_type}\r\n\r\n"
+    let end = "\r\n--$boundary--\r\n"
+    let body = std.bytes.Bytes.with_capacity(start.len() + files[0].data.len() + end.len())
+    body.push_str(start)
+    body.push_bytes(files[0].data)
+    body.push_str(end)
+    let payload = http.ClientBody.Bytes { data: std.bytes.Bytes.into_vec(move body) }
+    let reply = request_body(b, .Post, "/applications/$app/attachment", "POST /applications/:app/attachment",
+        move payload, "multipart/form-data; boundary=$boundary")?
+    reply.decode<ApplicationAttachment>()?.attachment
+}
