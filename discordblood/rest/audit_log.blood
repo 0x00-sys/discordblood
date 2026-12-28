@@ -1,0 +1,210 @@
+namespace discordblood
+
+pub const AUDIT_GUILD_UPDATE: u64 = 1
+pub const AUDIT_CHANNEL_CREATE: u64 = 10
+pub const AUDIT_CHANNEL_UPDATE: u64 = 11
+pub const AUDIT_CHANNEL_DELETE: u64 = 12
+pub const AUDIT_CHANNEL_OVERWRITE_CREATE: u64 = 13
+pub const AUDIT_CHANNEL_OVERWRITE_UPDATE: u64 = 14
+pub const AUDIT_CHANNEL_OVERWRITE_DELETE: u64 = 15
+pub const AUDIT_CHANNEL_POSITION_UPDATE: u64 = 16
+pub const AUDIT_MEMBER_KICK: u64 = 20
+pub const AUDIT_MEMBER_PRUNE: u64 = 21
+pub const AUDIT_MEMBER_BAN_ADD: u64 = 22
+pub const AUDIT_MEMBER_BAN_REMOVE: u64 = 23
+pub const AUDIT_MEMBER_UPDATE: u64 = 24
+pub const AUDIT_MEMBER_ROLE_UPDATE: u64 = 25
+pub const AUDIT_MEMBER_MOVE: u64 = 26
+pub const AUDIT_MEMBER_DISCONNECT: u64 = 27
+pub const AUDIT_BOT_ADD: u64 = 28
+pub const AUDIT_ROLE_CREATE: u64 = 30
+pub const AUDIT_ROLE_UPDATE: u64 = 31
+pub const AUDIT_ROLE_DELETE: u64 = 32
+pub const AUDIT_ROLE_POSITION_UPDATE: u64 = 33
+pub const AUDIT_INVITE_CREATE: u64 = 40
+pub const AUDIT_INVITE_UPDATE: u64 = 41
+pub const AUDIT_INVITE_DELETE: u64 = 42
+pub const AUDIT_WEBHOOK_CREATE: u64 = 50
+pub const AUDIT_WEBHOOK_UPDATE: u64 = 51
+pub const AUDIT_WEBHOOK_DELETE: u64 = 52
+pub const AUDIT_EMOJI_CREATE: u64 = 60
+pub const AUDIT_EMOJI_UPDATE: u64 = 61
+pub const AUDIT_EMOJI_DELETE: u64 = 62
+pub const AUDIT_MESSAGE_DELETE: u64 = 72
+pub const AUDIT_MESSAGE_BULK_DELETE: u64 = 73
+pub const AUDIT_MESSAGE_PIN: u64 = 74
+pub const AUDIT_MESSAGE_UNPIN: u64 = 75
+pub const AUDIT_INTEGRATION_CREATE: u64 = 80
+pub const AUDIT_INTEGRATION_UPDATE: u64 = 81
+pub const AUDIT_INTEGRATION_DELETE: u64 = 82
+pub const AUDIT_STAGE_INSTANCE_CREATE: u64 = 83
+pub const AUDIT_STAGE_INSTANCE_UPDATE: u64 = 84
+pub const AUDIT_STAGE_INSTANCE_DELETE: u64 = 85
+pub const AUDIT_STICKER_CREATE: u64 = 90
+pub const AUDIT_STICKER_UPDATE: u64 = 91
+pub const AUDIT_STICKER_DELETE: u64 = 92
+pub const AUDIT_GUILD_SCHEDULED_EVENT_CREATE: u64 = 100
+pub const AUDIT_GUILD_SCHEDULED_EVENT_UPDATE: u64 = 101
+pub const AUDIT_GUILD_SCHEDULED_EVENT_DELETE: u64 = 102
+pub const AUDIT_THREAD_CREATE: u64 = 110
+pub const AUDIT_THREAD_UPDATE: u64 = 111
+pub const AUDIT_THREAD_DELETE: u64 = 112
+pub const AUDIT_APPLICATION_COMMAND_PERMISSION_UPDATE: u64 = 121
+pub const AUDIT_SOUNDBOARD_SOUND_CREATE: u64 = 130
+pub const AUDIT_SOUNDBOARD_SOUND_UPDATE: u64 = 131
+pub const AUDIT_SOUNDBOARD_SOUND_DELETE: u64 = 132
+pub const AUDIT_AUTO_MODERATION_RULE_CREATE: u64 = 140
+pub const AUDIT_AUTO_MODERATION_RULE_UPDATE: u64 = 141
+pub const AUDIT_AUTO_MODERATION_RULE_DELETE: u64 = 142
+pub const AUDIT_AUTO_MODERATION_BLOCK_MESSAGE: u64 = 143
+pub const AUDIT_AUTO_MODERATION_FLAG_TO_CHANNEL: u64 = 144
+pub const AUDIT_AUTO_MODERATION_USER_COMMUNICATION_DISABLED: u64 = 145
+pub const AUDIT_AUTO_MODERATION_QUARANTINE_USER: u64 = 146
+pub const AUDIT_CREATOR_MONETIZATION_REQUEST_CREATED: u64 = 150
+pub const AUDIT_CREATOR_MONETIZATION_TERMS_ACCEPTED: u64 = 151
+pub const AUDIT_ONBOARDING_PROMPT_CREATE: u64 = 163
+pub const AUDIT_ONBOARDING_PROMPT_UPDATE: u64 = 164
+pub const AUDIT_ONBOARDING_PROMPT_DELETE: u64 = 165
+pub const AUDIT_ONBOARDING_CREATE: u64 = 166
+pub const AUDIT_ONBOARDING_UPDATE: u64 = 167
+pub const AUDIT_HOME_SETTINGS_CREATE: u64 = 190
+pub const AUDIT_HOME_SETTINGS_UPDATE: u64 = 191
+pub const AUDIT_VOICE_CHANNEL_STATUS_CREATE: u64 = 192
+pub const AUDIT_VOICE_CHANNEL_STATUS_DELETE: u64 = 193
+
+@derive(Copy)
+pub enum AuditLogCursor { Latest, Before(Id), After(Id) }
+
+@derive(Copy)
+pub struct AuditLogPage {
+    pub user_id: Option<Id> = .None,
+    pub action_type: Option<u64> = .None,
+    pub cursor: AuditLogCursor = .Latest,
+    pub limit: u64 = 50,
+}
+
+@derive(std.Json)
+pub struct AuditLog {
+    @std.Json(rename: "audit_log_entries") pub entries: Vec<AuditLogEntry>,
+    pub users: Vec<User> = [],
+    pub threads: Vec<Channel> = [],
+    pub application_commands: Vec<RegisteredCommand> = [],
+    pub integrations: Vec<AuditIntegration> = [],
+    pub guild_scheduled_events: Vec<AuditScheduledEvent> = [],
+    pub auto_moderation_rules: Vec<Option<AuditModerationRule>> = [],
+    pub webhooks: Vec<AuditWebhook> = [],
+}
+
+@derive(std.Json)
+pub struct AuditLogEntry {
+    pub id: Id,
+    pub action_type: u64,
+    pub user_id: Option<Id>,
+    pub target_id: Option<str>,
+    pub reason: Option<str>,
+    pub options: Option<AuditLogOptions>,
+    pub changes: Vec<AuditLogChange> = [],
+}
+
+@derive(std.Json)
+pub struct AuditLogOptions {
+    pub application_id: Option<Id>,
+    pub auto_moderation_rule_name: Option<str>,
+    pub auto_moderation_rule_trigger_type: Option<str>,
+    pub channel_id: Option<Id>,
+    pub count: Option<str>,
+    pub delete_member_days: Option<str>,
+    pub id: Option<Id>,
+    pub members_removed: Option<str>,
+    pub message_id: Option<Id>,
+    pub role_name: Option<str>,
+    @std.Json(rename: "type") pub kind: Option<str>,
+    pub integration_type: Option<str>,
+    pub status: Option<str>,
+}
+
+/// Unchanged means the field was absent. Clear means it was explicitly null.
+@derive(std.Json)
+pub struct AuditLogChange {
+    pub key: str,
+    @std.Json(omit_empty) pub old_value: std.FieldPatch<std.json.Value> = .Unchanged,
+    @std.Json(omit_empty) pub new_value: std.FieldPatch<std.json.Value> = .Unchanged,
+}
+
+@derive(std.Json)
+pub struct AuditIntegration {
+    pub id: Id,
+    pub name: str,
+    @std.Json(rename: "type") pub kind: str,
+    pub account: Option<AuditIntegrationAccount>,
+    pub application_id: Option<Id>,
+}
+
+@derive(std.Json)
+pub struct AuditIntegrationAccount { pub id: str, pub name: str }
+
+@derive(std.Json)
+pub struct AuditScheduledEvent {
+    pub id: Id,
+    pub guild_id: Id,
+    pub name: str,
+    pub channel_id: Option<Id>,
+    pub description: Option<str>,
+    pub scheduled_start_time: Option<str>,
+    pub scheduled_end_time: Option<str>,
+    pub status: Option<u64>,
+    pub entity_type: Option<u64>,
+}
+
+@derive(std.Json)
+pub struct AuditModerationRule {
+    pub id: Id,
+    pub guild_id: Id,
+    pub name: str,
+    pub creator_id: Option<Id>,
+    pub event_type: Option<u64>,
+    pub trigger_type: Option<u64>,
+    pub enabled: Option<bool>,
+    pub exempt_roles: Vec<Id> = [],
+    pub exempt_channels: Vec<Id> = [],
+}
+
+@derive(std.Json)
+pub struct AuditWebhook {
+    pub id: Id,
+    @std.Json(rename: "type") pub kind: u64,
+    pub guild_id: Option<Id>,
+    pub channel_id: Option<Id>,
+    pub name: Option<str>,
+    pub avatar: Option<str>,
+    pub application_id: Option<Id>,
+    pub user: Option<User>,
+    pub source_guild: Option<Guild>,
+    pub source_channel: Option<WebhookSourceChannel>,
+}
+
+/// Latest and Before return newest first. After returns oldest first, starting at ID zero for the first page.
+pub fn Bot.audit_log(b: Bot, guild: Id, page: AuditLogPage) -> AuditLog needs { Io } fails { Error } {
+    if page.limit < 1 || page.limit > 100 { fail Error { reason: "audit log limit must be between 1 and 100" } }
+    let path = "/guilds/$guild/audit-logs"
+    let query = "?limit=${page.limit}"
+    if page.user_id is .Some(user) { query.push("&user_id=$user") }
+    if page.action_type is .Some(action) { query.push("&action_type=$action") }
+    match page.cursor {
+        .Latest => {},
+        .Before(id) => query.push("&before=$id"),
+        .After(id) => query.push("&after=$id"),
+    }
+    let log = b.request(.Get, "$path$query", "GET $path", "")?.decode<AuditLog>()?
+    for entry in mut log.entries {
+        let action = entry.action_type
+        if action != AUDIT_WEBHOOK_CREATE && action != AUDIT_WEBHOOK_UPDATE && action != AUDIT_WEBHOOK_DELETE { continue }
+        for change in mut entry.changes {
+            if change.key == "token" || change.key == "url" {
+                change.old_value = .Unchanged
+                change.new_value = .Unchanged
+            }
+        }
+    }
+    log
+}

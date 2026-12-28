@@ -90,7 +90,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Show how to answer a server message by DM
 - [ ] Show how to handle concurrent messages in a thread
 - [ ] Show autocomplete for the focused command option
-- [ ] Show how to read a context menu's target message
+- [x] Show how to read a context menu's target message
 
 ## Commands
 
@@ -125,9 +125,9 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Stickers
 - [x] Soundboard
 - [x] Scheduled events
-- [ ] Stages
+- [x] Stages
 - [x] Auto moderation
-- [ ] Audit log
+- [x] Audit log
 - [x] Application
 - [x] Entitlements
 - [x] Subscriptions
@@ -138,14 +138,14 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 ### Servers
 
-- [ ] Get and list templates. Keep numeric placeholder IDs and exact permission bits in snapshots
-- [ ] Create, sync, edit and delete templates
+- [x] Get and list templates. Keep numeric placeholder IDs and exact permission bits in snapshots
+- [x] Create, sync, edit and delete templates
 - [x] Read and update onboarding prompts and default channels
-- [ ] Read and edit welcome screens, including clearing fields
+- [x] Read and edit welcome screens, including clearing fields
 - [ ] Read new member home settings and handle an empty response
-- [ ] List and delete integrations
+- [x] List and delete integrations
 - [ ] Preview and start a member prune for 1 to 30 days
-- [ ] Set and clear incident restrictions on invites and direct messages
+- [x] Set and clear incident restrictions on invites and direct messages
 - [ ] List, filter, approve and reject join requests
 - [ ] Read public widgets and build widget image URLs
 - [ ] Read and edit widget settings
@@ -246,11 +246,11 @@ Discord requires XChaCha20-Poly1305 support for voice packets and end-to-end enc
 Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 
 - [x] Request a join and wait for both voice state and voice server updates, in either order
-- [ ] Time out a pending join without cancelling a newer one
+- [x] Time out a pending join without cancelling a newer one
 - [x] Connect to Voice Gateway v8 and advertise the supported DAVE version
 - [x] Send heartbeats with the last sequence number and detect missed replies
 - [x] Discover the public IP address and port over UDP
-- [ ] Select the transport mode once per session and check the session description
+- [x] Select the transport mode once per session and check the session description
 - [ ] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`
 - [ ] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
 - [ ] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE
@@ -273,7 +273,7 @@ Signaling and recovery can use test backends. Secure audio needs a verified RTP 
 Keep signaling and routing in discordblood. Leave MLS and frame encryption to an app-supplied DAVE backend.
 
 - [ ] Send Media Sink Wants (op 15) only when configured. Check `any` and each SSRC (0 to 100) and resend the latest settings on fresh sessions
-- [ ] Let callers combine microphone, soundshare and priority speaking flags
+- [x] Let callers combine microphone, soundshare and priority speaking flags
 - [ ] Deliver speaking flags and speaker IDs to handlers without delaying disconnects
 - [ ] Apply voice server updates in order after joining. Disconnect on a null endpoint and wait for its replacement
 - [ ] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
@@ -300,5 +300,5 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 ## Before 0.1.0
 
 - [ ] A run against the real Discord with a test bot
-- [ ] Examples for commands, components and moderation
-- [ ] New benchmarks with typed events and the cache
+- [x] Examples for commands, components and moderation
+- [x] New benchmarks with typed events and the cache
