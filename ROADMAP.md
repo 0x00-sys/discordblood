@@ -300,7 +300,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
 - [x] Cancel in-flight handshakes and UDP discovery on close
 - [x] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
-- [ ] Apply the voice message size limit during resume and back off after repeated oversized messages
+- [x] Apply the voice message size limit during resume and back off after repeated oversized messages
 - [x] Send UDP keepalives and recover from write failures only if the socket is still current
 - [x] Replace a pending WebSocket resume with one fresh join on UDP failure
 - [ ] Ignore stale events, retries and teardown from a previous connection or join

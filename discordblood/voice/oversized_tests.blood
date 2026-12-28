@@ -1,0 +1,182 @@
+namespace discordblood
+
+priv fn oversized_header(opcode: u8) -> std.bytes.Bytes {
+    let header = std.bytes.Bytes.new()
+    header.push_byte(0x80 | opcode)
+    header.push_byte(127)
+    header.push_u64_be((16 << 20) + 1)
+    move header
+}
+
+test "voice decoder rejects oversized frame headers and fragmented messages at 16 MiB" {
+    let nonce: [u8; 16] = [116, 104, 101, 32, 115, 97, 109, 112, 108, 101, 32, 110, 111, 110, 99, 101]
+    let config = voice_dial_config().client
+    assert config.max_frame_bytes == 16 << 20 && config.max_message_bytes == 16 << 20
+    for kind in ["text", "binary", "fragmented"] {
+        let client = http.WsClient.connect("voice.discord.media", "/?v=8", nonce, [], .None, config)?
+        let events: Vec<http.WsEvent> = []
+        client.receive("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n", mut events)?
+        events.clear()
+        let frame = std.bytes.Bytes.new()
+        if kind == "fragmented" {
+            let chunk = Vec.filled<u8>(1 << 20, 0)
+            for i in 0..16 {
+                frame.clear()
+                http.ws_encode_frame_into(mut frame, false, if i == 0 { 2 } else { 0 }, chunk, .None)
+                client.receive(frame, mut events)?
+            }
+            frame.clear()
+            http.ws_encode_frame_into(mut frame, true, 0, b"x", .None)
+        } else {
+            frame = oversized_header(if kind == "text" { 1 } else { 2 })
+        }
+        assert (try client.receive(frame, mut events)) is .Err(.TooLarge { len, max }) && len == max + 1 && max == 16 << 20
+        assert events.is_empty()
+    }
+}
+
+test "voice retry delay doubles to one minute and resets on stability or another close" {
+    let r = voice_recovery()
+    let now: u64 = 0
+    let seconds: Vec<u64> = [0, 1, 2, 4, 8, 16, 32, 60, 60]
+    for delay in seconds {
+        voice_oversized(mut r, .Resume, now)
+        let deadline = now + delay * SECOND
+        if delay > 0 { assert voice_decision(r, deadline - 1) == .Some(.WaitForRetry { deadline }) }
+        assert voice_decision(r, deadline) == .Some(.Resume)
+        now = deadline + MS
+    }
+    now += 30 * SECOND
+    voice_oversized(mut r, .Resume, now)
+    assert voice_decision(r, now) == .Some(.Resume)
+    let _ = voice_closed(mut r, .Some(4015), now)
+    voice_oversized(mut r, .Resume, now)
+    assert voice_decision(r, now) == .Some(.Resume)
+    voice_oversized(mut r, .Resume, now)
+    assert voice_decision(r, now) is .Some(.WaitForRetry { .. })
+    let _ = voice_closed(mut r, .Some(4017), now)
+    assert voice_decision(r, now) == .Some(.Stop)
+}
+
+test "voice oversized messages after Identify and Resumed delay the next resume without advancing seq_ack" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let (conn, peer) = fake_voice_gateway(deadline, [])?
+        defer peer.close_before(0)
+        let c = dave_credentials()
+        let g = identify_voice(move conn, c.guild_id, c.user_id, c.session_id, c.token, VoiceSinks.new(), 0)?
+        defer g.close()
+        peer.write_all(oversized_header(1), deadline)?
+        assert (try g.next_message(deadline)) is .Err(err) && err.reason == VOICE_TOO_LARGE
+        assert g.conn.is_none() && g.recovery() == .Some(.Resume) && g.heartbeat.seq_ack() == -1
+        let frames = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut frames, true, 1, VOICE_RESUMED, .None)
+        let (fresh, remote) = fake_voice_gateway(deadline, frames)?
+        defer remote.close_before(0)
+        let first: Option<http.WsConn> = .Some(move fresh)
+        defer { if move first is .Some(unused) { unused.abort() } }
+        resume_voice(mut g, "voice.discord.media", { _ => () }, { url => resume_socket(mut first, url) })?
+        remote.write_all(oversized_header(2), deadline)?
+        let (retry, server) = fake_voice_gateway(deadline, frames)?
+        defer server.close_before(0)
+        let pending: Option<http.WsConn> = .Some(move retry)
+        defer { if move pending is .Some(unused) { unused.abort() } }
+        let now = std.sys.Clock.now()
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.nanos(now))
+            assert (try g.next_message(deadline)) is .Err(err) && err.reason == VOICE_TOO_LARGE
+            assert g.heartbeat.seq_ack() == 0 && g.conn.is_none()
+            assert g.recovery() == .Some(.WaitForRetry { deadline: now + SECOND })
+            assert (try resume_voice(mut g, "voice.discord.media", { _ => () }, { url => resume_socket(mut pending, url) })).is_err()
+            assert pending.is_some()
+            std.sys.Clock.Test.advance(std.time.nanos(SECOND))
+            assert g.recovery() == .Some(.Resume)
+            resume_voice(mut g, "voice.discord.media", { _ => () }, { url => resume_socket(mut pending, url) })?
+            assert pending.is_none() && g.recovery().is_none()
+        }
+    }
+}
+
+test "voice oversized replay and upgrade failures delay rejoin and never reach the callback" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for stage in ["dial", "upgrade", "replay"] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let _ = joined_voice(b)?
+            let g = expired_voice()
+            defer g.close()
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let frames = std.bytes.Bytes.new()
+            if stage == "upgrade" {
+                http.ws_encode_frame_into(mut frames, true, 1, VOICE_HELLO, .None)
+                frames.push_bytes(oversized_header(1))
+            }
+            let (conn, peer) = fake_voice_gateway(deadline, frames)?
+            defer peer.close_before(0)
+            let pending: Option<http.WsConn> = .Some(move conn)
+            defer { if move pending is .Some(unused) { unused.abort() } }
+            if stage == "replay" { peer.write_all(oversized_header(2), deadline)? }
+            let now = std.sys.Clock.now()
+            provide { std.sys.Clock.Test } {
+                std.sys.Clock.Test.advance(std.time.nanos(now))
+                voice_oversized(mut g.recovery, .Resume, now)
+                let seen = false
+                let .Err(err) = try resume_voice(mut g, "voice.discord.media", { _ => seen = true }, { url =>
+                    if stage == "dial" { return .Err(Error { reason: VOICE_TOO_LARGE }) }
+                    resume_socket(mut pending, url)
+                }) else { assert false; return }
+                assert !seen && err.reason == VOICE_TOO_LARGE && g.conn.is_none() && g.heartbeat.seq_ack() == -1
+                assert g.recovery() == .Some(.WaitForRetry { deadline: now + SECOND })
+                assert !g.request_rejoin(b)?
+                std.sys.Clock.Test.advance(std.time.nanos(SECOND))
+                assert g.recovery() == .Some(.Rejoin) && g.request_rejoin(b)?
+                assert g.recovery() == .Some(.Stop) && !g.request_rejoin(b)?
+            }
+        }
+    }
+}
+
+test "voice oversized frame queued behind a DAVE request delays a fresh join" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let frames = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut frames, true, 2, b"\x00\x07\x1b\x00\x01\x08", .None)
+        frames.push_bytes(oversized_header(1))
+        let (conn, peer) = fake_voice_gateway(deadline, frames)?
+        defer peer.close_before(0)
+        let recovery = voice_recovery()
+        voice_oversized(mut recovery, .Resume, std.sys.Clock.now())
+        recovery.action = .None
+        let gateway = VoiceGateway { conn: .Some(move conn), session_id: "session", heartbeat: VoiceHeartbeat.new(),
+            recovery, sinks: VoiceSinks.new() }
+        let backend = TestDave { version: 1, closed: std.sync.Shared.new_mutex<Vec<u16>>([]) }
+        let g = VoiceDaveGateway { gateway, backend, version: 1 }
+        defer g.close()
+        assert (try g.next_message(deadline)) is .Err(err) && err.reason == "could not send DAVE MLS message"
+        assert g.gateway.conn.is_none() && g.failed
+        let .Some(.WaitForRetry { deadline: retry }) = g.recovery() else { assert false; return }
+        assert voice_decision(g.gateway.recovery, retry) == .Some(.Rejoin)
+    }
+}
+
+test "voice oversized retry deadline survives UDP failure replacing a delayed resume" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let _ = joined_voice(b)?
+        let c = udp_voice_connection(b)?
+        defer c.close()
+        let k = VoiceKeepalive.new()
+        let s = k.opened(c.socket, 0)
+        assert k.tick(s, 0) == .Some(.Rejoin)
+        provide { std.sys.Clock.Test } {
+            voice_oversized(mut c.gateway.gateway.recovery, .Resume, 0)
+            voice_oversized(mut c.gateway.gateway.recovery, .Resume, 0)
+            assert !c.request_udp_rejoin(b, k, s)?
+            assert c.gateway.recovery() == .Some(.WaitForRetry { deadline: SECOND })
+            std.sys.Clock.Test.advance(std.time.nanos(SECOND))
+            assert c.gateway.recovery() == .Some(.Rejoin)
+            assert c.request_udp_rejoin(b, k, s)? && !c.request_udp_rejoin(b, k, s)?
+        }
+    }
+}

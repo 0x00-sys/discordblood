@@ -59,7 +59,8 @@ priv fn voice_address(server: Id, user: Id, session_id: str, endpoint: str, toke
 }
 
 priv fn dial_voice(url: str) -> http.WsConn needs { Io } fails { Error } {
-    http.WsConn.connect(url, [], .None, http.WsDialConfig {}) catch {
+    http.WsConn.connect(url, [], .None, voice_dial_config()) catch {
+        http.WsConnError.Protocol(.TooLarge { .. }) => fail Error { reason: VOICE_TOO_LARGE },
         err => fail Error { reason: "voice gateway connect failed: ${socket_reason(err)}" },
     }
 }
@@ -128,7 +129,10 @@ priv fn voice_heartbeat_step(mut conn: http.WsConn, mut recovery: VoiceRecoveryS
 pub fn VoiceGateway.next_message(mut g: VoiceGateway, deadline: u64) -> Option<http.WsMessage> needs { Io } fails { Error } {
     if g.recovery.action.is_some() { fail voice_close_error(g.recovery) }
     let .Some(conn) = g.conn.take() else { fail voice_close_error(g.recovery) }
-    defer replace_voice_socket(mut g, .Some(move conn))
+    defer {
+        if g.recovery.action.is_some() { conn.abort() }
+        else { replace_voice_socket(mut g, .Some(move conn)) }
+    }
     loop {
         let now = std.sys.Clock.now()
         // A close can already be queued behind a message from the same read.
@@ -145,6 +149,10 @@ pub fn VoiceGateway.next_message(mut g: VoiceGateway, deadline: u64) -> Option<h
             .Ok(.Some(.Closed(_))) | .Ok(.None) => fail voice_closed(mut g.recovery, .None, std.sys.Clock.now()),
             .Ok(.Some(_)) | .Err(.Transport(.Timeout {})) => continue,
             .Err(err) => {
+                if err is .Protocol(.TooLarge { .. }) {
+                    voice_oversized(mut g.recovery, .Resume, std.sys.Clock.now())
+                    fail Error { reason: VOICE_TOO_LARGE }
+                }
                 if err is .Transport(_) { let _ = voice_closed(mut g.recovery, .None, now) }
                 fail Error { reason: "voice gateway read failed: ${socket_reason(err)}" }
             },
@@ -168,27 +176,44 @@ pub fn VoiceGateway.next_message(mut g: VoiceGateway, deadline: u64) -> Option<h
     }
 }
 
+// A close or decoder error can follow the upgrade or a DAVE request in the same read.
+priv fn pending_voice_close(mut conn: http.WsConn, mut r: VoiceRecoveryState, fallback: VoiceRecovery, now: u64)
+    -> Option<Error> needs { Io } {
+    loop {
+        match try conn.next_event(now) {
+            .Ok(.Some(.Closed(.Clean(.Status { code, .. })))) => {
+                let err = voice_closed(mut r, .Some(code), now)
+                if r.action == .Some(.Resume) { r.action = .Some(fallback) }
+                return .Some(move err)
+            },
+            .Ok(.Some(_)) => continue,
+            .Err(.Protocol(.TooLarge { .. })) => {
+                voice_oversized(mut r, fallback, now)
+                return .Some(Error { reason: VOICE_TOO_LARGE })
+            },
+            _ => {
+                r.oversized = .None
+                r.action = .Some(fallback)
+                return .None
+            },
+        }
+    }
+}
+
 priv fn write_voice(mut g: VoiceGateway, on_failure: VoiceRecovery, write: (mut http.WsConn, u64) -> bool) -> bool needs { Io } {
     if g.recovery.action.is_some() { return false }
     let .Some(conn) = g.conn.take() else { return false }
     let now = std.sys.Clock.now()
     if conn.phase() is .Closed {
         defer conn.abort()
-        // A terminal close can follow a DAVE request in the same read.
-        while (try conn.next_event(now)) is .Ok(.Some(event)) {
-            if event is .Closed(.Clean(.Status { code, .. })) {
-                let _ = voice_closed(mut g.recovery, .Some(code), now)
-                if g.recovery.action != .Some(.Resume) { return false }
-                break
-            }
-        }
-        g.recovery.action = .Some(on_failure)
+        let _ = pending_voice_close(mut conn, mut g.recovery, on_failure, now)
         return false
     }
     let step = g.heartbeat.tick(now)
     let deadline = voice_write_deadline(g.heartbeat, now)
     if (try voice_heartbeat_step(mut conn, mut g.recovery, move step, deadline)).is_err() || !write(mut conn, deadline) {
         conn.abort()
+        g.recovery.oversized = .None
         g.recovery.action = .Some(on_failure)
         return false
     }
