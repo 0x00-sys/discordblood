@@ -341,6 +341,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Run a bot against a local gateway and HTTP server through ordered updates, permissions, interaction replies, uploads, rate limits and deletion
 - [x] Fail the stress run on missing sends, early logins, invalid resumes or broken rate limits
 - [x] Check the README from a fresh clone and run all tests, isolated stress and three benchmark passes per mode and workload
+- [x] Build the ping bot in a separate workspace using the README's Git dependency and grants
 - [x] Verify the final build against fake Discord, including REST stubs, gateway faults, concurrent handlers and voice peers
 - [ ] A run against the real Discord with a test bot
 - [x] Examples for commands, components and moderation

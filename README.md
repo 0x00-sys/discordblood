@@ -75,15 +75,28 @@ Combine [gateway intents](discordblood/gateway/intents.blood) with `|` in `Optio
 
 Call `bot.set_presence(discordblood.Presence { status: "idle" })?` before or during a run. To show a game, set `activities: [discordblood.Activity { name: "Chess" }]`. Each connected shard sends the latest update when Discord's rate limit allows. An empty list clears activities.
 
-To use the library, add it to the `deps` in your `package.blood`. The example's [package.blood](examples/ping/package.blood) and [workspace.blood](workspace.blood) show the permissions it needs.
+## Install in another Blood project
+
+With Blood 0.0.25, add these entries to `deps` in your `package.blood`. The ping bot uses `http.Client.Host` directly. Discordblood needs `.Stdio` for gateway retry messages.
 
 ```rust
 Dep {
     name: "discordblood"
     source: .Git { url: "https://github.com/0x00-sys/discordblood", branch: "main", path: "discordblood" }
-    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
 }
+Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
 ```
+
+Include these entries in `grants` in your [workspace.blood](workspace.blood), or in `package.blood` for a standalone package.
+
+```rust
+Grant { via: ["http", "schedule"], caps: [.Clock] }
+Grant { via: ["http", "tls"], caps: [.Fs] }
+Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+```
+
+Run `blood pkg lock`, then `blood pkg fetch` and `blood check`. Commit `package.lock` to keep the same revision of `main` on other machines.
 
 ## Register commands
 
