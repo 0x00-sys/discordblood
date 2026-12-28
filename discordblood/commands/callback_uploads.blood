@@ -14,17 +14,17 @@ pub fn Bot.respond_with_files_and_callback(
 
 /// Include the IDs of previous attachments to retain in keep.
 pub fn Bot.update_component_message_with_files(
-    b: Bot, i: Interaction, edit: MessageEdit, keep: Vec<Id>, files: Vec<Upload>,
+    b: Bot, i: Interaction, edit: MessageEdit, keep: Vec<Id>, files: Vec<Upload>, clear_mentions: bool = false,
 ) needs { Io } fails { Error } {
-    let data = component_update_data(i, edit, b.options.allowed_mentions, keep, files)?
+    let data = component_update_data(i, edit, b.options.allowed_mentions, clear_mentions, keep, files)?
     let _ = upload_callback(b, i, 7, data, files, false)?
 }
 
 /// Include the IDs of previous attachments to retain in keep.
 pub fn Bot.update_component_message_with_files_and_callback(
-    b: Bot, i: Interaction, edit: MessageEdit, keep: Vec<Id>, files: Vec<Upload>,
+    b: Bot, i: Interaction, edit: MessageEdit, keep: Vec<Id>, files: Vec<Upload>, clear_mentions: bool = false,
 ) -> InteractionCallbackResponse needs { Io } fails { Error } {
-    let data = component_update_data(i, edit, b.options.allowed_mentions, keep, files)?
+    let data = component_update_data(i, edit, b.options.allowed_mentions, clear_mentions, keep, files)?
     upload_callback(b, i, 7, data, files, true)?.decode<InteractionCallbackResponse>()?
 }
 

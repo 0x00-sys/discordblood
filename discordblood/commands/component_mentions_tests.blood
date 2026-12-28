@@ -1,0 +1,67 @@
+namespace discordblood
+
+test "component updates distinguish inherited, suppressed and null mentions in both callback modes" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0, allowed_mentions: AllowedMentions { parse: ["everyone"] } })
+        defer b.close()
+        stub_mention_requests()
+        let i = read_interaction(r#"{"id":"11","application_id":"22","token":"fake.token","type":3,"data":{"custom_id":"go","component_type":2}}"#)?
+        let files: Vec<Upload> = [Upload { filename: "note.txt", data: [65] }]
+        let edit = MessageEdit { content: .Some("updated") }
+        let silent = MessageEdit { allowed_mentions: AllowedMentions {}, ..edit.clone() }
+        for clear in [false, true] {
+            b.update_component_message(i, edit, clear)?
+            let _ = b.update_component_message_with_callback(i, edit, clear)?
+            b.update_component_message_with_files(i, edit, [], files, clear)?
+            let _ = b.update_component_message_with_files_and_callback(i, edit, [], files, clear)?
+        }
+        b.update_component_message(i, silent, true)?
+        let _ = b.update_component_message_with_callback(i, silent, true)?
+        b.update_component_message_with_files(i, silent, [], files, true)?
+        let _ = b.update_component_message_with_files_and_callback(i, silent, [], files, true)?
+        let reply = MessageSend { content: "updated" }
+        b.respond(i, reply)?
+        let _ = b.respond_with_callback(i, reply)?
+        b.respond_with_files(i, reply, files)?
+        let _ = b.respond_with_files_and_callback(i, reply, files)?
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 16
+        let defaults = r#"{"parse":["everyone"],"replied_user":false}"#
+        let policies = [defaults.clone(), "null", r#"{"parse":[],"replied_user":false}"#, defaults.clone()]
+        for n in 0..16 {
+            let target = if n % 2 == 0 { UPLOAD_TARGET } else { CALLBACK_TARGET }
+            assert seen[n].url == "https://discord.com$target"
+            let mentions = policies[n / 4]
+            let payload = if n < 12 {
+                "{\"type\":7,\"data\":{\"content\":\"updated\",\"allowed_mentions\":$mentions"
+            } else {
+                "{\"type\":4,\"data\":{\"allowed_mentions\":$mentions,\"content\":\"updated\""
+            }
+            if n % 4 < 2 {
+                assert seen[n].body == .Json { data: "$payload}}" }
+            } else {
+                payload.push(r#","attachments":[{"id":"0","filename":"note.txt"}]}}"#)
+                let mime = seen[n].headers.get("content-type") ?? ""
+                let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
+                assert seen[n].body is .Bytes { data } && std.bytes.eq(data, multipart(payload, files, boundary)?)
+            }
+        }
+        assert edit.allowed_mentions.inherit && !silent.allowed_mentions.inherit
+        assert std.json.encode(b.options.allowed_mentions) == defaults
+    }
+}
+
+test "component updates clear inherited mentions on v2 messages and respect edited policies" {
+    let i = read_interaction(r#"{"id":"11","application_id":"22","token":"fake.token","type":3,
+        "message":{"id":"4","channel_id":"3","flags":32768},"data":{"custom_id":"go","component_type":2}}"#)?
+    let edit = std.json.decode<MessageEdit>("{}")?
+    assert (try std.json.decode<MessageEdit>(r#"{"allowed_mentions":null}"#)).is_err()
+    let defaults = AllowedMentions { parse: ["everyone"] }
+    let body = component_update_data(i, edit, defaults, true)?
+    assert body == r#"{"content":null,"embeds":null,"flags":32768,"allowed_mentions":null,"poll":null}"#
+    assert edit.flags.is_none() && edit.allowed_mentions.inherit
+    edit.allowed_mentions.users.push(Id { value: 9 })
+    let limited = component_update_data(i, edit, defaults, true)?
+    assert limited.contains(r#""allowed_mentions":{"parse":[],"users":["9"],"replied_user":false}"#)
+}

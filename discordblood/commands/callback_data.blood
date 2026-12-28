@@ -40,9 +40,9 @@ pub fn Bot.defer_update_with_callback(b: Bot, i: Interaction) -> InteractionCall
 }
 
 pub fn Bot.update_component_message_with_callback(
-    b: Bot, i: Interaction, edit: MessageEdit,
+    b: Bot, i: Interaction, edit: MessageEdit, clear_mentions: bool = false,
 ) -> InteractionCallbackResponse needs { Io } fails { Error } {
-    callback_data(b, i, 7, component_update_data(i, edit, b.options.allowed_mentions)?)?
+    callback_data(b, i, 7, component_update_data(i, edit, b.options.allowed_mentions, clear_mentions)?)?
 }
 
 pub fn Bot.autocomplete_with_callback(
