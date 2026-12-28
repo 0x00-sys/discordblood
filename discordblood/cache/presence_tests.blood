@@ -1,0 +1,116 @@
+namespace discordblood
+
+priv fn presence_change(b: Bot, move json: str, shard: u64 = 0) {
+    cache_event(b, Event { shard, name: "PRESENCE_UPDATE", json: move json })
+}
+
+test "guild presences share member profiles and keep omitted fields across updates" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{
+        "id":"3","members":[{"user":{"id":"7","username":"Pat","global_name":"P","avatar":"a","bot":true,"public_flags":4},"nick":"One","roles":["5"]}],
+        "presences":[{"user":{"id":"7"},"status":"online","activities":[{"name":"Play","type":0,"assets":{"large_image":"pic"}}],"client_status":{"desktop":"online"}}]
+    }"# })
+    let .Some(before) = b.cached_presence(guild, user) else { assert false; return }
+    assert before.guild_id == guild && before.user.username == "Pat" && before.user.global_name == .Some("P")
+    assert before.activities[0].assets is .Some(assets) && assets.large_image == .Some("pic")
+    presence_change(b, r#"{"guild_id":"3","user":{"id":"7","avatar":null,"bot":false,"public_flags":0},"client_status":{"web":"idle"}}"#)
+    let .Some(after) = b.cached_presence(guild, user) else { assert false; return }
+    assert after.status == "online" && after.activities.len() == 1
+    assert after.client_status.len() == 1 && after.client_status.lookup("web") == .Some("idle")
+    assert after.user.avatar.is_none() && !after.user.bot && after.user.public_flags == 0
+    assert after.user.global_name == .Some("P") && after.user.username == "Pat"
+    assert b.cached_user(user) is .Some(u) && u.avatar.is_none() && !u.bot && u.username == "Pat"
+    assert b.cached_member(guild, user) is .Some(m) && m.nick == .Some("One") && m.roles.len() == 1 && m.user is .Some(u) && u.avatar.is_none()
+    presence_change(b, r#"{"guild_id":"3","user":{"id":"7","global_name":null},"activities":[],"client_status":{}}"#)
+    assert b.cached_presence(guild, user) is .Some(p) && p.user.global_name.is_none() && p.activities.is_empty() && p.client_status.is_empty()
+    cache_event(b, Event { shard: 0, name: "USER_UPDATE", json: r#"{"id":"7","avatar":"new"}"# })
+    assert b.cached_presence(guild, user) is .Some(p) && p.user.avatar == .Some("new") && p.user.username == "Pat"
+    assert before.user.avatar == .Some("a") && before.user.bot && before.client_status.contains("desktop")
+}
+
+test "member chunks retain rich activities and skip malformed or foreign presences independently" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    presence_change(b, r#"{"guild_id":"3","user":{"id":"7","username":"Pat","avatar":"a"},"status":"online"}"#)
+    cache_event(b, Event { shard: 0, name: "GUILD_MEMBERS_CHUNK", json: r#"{
+        "guild_id":"3","members":[{"user":{"id":"7"},"nick":"P"}],"chunk_index":0,"chunk_count":1,
+        "presences":[null,{"user":{}},{"guild_id":"4","user":{"id":"7","username":"wrong"}},
+            {"user":{"id":"7","global_name":"New"},"status":"idle","activities":[{"type":99,"name":"game","application_id":18446744073709551615,"timestamps":{"start":42}}]},
+            {"user":{"id":"7","username":"bad"},"activities":[{"name":"broken","type":"bad"}]}]
+    }"# })
+    let .Some(p) = b.cached_presence(guild, user) else { assert false; return }
+    assert p.user.username == "Pat" && p.user.avatar == .Some("a") && p.user.global_name == .Some("New")
+    assert p.status == "idle" && p.activities[0].application_id == .Some(Id { value: std.u64.MAX })
+    assert p.activities[0].timestamps is .Some(times) && times.start == .Some(42)
+    assert b.cached_member(guild, user) is .Some(m) && m.nick == .Some("P") && m.user is .Some(u) && u.global_name == .Some("New")
+    assert b.cached_presence(Id { value: 4 }, user).is_none()
+    cache_event(b, Event { shard: 0, name: "GUILD_MEMBER_UPDATE", json: r#"{"guild_id":"3","user":{"id":"7","avatar":null},"nick":"Other"}"# })
+    assert b.cached_presence(guild, user) is .Some(a) && a.user.avatar.is_none() && a.user.username == "Pat"
+}
+
+test "presence removals and guild replacements stay scoped to the server" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let other = Id { value: 4 }
+    let user = Id { value: 7 }
+    presence_change(b, r#"{"guild_id":"3","user":{"id":"7","username":"Pat"},"status":"online","client_status":{"desktop":"online"},"activities":[{"name":"a","type":0}]}"#)
+    presence_change(b, r#"{"guild_id":"4","user":{"id":"7"},"status":"dnd"}"#, 1)
+    presence_change(b, r#"{"guild_id":"3","user":{"id":"7"},"status":"offline"}"#)
+    assert b.cached_presence(guild, user) is .Some(p) && p.status == "offline" && p.activities.is_empty() && p.client_status.is_empty()
+    assert b.cached_member(guild, user).is_none()
+    cache_event(b, Event { shard: 0, name: "GUILD_MEMBER_REMOVE", json: r#"{"guild_id":"3","user":{"id":"7"}}"# })
+    assert b.cached_presence(guild, user).is_none()
+    assert b.cached_presence(other, user) is .Some(p) && p.status == "dnd" && p.user.username == "Pat"
+    cache_event(b, Event { shard: 0, name: "GUILD_UPDATE", json: r#"{"id":"3","presences":[{"user":{"id":"7"},"status":"idle"}]}"# })
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"3","unavailable":true}"# })
+    assert b.cached_presence(guild, user) is .Some(p) && p.status == "idle"
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"3"}"# })
+    assert b.cached_presence(guild, user).is_none()
+    cache_event(b, Event { shard: 1, name: "GUILD_DELETE", json: r#"{"id":"4"}"# })
+    assert b.cached_presence(other, user).is_none()
+    assert b.cache.with({ mut c => c.member_users.is_empty() })
+}
+
+test "presence profiles survive user and member eviction until the final record leaves" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    cache_event(b, Event { shard: 0, name: "GUILD_MEMBER_ADD", json: r#"{"guild_id":"3","user":{"id":"7","username":"Pat","avatar":"a"}}"# })
+    presence_change(b, r#"{"guild_id":"3","user":{"id":"7"},"status":"online"}"#)
+    assert b.cached_user(user).is_none()
+    presence_change(b, r#"{"guild_id":"3","user":{"id":"7","username":"New"}}"#)
+    assert b.cached_member(guild, user) is .Some(m) && m.display_name() == "New"
+    presence_change(b, r#"{"guild_id":"4","user":{"id":"7"},"status":"idle"}"#, 1)
+    assert b.cached_member(guild, user).is_none()
+    assert b.cache.with({ mut c => c.entries.len() }) == 2
+    cache_event(b, Event { shard: 1, name: "READY", json: r#"{"user":{"id":"9"}}"# })
+    assert b.cached_presence(Id { value: 4 }, user).is_none()
+    assert b.cached_presence(guild, user) is .Some(p) && p.user.username == "New" && p.user.avatar == .Some("a")
+    remember(b, 10)
+    assert b.cached_presence(guild, user).is_none()
+    assert b.cache.with({ mut c => c.member_users.is_empty() })
+}
+
+test "a chunk can supply the user of a presence even when only one record fits" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    cache_event(b, Event { shard: 0, name: "GUILD_MEMBERS_CHUNK", json: r#"{
+        "guild_id":"3","chunk_index":0,"chunk_count":1,
+        "members":[{"user":{"id":"7","username":"Pat"}},{"user":{"id":"8","username":"Other"}}],
+        "presences":[{"user":{"id":"7"},"status":"online"}]
+    }"# })
+    assert b.cached_presence(guild, user) is .Some(p) && p.user.username == "Pat"
+    assert b.cached_member(guild, user).is_none() && b.cached_user(user).is_none()
+    assert b.cache.with({ mut c => c.entries.len() == 1 && c.member_users.len() == 1 })
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"3"}"# })
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() && c.member_users.is_empty() })
+}

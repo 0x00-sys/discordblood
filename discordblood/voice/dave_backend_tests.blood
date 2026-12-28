@@ -1,0 +1,116 @@
+namespace discordblood
+
+priv struct TestDave {
+    version: u16,
+    closed: std.sync.Shared<std.sync.Mutex<Vec<u16>>>,
+}
+
+impl VoiceDaveBackend for TestDave {
+    fn max_protocol_version(backend: Self) -> u16 { backend.version }
+    fn close(move backend: Self) {
+        backend.closed.with_mutex { mut versions => versions.push(backend.version) }
+        backend.closed.release_mutex()
+    }
+}
+
+priv fn dave_credentials() -> VoiceCredentials {
+    VoiceCredentials {
+        guild_id: Id { value: 123 }, user_id: Id { value: 456 }, channel_id: Id { value: 789 },
+        session_id: "session", endpoint: "voice.discord.media", token: std.Redacted.new("fake"),
+    }
+}
+
+test "voice DAVE validates credentials before creation and closes on dial failure" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let c = dave_credentials()
+        let closed = std.sync.Shared.new_mutex<Vec<u16>>([])
+        defer closed.release_mutex()
+        let calls: u64 = 0
+        for attempt in 0..4 {
+            c.channel_id.value = if attempt == 0 { 0 } else { 789 }
+            c.endpoint = if attempt == 1 { "invalid" } else { "voice.discord.media" }
+            let result = try VoiceDaveGateway.connect<TestDave>(c, { user, channel =>
+                calls += 1
+                if user.value != 456 || channel.value != 789 { return .None }
+                if attempt == 2 { return .None }
+                .Some(TestDave { version: 3, closed: closed.share() })
+            })
+            let err = match move result {
+                .Ok(g) => { g.close(); assert false; return },
+                .Err(e) => e,
+            }
+            let reasons = ["missing voice channel", "invalid voice gateway endpoint", "could not create DAVE backend",
+                "voice gateway connect failed: DNS lookup failed"]
+            assert err.reason == reasons[attempt]
+        }
+        assert calls == 2
+        assert closed.with_mutex({ versions => versions.clone() }) == [3]
+    }
+}
+
+test "voice DAVE identifies with each fresh backend and closes it once even if Identify fails" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let closed = std.sync.Shared.new_mutex<Vec<u16>>([])
+        defer closed.release_mutex()
+        let versions: Vec<u16> = [1, 65535, 0, 7]
+        let calls: u64 = 0
+        for i in 0..versions.len() {
+            let version = versions[i]
+            let reject_identify = i == versions.len() - 1
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let frames = std.bytes.Bytes.new()
+            let resumed = r#"{"op":9,"d":null}"#
+            if reject_identify {
+                http.ws_encode_frame_into(mut frames, true, 8, b"\x03\xe8", .None)
+            } else {
+                http.ws_encode_frame_into(mut frames, true, 1, resumed, .None)
+            }
+            let (conn, peer) = fake_voice_gateway(deadline, frames)?
+            defer peer.close_before(deadline)
+            if reject_identify { assert (try conn.next_event(deadline)) is .Ok(.Some(.Closed(_))) }
+            let pending: Option<http.WsConn> = .Some(move conn)
+            defer { if move pending is .Some(unused) { unused.abort() } }
+            let result = try open_dave_gateway<TestDave>(dave_credentials(), { user, channel =>
+                if user.value != 456 || channel.value != 789 { return .None }
+                calls += 1
+                .Some(TestDave { version, closed: closed.share() })
+            }, VoiceSinks.new(), { url =>
+                if url != "wss://voice.discord.media/?v=8" { return .Err(Error { reason: "wrong address" }) }
+                let .Some(ws) = std.mem.replace(mut pending, .None) else { return .Err(Error { reason: "duplicate dial" }) }
+                .Ok(move ws)
+            })
+            match move result {
+                .Err(e) => assert reject_identify && e.reason == "could not send voice Identify",
+                .Ok(g) => {
+                    defer g.close()
+                    assert !reject_identify && g.max_dave_version() == version
+                    assert g.next_message(deadline)? == .Some(.Text(resumed.clone()))
+                    assert g.recovery().is_none() && g.move_update(move_state_event()).is_none()
+                    g.media_sink_wants(VoiceMediaSinkWants { any: 10 })?
+                    assert g.media_sinks().frame == .Some(r#"{"op":15,"d":{"any":10}}"#)
+                    assert closed.with_mutex({ seen => seen.len() }) == i
+                    while peer.read_line_str(4096, deadline)? is .Some(line) && !line.is_empty() {}
+                    let rx = std.bytes.Bytes.new()
+                    loop {
+                        match http.ws_decode_frame(rx, 4096) {
+                            .Incomplete => assert peer.read(mut rx, 4096, deadline)? > 0,
+                            .Frame { frame, .. } => {
+                                assert frame.masked && frame.fin && frame.opcode == 1
+                                let identify = std.json.Cursor.new(frame.payload)
+                                assert identify.field("op")?.as_u64()? == 0
+                                assert identify.field("d")?.field("max_dave_protocol_version")?.as_u64()? == version.to_u64()
+                                break
+                            },
+                            _ => { assert false; return },
+                        }
+                    }
+                    let goodbye = std.bytes.Bytes.new()
+                    http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
+                    peer.write_all(goodbye, deadline)?
+                },
+            }
+        }
+        assert calls == versions.len()
+        assert closed.with_mutex({ seen => seen.clone() }) == versions
+    }
+}

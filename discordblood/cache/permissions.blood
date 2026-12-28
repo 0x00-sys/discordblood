@@ -1,6 +1,7 @@
 namespace discordblood
 
 /// Requires complete cached roles and overwrites. These bits do not establish private thread membership.
+/// In hidden channels the bot lacks VIEW_CHANNEL. Only the bot, owner and administrators have known permissions.
 pub fn Bot.cached_channel_permissions(b: Bot, user: Id, channel: Id, now: std.time.Timestamp) -> u64 fails { Error } {
     let snapshot = b.cache.with { mut c => try permission_snapshot(c, user, channel, .None) }?
     snapshot.permissions(now)?
@@ -18,6 +19,7 @@ pub fn Bot.cached_message_permissions(b: Bot, message: Message, now: std.time.Ti
 
 priv struct PermissionSnapshot {
     guild_id: Id,
+    is_self: bool,
     guild: str,
     channel: str,
     parent: Option<str> = .None,
@@ -40,7 +42,8 @@ priv fn permission_snapshot(c: Cache, user: Id, channel: Id, supplied: Option<Me
     }
     member.user = .Some(User { id: user })
     let snapshot = PermissionSnapshot {
-        guild_id: guild, guild: permission_record(c, .Guild(guild), guild)?, channel: ch.json.clone(), member,
+        guild_id: guild, is_self: c.bot_id == .Some(user) && user.value != 0,
+        guild: permission_record(c, .Guild(guild), guild)?, channel: ch.json.clone(), member,
     }
     if ch.thread_parent is .Known(id) { snapshot.parent = .Some(permission_record(c, .Channel(id), guild)?) }
     snapshot.roles.push(permission_record(c, .Role(guild), guild)?)
@@ -50,6 +53,14 @@ priv fn permission_snapshot(c: Cache, user: Id, channel: Id, supplied: Option<Me
     snapshot
 }
 
+priv fn deny_hidden_view(mut source: Channel, guild: Id) {
+    // The Gateway flag proves the bot cannot view the channel even when the real overwrites are absent.
+    source.flags = source.flags & ~CHANNEL_OBFUSCATED
+    source.permission_overwrites = [
+        PermissionOverwrite { id: guild, kind: 0, allow: "0", deny: "$PERMISSION_VIEW_CHANNEL" },
+    ]
+}
+
 priv fn PermissionSnapshot.permissions(snapshot: PermissionSnapshot, now: std.time.Timestamp) -> u64 fails { Error } {
     let guild = std.json.decode<Guild>(snapshot.guild) catch { _ => fail Error { reason: "invalid cached guild" } }
     let channel = std.json.decode<Channel>(snapshot.channel) catch { _ => fail Error { reason: "invalid cached channel" } }
@@ -57,7 +68,14 @@ priv fn PermissionSnapshot.permissions(snapshot: PermissionSnapshot, now: std.ti
         guild.roles.push(std.json.decode<Role>(json) catch { _ => fail Error { reason: "invalid cached role" } })
     }
     if snapshot.parent is .Some(json) {
-        guild.channels.push(std.json.decode<Channel>(json) catch { _ => fail Error { reason: "invalid cached thread parent" } })
+        let parent = std.json.decode<Channel>(json) catch { _ => fail Error { reason: "invalid cached thread parent" } }
+        if snapshot.is_self && ((channel.flags | parent.flags) & CHANNEL_OBFUSCATED) != 0 {
+            channel.flags = channel.flags & ~CHANNEL_OBFUSCATED
+            deny_hidden_view(mut parent, guild.id)
+        }
+        guild.channels.push(move parent)
+    } else if snapshot.is_self && (channel.flags & CHANNEL_OBFUSCATED) != 0 {
+        deny_hidden_view(mut channel, guild.id)
     }
     guild.channel_permissions(snapshot.member, channel, now)?
 }
