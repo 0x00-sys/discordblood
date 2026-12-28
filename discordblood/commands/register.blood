@@ -2,6 +2,7 @@ namespace discordblood
 
 /// Pass .None for global commands. Registering the same name and kind replaces the command.
 pub fn Bot.register_command(b: Bot, app: Id, guild: Option<Id>, command: Command) -> RegisteredCommand needs { Io } fails { Error } {
+    check_entry_point(guild, command)?
     let r = b.command_request(.Post, app, guild, .None, std.json.encode(command))?
     r.decode<RegisteredCommand>()?
 }
@@ -18,6 +19,7 @@ pub fn Bot.commands(b: Bot, app: Id, guild: Option<Id>, locale: Option<str> = .N
 }
 
 pub fn Bot.edit_command(b: Bot, app: Id, guild: Option<Id>, id: Id, edit: CommandEdit) -> RegisteredCommand needs { Io } fails { Error } {
+    if edit.handler.is_some() { check_entry_edit(guild, edit)? }
     let r = b.command_request(.Patch, app, guild, .Some(id), std.json.encode(edit))?
     r.decode<RegisteredCommand>()?
 }
@@ -28,6 +30,14 @@ pub fn Bot.delete_command(b: Bot, app: Id, guild: Option<Id>, id: Id) needs { Io
 
 /// Replaces every command in this scope, across all kinds. An empty list deletes them all.
 pub fn Bot.overwrite_commands(b: Bot, app: Id, guild: Option<Id>, commands: Vec<Command>) -> Vec<RegisteredCommand> needs { Io } fails { Error } {
+    let has_entry_point = false
+    for command in commands {
+        check_entry_point(guild, command)?
+        if command.kind == COMMAND_PRIMARY_ENTRY_POINT {
+            if has_entry_point { fail Error { reason: "an app can have only one entry point" } }
+            has_entry_point = true
+        }
+    }
     let r = b.command_request(.Put, app, guild, .None, std.json.encode(commands))?
     r.decode<Vec<RegisteredCommand>>()?
 }

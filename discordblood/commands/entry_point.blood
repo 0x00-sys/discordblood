@@ -1,0 +1,55 @@
+namespace discordblood
+
+priv fn check_entry_point(guild: Option<Id>, command: Command) fails { Error } {
+    if command.kind != COMMAND_PRIMARY_ENTRY_POINT {
+        if command.handler.is_some() { fail Error { reason: "only entry point commands can have a handler" } }
+        return
+    }
+    check_entry_handler(guild, command.handler, !command.options.is_empty())?
+    check_entry_text(command.name, 32)?
+    check_entry_text(command.description, 100)?
+    if command.name_localizations is .Some(names) { check_entry_translations(names, 32)? }
+    if command.description_localizations is .Some(descriptions) { check_entry_translations(descriptions, 100)? }
+}
+
+priv fn check_entry_edit(guild: Option<Id>, edit: CommandEdit) fails { Error } {
+    check_entry_handler(guild, edit.handler, edit.options.is_some())?
+    if edit.name is .Some(name) { check_entry_text(name, 32)? }
+    if edit.description is .Some(description) { check_entry_text(description, 100)? }
+    if edit.name_localizations is .Set(names) { check_entry_translations(names, 32)? }
+    if edit.description_localizations is .Set(descriptions) { check_entry_translations(descriptions, 100)? }
+}
+
+priv fn check_entry_handler(guild: Option<Id>, handler: Option<u64>, has_options: bool) fails { Error } {
+    if guild.is_some() { fail Error { reason: "entry point commands must be global" } }
+    if has_options { fail Error { reason: "entry point commands cannot have options" } }
+    if handler is .Some(value) && value != COMMAND_HANDLER_APP && value != COMMAND_HANDLER_DISCORD_LAUNCH_ACTIVITY {
+        fail Error { reason: "invalid entry point handler" }
+    }
+}
+
+priv fn check_entry_text(text: str, limit: u64) fails { Error } {
+    if text.is_empty() || text.char_count() > limit {
+        fail Error { reason: "entry point text must have 1 to $limit characters" }
+    }
+}
+
+priv fn check_entry_translations(translations: Map<str, str>, limit: u64) fails { Error } {
+    for text in translations.values_view() { check_entry_text(text, limit)? }
+}
+
+pub fn Bot.launch_activity(b: Bot, i: Interaction) needs { Io } fails { Error } {
+    check_activity_launch(i)?
+    let _ = interaction_callback(b, i.id, i.token.expose(), 12, "")?
+}
+
+pub fn Bot.launch_activity_with_callback(b: Bot, i: Interaction) -> InteractionCallbackResponse needs { Io } fails { Error } {
+    check_activity_launch(i)?
+    callback_data(b, i, 12, "")?
+}
+
+priv fn check_activity_launch(i: Interaction) fails { Error } {
+    if i.kind != 2 && i.kind != 3 && i.kind != 5 {
+        fail Error { reason: "only commands, components and modal submissions can launch an Activity" }
+    }
+}
