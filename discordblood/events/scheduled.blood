@@ -1,0 +1,28 @@
+namespace discordblood
+
+@derive(Copy, std.Json)
+pub struct ScheduledEventUserChange {
+    pub guild_scheduled_event_id: Id,
+    pub guild_id: Id,
+    pub user_id: Id,
+}
+
+pub fn Event.guild_scheduled_event_create(e: Event) -> Option<ScheduledEvent> fails { Error } {
+    e.decode<ScheduledEvent>("GUILD_SCHEDULED_EVENT_CREATE")?
+}
+
+pub fn Event.guild_scheduled_event_update(e: Event) -> Option<ScheduledEvent> fails { Error } {
+    e.decode<ScheduledEvent>("GUILD_SCHEDULED_EVENT_UPDATE")?
+}
+
+pub fn Event.guild_scheduled_event_delete(e: Event) -> Option<ScheduledEvent> fails { Error } {
+    e.decode<ScheduledEvent>("GUILD_SCHEDULED_EVENT_DELETE")?
+}
+
+pub fn Event.guild_scheduled_event_user_add(e: Event) -> Option<ScheduledEventUserChange> fails { Error } {
+    e.decode<ScheduledEventUserChange>("GUILD_SCHEDULED_EVENT_USER_ADD")?
+}
+
+pub fn Event.guild_scheduled_event_user_remove(e: Event) -> Option<ScheduledEventUserChange> fails { Error } {
+    e.decode<ScheduledEventUserChange>("GUILD_SCHEDULED_EVENT_USER_REMOVE")?
+}
