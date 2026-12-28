@@ -139,6 +139,13 @@ pub fn VoiceGateway.next_message(mut g: VoiceGateway, deadline: u64) -> Option<h
     }
 }
 
+priv fn send_mls(mut g: VoiceGateway, frame: [u8]) needs { Io } fails { Error } {
+    if g.conn.phase() is .Closed { return }
+    g.conn.send_binary(frame, std.sys.Clock.now() + 5 * SECOND) catch {
+        _ => fail Error { reason: "could not send DAVE MLS message" },
+    }
+}
+
 pub fn VoiceGateway.close(move g: VoiceGateway) needs { Io } {
     g.conn.close(.Status { code: 1000, reason: "" }, 1000)
 }

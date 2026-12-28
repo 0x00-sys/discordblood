@@ -3,10 +3,47 @@ namespace discordblood
 priv struct TestDave {
     version: u16,
     closed: std.sync.Shared<std.sync.Mutex<Vec<u16>>>,
+    versions: Vec<u16> = [],
+    senders: Vec<Vec<u8>> = [],
+    proposals_seen: Vec<Vec<u8>> = [],
+    commits: Vec<(u16, Vec<u8>)> = [],
+    welcomes: Vec<(u16, Vec<u8>)> = [],
+    reject: bool = false,
+    empty: bool = false,
 }
 
 impl VoiceDaveBackend for TestDave {
     fn max_protocol_version(backend: Self) -> u16 { backend.version }
+    fn key_package(mut backend: Self, protocol_version: u16) -> Option<Vec<u8>> {
+        backend.versions.push(protocol_version)
+        if backend.reject { return .None }
+        if backend.empty { return .Some([]) }
+        .Some([0, 255, 1])
+    }
+
+    fn external_sender(mut backend: Self, sender: [u8]) -> bool {
+        backend.senders.push(sender.to_vec())
+        !backend.reject
+    }
+
+    fn proposals(mut backend: Self, proposals: [u8]) -> VoiceDaveCommit {
+        backend.proposals_seen.push(proposals.to_vec())
+        if backend.reject { return .Failed }
+        if backend.empty { return .CommitWelcome([]) }
+        if proposals[0] == 1 { return .Nothing }
+        .CommitWelcome([254, 0, 9])
+    }
+
+    fn announce_commit(mut backend: Self, transition_id: u16, commit: [u8]) -> bool {
+        backend.commits.push((transition_id, commit.to_vec()))
+        !backend.reject
+    }
+
+    fn welcome(mut backend: Self, transition_id: u16, welcome: [u8]) -> bool {
+        backend.welcomes.push((transition_id, welcome.to_vec()))
+        !backend.reject
+    }
+
     fn close(move backend: Self) {
         backend.closed.with_mutex { mut versions => versions.push(backend.version) }
         backend.closed.release_mutex()

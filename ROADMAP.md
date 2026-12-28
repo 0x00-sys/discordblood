@@ -32,7 +32,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Share one send limit across gateway commands and reserve room for heartbeats
 - [ ] Report shard connections and disconnects to handlers, including terminal close codes
 - [x] Expose the sequence number of each dispatch
-- [ ] Register and remove handlers during dispatch
+- [x] Register and remove handlers during dispatch
 - [ ] Keep one-shot handlers safe under concurrent dispatch
 - [x] Decode RATE_LIMITED with the opcode, retry delay and request metadata
 - [x] Request channel info and decode CHANNEL_INFO
@@ -243,6 +243,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 - [x] Optional message cache, off by default, with a size limit and partial updates
 - [x] Servers, channels, threads and roles within the same cache limit
+- [x] Keep permission overwrites when a channel update omits them and visibility stays the same
 - [x] Users, members and member chunks within the same cache limit
 - [x] Keep the latest user details on surviving memberships after eviction
 
@@ -259,7 +260,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [x] Select the transport mode once per session and check the session description
 - [ ] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`
 - [ ] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
-- [ ] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE
+- [x] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE
 - [ ] Handle DAVE transitions when people join or leave
 - [ ] Rejoin the group after an invalid MLS commit or welcome
 - [ ] Complete the join only when the requested channel has a secure voice connection
@@ -282,7 +283,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Send Media Sink Wants (op 15) only when configured. Check `any` and each SSRC (0 to 100) and resend the latest settings on fresh sessions
 - [x] Let callers combine microphone, soundshare and priority speaking flags
 - [x] Deliver speaking flags and speaker IDs to handlers without delaying disconnects
-- [ ] Apply voice server updates in order after joining. Disconnect on a null endpoint and wait for its replacement
+- [x] Apply voice server updates in order after joining. Disconnect on a null endpoint and wait for its replacement
 - [x] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
 - [ ] Cancel in-flight handshakes and UDP discovery on close
 - [ ] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
