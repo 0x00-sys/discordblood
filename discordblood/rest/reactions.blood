@@ -7,15 +7,15 @@ pub struct ReactionPage {
     pub limit: u64 = 25,
 }
 
-/// Use the Unicode character or name:id for a custom emoji. Pass it unescaped.
+/// Pass Unicode or a custom name:id, raw or percent-encoded.
 pub fn Bot.add_reaction(b: Bot, channel: Id, message: Id, emoji: str) needs { Io } fails { Error } {
-    let path = reaction_path(channel, message, emoji)
+    let path = reaction_path(channel, message, emoji)?
     let _ = b.request(.Put, "$path/@me", "PUT /channels/$channel/messages/:id/reactions/:emoji/@me", "")?
 }
 
 /// Pass None to remove the bot's own reaction.
 pub fn Bot.remove_reaction(b: Bot, channel: Id, message: Id, emoji: str, user: Option<Id>) needs { Io } fails { Error } {
-    let path = reaction_path(channel, message, emoji)
+    let path = reaction_path(channel, message, emoji)?
     let who = if user is .Some(id) { "$id" } else { "@me" }
     let _ = b.request(.Delete, "$path/$who", "DELETE /channels/$channel/messages/:id/reactions/:emoji/:user", "")?
 }
@@ -26,21 +26,27 @@ pub fn Bot.clear_reactions(b: Bot, channel: Id, message: Id) needs { Io } fails 
 }
 
 pub fn Bot.clear_emoji_reactions(b: Bot, channel: Id, message: Id, emoji: str) needs { Io } fails { Error } {
-    let path = reaction_path(channel, message, emoji)
+    let path = reaction_path(channel, message, emoji)?
     let _ = b.request(.Delete, path, "DELETE /channels/$channel/messages/:id/reactions/:emoji", "")?
 }
 
 pub fn Bot.reaction_users(b: Bot, channel: Id, message: Id, emoji: str, page: ReactionPage) -> Vec<User> needs { Io } fails { Error } {
     if page.limit < 1 || page.limit > 100 { fail Error { reason: "reaction limit must be 1 to 100" } }
-    let path = reaction_path(channel, message, emoji)
+    let path = reaction_path(channel, message, emoji)?
     let kind = if page.burst { "1" } else { "0" }
     path.push("?type=$kind&limit=${page.limit}")
     if page.after is .Some(user) { path.push("&after=$user") }
     b.request(.Get, path, "GET /channels/$channel/messages/:id/reactions/:emoji", "")?.decode<Vec<User>>()?
 }
 
-priv fn reaction_path(channel: Id, message: Id, emoji: str) -> str {
+priv fn reaction_path(channel: Id, message: Id, emoji: str) -> str fails { Error } {
     let path = "/channels/$channel/messages/$message/reactions/"
-    std.url.encode_component(mut path, emoji)
+    if emoji.contains("%") {
+        let decoded = ""
+        std.url.decode_segment(emoji, mut decoded) catch { _ => fail Error { reason: "invalid Discord API path" } }
+        std.url.encode_component(mut path, decoded)
+    } else {
+        std.url.encode_component(mut path, emoji)
+    }
     path
 }

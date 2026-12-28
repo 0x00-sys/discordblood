@@ -1,0 +1,16 @@
+namespace discordblood
+
+/// Pass the access token of a lobby member with LOBBY_MEMBER_CAN_LINK_LOBBY, without the Bearer prefix.
+pub fn Bot.link_lobby_channel(b: Bot, lobby: Id, channel: Id, token: std.Redacted<str>) -> Lobby needs { Io } fails { Error } {
+    set_lobby_channel(b, lobby, token, "{\"channel_id\":${std.json.encode(channel)}}")?
+}
+
+/// Pass the access token of a lobby member with LOBBY_MEMBER_CAN_LINK_LOBBY, without the Bearer prefix.
+pub fn Bot.unlink_lobby_channel(b: Bot, lobby: Id, token: std.Redacted<str>) -> Lobby needs { Io } fails { Error } {
+    set_lobby_channel(b, lobby, token, "{}")?
+}
+
+priv fn set_lobby_channel(b: Bot, lobby: Id, token: std.Redacted<str>, body: str) -> Lobby needs { Io } fails { Error } {
+    let path = "/lobbies/$lobby/channel-linking"
+    bearer_request(b, token, .Patch, path, "PATCH /lobbies/:lobby/channel-linking", body)?.decode<Lobby>()?
+}

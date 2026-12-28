@@ -2,6 +2,40 @@ namespace discordblood
 
 priv bundle RestTestHost = { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup }
 
+test "a 429 without a positive delay never replays a request" {
+    for body in ["{}", r#"{"retry_after":0}"#, r#"{"retry_after":-1}"#, "edge ban"] {
+        provide { RestTestHost, http.Client.Stub(.empty()) } {
+            let b = Bot.new("test", Options { intents: 0 })
+            defer b.close()
+            http.ClientStubCtrl.on_post("/api/v10/test", 429, body)
+            let .Err(err) = try b.request(.Post, "/test", "POST /test", "") else { assert false; return }
+            assert err.status == .Some(429) && err.retry_after == .Some(0)
+            assert http.ClientStubCtrl.request_count() == 1
+            let now = std.sys.Clock.now()
+            b.limits.with { mut limits =>
+                if body == "edge ban" { assert limits.take("POST /test", now) is .Wait(_) }
+                assert limits.take("GET /other", now) == .Go
+            }
+        }
+    }
+}
+
+test "edge cooldowns honor global scope and never shorten an existing wait" {
+    for field in ["x-ratelimit-scope", "x-ratelimit-global"] {
+        let r = http.ClientResponse { status: 429, body: b"edge ban".to_vec() }
+        r.headers.set(field, if field == "x-ratelimit-scope" { "Global" } else { "TRUE" })?
+        let (answer, delay) = answer_of(r)
+        assert delay == .Some(0) && answer.retry_after == .Some(5 * SECOND) && answer.global
+        let limits = Limits.new()
+        limits.finish("a", 0, Answer { global: true, retry_after: .Some(10 * SECOND) })
+        limits.finish("b", SECOND, answer)
+        assert limits.take("c", 2 * SECOND) == .Wait(10 * SECOND)
+        r.headers.set("retry-after", "0.5")?
+        let (header, wait) = answer_of(r)
+        assert header.retry_after == .Some(500 * MS) && wait == header.retry_after
+    }
+}
+
 test "REST errors distinguish missing codes, zero, rate limits and local failures" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("test", Options { intents: 0 })

@@ -1,0 +1,35 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct InviteCreateEvent {
+    pub channel_id: Id,
+    pub code: str,
+    pub created_at: str,
+    pub guild_id: Option<Id> = .None,
+    pub inviter: Option<User> = .None,
+    /// Seconds until expiry, or zero for no expiry.
+    pub max_age: u64,
+    pub max_uses: u64,
+    pub target_type: Option<u64> = .None,
+    pub target_user: Option<User> = .None,
+    pub target_application: Option<InviteApplication> = .None,
+    pub temporary: bool,
+    pub uses: u64,
+    pub expires_at: Option<str> = .None,
+    pub role_ids: Option<Vec<Id>> = .None,
+}
+
+@derive(std.Json)
+pub struct InviteDeleteEvent {
+    pub channel_id: Id,
+    pub guild_id: Option<Id> = .None,
+    pub code: str,
+}
+
+pub fn Event.invite_create(e: Event) -> Option<InviteCreateEvent> fails { Error } {
+    e.decode<InviteCreateEvent>("INVITE_CREATE")?
+}
+
+pub fn Event.invite_delete(e: Event) -> Option<InviteDeleteEvent> fails { Error } {
+    e.decode<InviteDeleteEvent>("INVITE_DELETE")?
+}
