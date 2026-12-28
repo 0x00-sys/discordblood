@@ -1,0 +1,67 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct Ban { pub user: User, pub reason: Option<str> }
+
+@derive(Copy)
+pub enum BanCursor { First, Before(Id), After(Id) }
+
+@derive(Copy)
+pub struct BanPage { pub limit: u64 = 1000, pub cursor: BanCursor = .First }
+
+@derive(std.Json)
+pub struct BulkBan {
+    pub user_ids: Vec<Id>,
+    pub delete_message_seconds: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct BulkBanResult {
+    pub banned_users: Vec<Id>,
+    pub failed_users: Vec<Id>,
+}
+
+/// Bans are ordered by user ID. Pass the last user's ID to After for the next page.
+pub fn Bot.bans(b: Bot, guild: Id, page: BanPage) -> Vec<Ban> needs { Io } fails { Error } {
+    if page.limit < 1 || page.limit > 1000 { fail Error { reason: "ban limit must be between 1 and 1000" } }
+    let path = "/guilds/$guild/bans"
+    let query = "?limit=${page.limit}"
+    match page.cursor {
+        .First => {},
+        .Before(user) => query.push("&before=$user"),
+        .After(user) => query.push("&after=$user"),
+    }
+    b.request(.Get, "$path$query", "GET $path", "")?.decode<Vec<Ban>>()?
+}
+
+pub fn Bot.ban(b: Bot, guild: Id, user: Id) -> Ban needs { Io } fails { Error } {
+    let path = "/guilds/$guild/bans"
+    b.request(.Get, "$path/$user", "GET $path/:user", "")?.decode<Ban>()?
+}
+
+pub fn Bot.create_ban(b: Bot, guild: Id, user: Id, delete_message_seconds: u64) needs { Io } fails { Error } {
+    check_ban_seconds(delete_message_seconds)?
+    let path = "/guilds/$guild/bans"
+    let body = "{\"delete_message_seconds\":$delete_message_seconds}"
+    let _ = b.request(.Put, "$path/$user", "PUT $path/:user", body)?
+}
+
+pub fn Bot.remove_ban(b: Bot, guild: Id, user: Id) needs { Io } fails { Error } {
+    let path = "/guilds/$guild/bans"
+    let _ = b.request(.Delete, "$path/$user", "DELETE $path/:user", "")?
+}
+
+pub fn Bot.bulk_ban(b: Bot, guild: Id, ban: BulkBan) -> BulkBanResult needs { Io } fails { Error } {
+    check_ban_seconds(ban.delete_message_seconds)?
+    if ban.user_ids.is_empty() || ban.user_ids.len() > 200 { fail Error { reason: "bulk ban needs 1 to 200 users" } }
+    let seen: Set<Id> = Set.new()
+    for id in ban.user_ids {
+        if !seen.insert(id) { fail Error { reason: "duplicate user in bulk ban" } }
+    }
+    let path = "/guilds/$guild/bulk-ban"
+    b.request(.Post, path, "POST $path", std.json.encode(ban))?.decode<BulkBanResult>()?
+}
+
+priv fn check_ban_seconds(seconds: u64) fails { Error } {
+    if seconds > 604800 { fail Error { reason: "a ban can delete at most 604800 seconds of messages" } }
+}
