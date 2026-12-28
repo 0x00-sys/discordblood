@@ -1,7 +1,11 @@
 namespace discordblood
 
 pub fn Bot.cached_message(b: Bot, id: Id) -> Option<Message> {
-    cached<Message>(b, .Message(id))
+    let entry = b.cache.with { mut c => c.entries.get_cloned(.Message(id)) }
+    let .Some(record) = move entry else { return .None }
+    let .Ok(message) = try std.json.decode<Message>(record.json) else { return .None }
+    fill_message_guild(mut message, record.guild)
+    .Some(move message)
 }
 
 priv fn cache_message(mut c: Cache, e: Event) fails { std.json.Bad } {
@@ -11,14 +15,14 @@ priv fn cache_message(mut c: Cache, e: Event) fails { std.json.Bad } {
     let guild = m.guild_id
     let thread_parent = ThreadParent.NotThread
     if e.name == "MESSAGE_UPDATE" && c.entries.get_view(key) is .Some(old) {
-        if old.channel != .Some(m.channel_id) { return }
+        if old.shard != e.shard || old.channel != .Some(m.channel_id) { return }
         if guild.is_none() { guild = old.guild }
         thread_parent = old.thread_parent
         json = merge_fields(old.json, e.json)?
     }
     // The thread can leave the bounded cache before its messages.
-    if c.entries.get_view(.Channel(m.channel_id)) is .Some(ch) && !(ch.thread_parent is .NotThread) {
-        thread_parent = ch.thread_parent
+    if c.entries.get_view(.Channel(m.channel_id)) is .Some(ch) && ch.shard == e.shard {
+        if !(ch.thread_parent is .NotThread) { thread_parent = ch.thread_parent }
         if guild.is_none() { guild = ch.guild }
     }
     cache_put(mut c, key, Record { shard: e.shard, guild, channel: .Some(m.channel_id), thread_parent, json })

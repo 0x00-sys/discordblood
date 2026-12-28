@@ -69,7 +69,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 - [x] Fill in server IDs on nested channels, threads and members in server events
 - [x] Link message members to their authors and server
-- [ ] Recover missing server IDs on message events from cached channels
+- [x] Recover missing server IDs on message events from cached channels
 - [x] Read reply targets and forwarded message snapshots
 - [x] Read message interaction metadata and resolved command targets
 - [x] Preserve string and integer nonces on incoming messages
