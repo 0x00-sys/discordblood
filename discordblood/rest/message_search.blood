@@ -1,0 +1,106 @@
+namespace discordblood
+
+@derive(Copy)
+pub enum MessageSearchSort { Newest, Oldest, Relevance }
+
+pub struct MessageSearch {
+    /// Zero uses Discord's default of 25.
+    pub limit: u64 = 0,
+    pub offset: u64 = 0,
+    pub max_id: Option<Id> = .None,
+    pub min_id: Option<Id> = .None,
+    pub content: str = "",
+    /// Words allowed between matching terms. Discord defaults to two.
+    pub slop: Option<u64> = .None,
+    pub channel_ids: Vec<Id> = [],
+    /// Prefix a type with "-" to exclude it.
+    pub author_types: Vec<str> = [],
+    pub author_ids: Vec<Id> = [],
+    pub mentions: Vec<Id> = [],
+    pub mention_role_ids: Vec<Id> = [],
+    pub mention_everyone: Option<bool> = .None,
+    pub replied_to_user_ids: Vec<Id> = [],
+    pub replied_to_message_ids: Vec<Id> = [],
+    pub pinned: Option<bool> = .None,
+    /// Prefix a value with "-" to exclude it, for example "-file".
+    pub has: Vec<str> = [],
+    pub embed_types: Vec<str> = [],
+    pub embed_providers: Vec<str> = [],
+    pub link_hostnames: Vec<str> = [],
+    pub attachment_filenames: Vec<str> = [],
+    pub attachment_extensions: Vec<str> = [],
+    pub sort: MessageSearchSort = .Newest,
+    pub include_nsfw: Option<bool> = .None,
+}
+
+@derive(std.Json)
+pub struct MessageSearchPage {
+    pub doing_deep_historical_index: bool,
+    pub documents_indexed: Option<u64>,
+    pub total_results: u64,
+    pub messages: Vec<Vec<Message>>,
+    pub threads: Vec<Channel> = [],
+    pub members: Vec<ThreadMember> = [],
+}
+
+priv fn search_ids(mut params: Vec<str>, key: str, ids: Vec<Id>, max: u64 = 100) fails { Error } {
+    if ids.len() > max { fail Error { reason: "$key accepts at most $max IDs" } }
+    for id in ids { params.push("$key=$id") }
+}
+
+priv fn search_text(mut params: Vec<str>, key: str, value: str) {
+    let param = "$key="
+    std.url.encode_component(mut param, value)
+    params.push(move param)
+}
+
+priv fn search_terms(mut params: Vec<str>, key: str, values: Vec<str>, max_chars: u64 = 256) fails { Error } {
+    if values.len() > 100 { fail Error { reason: "$key accepts at most 100 values" } }
+    for value in values {
+        if value.char_count() > max_chars { fail Error { reason: "$key exceeds $max_chars characters" } }
+        search_text(mut params, key, value)
+    }
+}
+
+priv fn message_search_query(s: MessageSearch) -> str fails { Error } {
+    if s.limit > 25 { fail Error { reason: "a message search page holds at most 25 messages" } }
+    if s.offset > 9975 { fail Error { reason: "message search offset exceeds 9975" } }
+    if s.content.char_count() > 1024 { fail Error { reason: "message search content exceeds 1024 characters" } }
+    let params: Vec<str> = []
+    if s.limit > 0 { params.push("limit=${s.limit}") }
+    if s.offset > 0 { params.push("offset=${s.offset}") }
+    if s.max_id is .Some(id) { params.push("max_id=$id") }
+    if s.min_id is .Some(id) { params.push("min_id=$id") }
+    if !s.content.is_empty() { search_text(mut params, "content", s.content) }
+    if s.slop is .Some(slop) {
+        if slop > 100 { fail Error { reason: "message search slop exceeds 100" } }
+        params.push("slop=$slop")
+    }
+    search_ids(mut params, "channel_id", s.channel_ids, 500)?
+    for kind in s.author_types { search_text(mut params, "author_type", kind) }
+    search_ids(mut params, "author_id", s.author_ids)?
+    search_ids(mut params, "mentions", s.mentions)?
+    search_ids(mut params, "mentions_role_id", s.mention_role_ids)?
+    if s.mention_everyone is .Some(everyone) { params.push("mention_everyone=$everyone") }
+    search_ids(mut params, "replied_to_user_id", s.replied_to_user_ids)?
+    search_ids(mut params, "replied_to_message_id", s.replied_to_message_ids)?
+    if s.pinned is .Some(pinned) { params.push("pinned=$pinned") }
+    for kind in s.has { search_text(mut params, "has", kind) }
+    for kind in s.embed_types { search_text(mut params, "embed_type", kind) }
+    search_terms(mut params, "embed_provider", s.embed_providers)?
+    search_terms(mut params, "link_hostname", s.link_hostnames)?
+    search_terms(mut params, "attachment_filename", s.attachment_filenames, 1024)?
+    search_terms(mut params, "attachment_extension", s.attachment_extensions)?
+    match s.sort {
+        .Newest => (),
+        .Oldest => params.push("sort_by=timestamp&sort_order=asc"),
+        .Relevance => params.push("sort_by=relevance"),
+    }
+    if s.include_nsfw is .Some(include) { params.push("include_nsfw=$include") }
+    std.text.join(params, "&")
+}
+
+/// Advance offset by the requested page size. Discord can return a short page before the end.
+pub fn Bot.search_messages(b: Bot, guild: Id, filters: MessageSearch = MessageSearch {}) -> SearchResult<MessageSearchPage> needs { Io } fails { Error } {
+    b.search<MessageSearchPage>(.GuildMessages(guild), message_search_query(filters)?)?
+}

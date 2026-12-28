@@ -1,0 +1,42 @@
+namespace discordblood
+
+@derive(Copy)
+priv struct VoiceRtpStamp {
+    timestamp: u32,
+    samples: u64 = 0,
+    at: u64 = 0,
+}
+
+/// One outbound Opus stream. Keep the clock through silence and pauses.
+@derive(Copy)
+pub struct VoiceRtpClock {
+    priv last: VoiceRtpStamp,
+    priv pending: VoiceRtpStamp,
+}
+
+pub fn VoiceRtpClock.new(initial_timestamp: u32) -> VoiceRtpClock {
+    let start = VoiceRtpStamp { timestamp: initial_timestamp }
+    VoiceRtpClock { last: start, pending: start }
+}
+
+/// Pass the packet's samples per channel at 48 kHz and the send time in monotonic nanoseconds.
+pub fn VoiceRtpClock.next(mut c: VoiceRtpClock, samples: u64, now: u64) -> u32 fails { Error } {
+    // Opus packets span multiples of 2.5 ms up to 120 ms.
+    if samples == 0 || samples > 5760 || samples % 120 != 0 {
+        fail Error { reason: "invalid Opus packet duration" }
+    }
+    if now < c.last.at { fail Error { reason: "RTP clock moved backwards" } }
+    let timestamp = c.last.timestamp
+    if c.last.samples != 0 {
+        let duration = c.last.samples * SECOND / 48_000
+        let packets = std.num.max((now - c.last.at) / duration, 1)
+        timestamp = timestamp.wrapping_add((packets * c.last.samples).to_u32())
+    }
+    c.pending = VoiceRtpStamp { timestamp, samples, at: now }
+    timestamp
+}
+
+/// Commit only after a successful write. Retry a failed write with next.
+pub fn VoiceRtpClock.sent(mut c: VoiceRtpClock) {
+    c.last = c.pending
+}

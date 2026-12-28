@@ -3,7 +3,9 @@ namespace discordblood
 pub struct Reply { pub status: u64, pub body: str }
 
 pub fn Reply.decode<T: std.Json>(r: Reply) -> T fails { Error } {
-    std.json.decode<T>(r.body) catch { _ => fail Error { reason: "unreadable Discord response (HTTP ${r.status})" } }
+    std.json.decode<T>(r.body) catch { _ =>
+        fail Error { reason: "unreadable Discord response (HTTP ${r.status})", status: .Some(r.status) }
+    }
 }
 
 @derive(std.Json)
@@ -95,10 +97,14 @@ priv fn request_body(
         }
         if status >= 400 {
             let reason = "Discord returned HTTP $status"
-            if (try r.json<DiscordError>()) is .Ok(e) { reason.push(" (code ${e.code})") }
-            fail Error { reason }
+            let code: Option<u32> = .None
+            if (try r.json<DiscordError>()) is .Ok(e) {
+                reason.push(" (code ${e.code})")
+                code = .Some(e.code)
+            }
+            fail Error { reason, status: .Some(status), code, retry_after: answer.retry_after }
         }
-        let body = r.text() catch { _ => fail Error { reason: "unreadable answer" } }
+        let body = r.text() catch { _ => fail Error { reason: "unreadable answer", status: .Some(status) } }
         return Reply { status, body }
     }
     fail Error { reason: "the bot is stopping" }

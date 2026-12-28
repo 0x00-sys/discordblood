@@ -1,0 +1,37 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct OAuth2UserInfo {
+    @std.Json(rename: "sub") pub subject: str,
+    pub preferred_username: str = "",
+    pub nickname: Option<str> = .None,
+    pub picture: str = "",
+    pub locale: str = "",
+    pub email: Option<str> = .None,
+    pub email_verified: bool = false,
+}
+
+@derive(std.Json)
+pub struct OAuth2Key {
+    @std.Json(rename: "kty") pub key_type: str,
+    @std.Json(rename: "use") pub usage: str,
+    @std.Json(rename: "kid") pub key_id: str,
+    @std.Json(rename: "n") pub modulus: str,
+    @std.Json(rename: "e") pub exponent: str,
+    @std.Json(rename: "alg") pub algorithm: str,
+}
+
+@derive(std.Json)
+pub struct OAuth2Keys { pub keys: Vec<OAuth2Key> }
+
+/// Pass an access token with the openid scope without the Bearer prefix.
+pub fn Bot.oauth2_current_user_info(b: Bot, token: std.Redacted<str>) -> OAuth2UserInfo needs { Io } fails { Error } {
+    let reply = bearer_request(b, token, .Get, "/oauth2/userinfo", "GET /oauth2/userinfo")?
+    let info = reply.decode<OAuth2UserInfo>()?
+    if info.subject.is_empty() { fail Error { reason: "missing OpenID subject" } }
+    info
+}
+
+pub fn Bot.oauth2_public_keys(b: Bot) -> OAuth2Keys needs { Io } fails { Error } {
+    b.request(.Get, "/oauth2/keys", "", "")?.decode<OAuth2Keys>()?
+}
