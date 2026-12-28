@@ -67,7 +67,7 @@ test "a null voice endpoint closes the live gateway and waits for a valid replac
         let response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
         peer.write_all(response, deadline) catch { e => { client.close_before(0); fail e } }
         let conn = http.WsConn.from_socket(move client, move ws, deadline)?
-        let g = identify_voice(move conn, guild, Id { value: 9 }, "abc", std.Redacted.new("first"), VoiceSinks.new())?
+        let g = identify_voice(move conn, guild, Id { value: 9 }, "abc", std.Redacted.new("first"), VoiceSinks.new(), 0)?
         let gateway: Option<VoiceGateway> = .Some(move g)
         assert b.apply_voice_server_update(guild, mut gateway).is_none() && gateway.is_some()
         server_dispatch(b, 11, r#"{"guild_id":"4194304","endpoint":null,"token":"old"}"#)
