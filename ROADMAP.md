@@ -29,7 +29,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Decode typed REST replies and read the full gateway session limit
 - [x] Send and edit messages with embeds
 - [ ] Message history, deletion and pins
-- [ ] Reactions
+- [x] Reactions
 - [ ] Polls
 - [ ] File uploads
 - [ ] Channels
