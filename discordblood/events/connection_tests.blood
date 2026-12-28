@@ -4,8 +4,31 @@ test "connection decoders skip unrelated events without parsing" {
     for name in ["CONNECT", "DISCONNECT", "TERMINAL_DISCONNECT", "FUTURE_EVENT"] {
         let e = Event { shard: 1, name: name.clone(), json: "not JSON" }
         assert e.connect()?.is_none()
+        assert e.resumed()?.is_none()
         assert e.disconnect()?.is_none()
         assert e.terminal_disconnect()?.is_none()
+    }
+}
+
+test "resumed reads string traces and accepts missing or unfamiliar traces" {
+    let e = Event { shard: 0, name: "RESUMED", json: r#"{"_trace":["gateway","session"],"future":1}"# }
+    let trace = e.resumed()?.get()?.trace().get()?
+    assert trace.len() == 2 && trace[0] == "gateway" && trace[1] == "session"
+    for json in ["{}", r#"{"_trace":null}"#, r#"{"_trace":[{"micros":42}]}"#] {
+        e.json = json.clone()
+        assert e.resumed()?.get()?.trace().is_none()
+        assert e.json == json
+    }
+    e.json = r#"{"_trace":{"future":true}}"#
+    let resumed = e.resumed()?.get()?
+    assert resumed.trace().is_none() && resumed.raw_trace == r#"{"future":true}"#
+}
+
+test "resumed rejects malformed payloads and non-objects" {
+    for json in [r#"{"_trace":[}"#, "[]", "null"] {
+        let e = Event { shard: 0, name: "RESUMED", json: json.clone() }
+        assert (try e.resumed()) is .Err(Error { reason: "unreadable event payload" })
+        assert e.json == json
     }
 }
 
