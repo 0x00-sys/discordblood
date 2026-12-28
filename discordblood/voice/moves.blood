@@ -1,0 +1,25 @@
+namespace discordblood
+
+priv fn valid_voice_server(server: VoiceServerUpdate) -> Option<VoiceServer> {
+    let .Some(host) = server.endpoint else { return .None }
+    if voice_gateway_url(host).is_none() || server.token.is_empty() { return .None }
+    .Some(VoiceServer { endpoint: host.clone(), token: std.Redacted.new(server.token.clone()) })
+}
+
+priv fn update_voice_channel(mut join: VoiceJoin, state: VoiceState, channel: Id) {
+    if join.channel_id != channel {
+        // A server update can precede the move, but cannot follow it to a second channel.
+        if join.moving || (join.issued is .Some(old) && join.server is .Some(next) && old.token.expose() == next.token.expose()) {
+            join.server = .None
+        }
+        join.channel_id = channel
+        join.moving = true
+    }
+    if join.moving && join.change is .Idle { join.change = .Ready }
+    join.state = .Some(state.clone())
+}
+
+/// Call on both voice updates. For a requested move, queue request_voice_join first. Identify once with the result.
+pub fn Bot.apply_voice_move(b: Bot, guild: Id, mut gateway: Option<VoiceGateway>) -> Option<VoiceCredentials> needs { Io } {
+    apply_voice_change(b, guild, mut gateway, true)
+}

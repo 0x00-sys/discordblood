@@ -266,7 +266,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Complete the join only when the requested channel has a secure voice connection
 - [ ] Resume voice and process missed messages while keeping the UDP connection and DAVE session
 - [ ] Start a fresh join if the session has expired
-- [ ] Move channels with a fresh session even if the server address stays the same
+- [x] Move channels with a fresh session even if the server address stays the same
 - [x] Request a channel leave and cancel pending joins
 - [ ] Cancel voice reconnects when leaving the channel
 - [x] Signal speaking before audio and send five frames of silence before stopping
