@@ -3,6 +3,7 @@ namespace discordblood
 pub struct VoiceGateway {
     conn: http.WsConn,
     heartbeat: VoiceHeartbeat,
+    recovery: VoiceRecoveryState,
     sinks: VoiceSinks,
     sinks_ready: bool = false,
 }
@@ -65,7 +66,8 @@ priv fn identify_voice(move conn: http.WsConn, server: Id, user: Id, session_id:
         conn.abort()
         fail Error { reason: "could not send voice Identify" }
     }
-    VoiceGateway { conn, heartbeat, sinks: sinks.clone() }
+    let recovery = VoiceRecoveryState { guild: server, user, token: token.clone() }
+    VoiceGateway { conn, heartbeat, recovery, sinks: sinks.clone() }
 }
 
 /// Pass this snapshot to connect to restore the latest settings on a fresh session.
@@ -78,12 +80,15 @@ pub fn VoiceGateway.media_sink_wants(mut g: VoiceGateway, wants: VoiceMediaSinkW
 }
 
 priv fn VoiceGateway.send_sinks(mut g: VoiceGateway) needs { Io } fails { Error } {
+    if g.conn.phase() is .Closed { return }
     if g.sinks.frame is .Some(frame) && !say(mut g.conn, frame) {
         fail Error { reason: "could not send voice media sink wants" }
     }
 }
 
 priv fn voice_heartbeat_step(mut conn: http.WsConn, move step: VoiceHeartbeatStep) needs { Io } fails { Error } {
+    // A close can already be queued behind a message from the same read.
+    if conn.phase() is .Closed { return }
     match move step {
         .Nothing => (),
         .Send(text) => if !say(mut conn, text) { fail Error { reason: "could not send voice heartbeat" } },
@@ -91,8 +96,9 @@ priv fn voice_heartbeat_step(mut conn: http.WsConn, move step: VoiceHeartbeatSte
     }
 }
 
-/// Returns every voice message, including Hello and ACK. The deadline is in monotonic nanoseconds.
+/// Returns every message, including Hello and ACK. Check recovery after a close. The deadline is in monotonic nanoseconds.
 pub fn VoiceGateway.next_message(mut g: VoiceGateway, deadline: u64) -> Option<http.WsMessage> needs { Io } fails { Error } {
+    if g.recovery.action.is_some() { fail voice_close_error(g.recovery) }
     loop {
         let now = std.sys.Clock.now()
         let step = g.heartbeat.tick(now)
@@ -101,8 +107,8 @@ pub fn VoiceGateway.next_message(mut g: VoiceGateway, deadline: u64) -> Option<h
         let until = std.num.min(deadline, g.heartbeat.wake_at())
         let message = match try g.conn.next_event(until) {
             .Ok(.Some(.Message(m))) => m.clone(),
-            .Ok(.Some(.Closed(.Clean(.Status { code, .. })))) => fail Error { reason: "voice gateway closed with code $code" },
-            .Ok(.Some(.Closed(_))) | .Ok(.None) => fail Error { reason: "voice gateway closed" },
+            .Ok(.Some(.Closed(.Clean(.Status { code, .. })))) => fail voice_closed(mut g.recovery, .Some(code), std.sys.Clock.now()),
+            .Ok(.Some(.Closed(_))) | .Ok(.None) => fail voice_closed(mut g.recovery, .None, std.sys.Clock.now()),
             .Ok(.Some(_)) | .Err(.Transport(.Timeout {})) => continue,
             .Err(err) => fail Error { reason: "voice gateway read failed: ${socket_reason(err)}" },
         }

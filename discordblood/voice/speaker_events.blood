@@ -1,0 +1,35 @@
+namespace discordblood
+
+@derive(Copy, Eq)
+pub struct VoiceSpeakingUpdate {
+    pub user_id: Id,
+    pub ssrc: u32,
+    pub flags: u32,
+}
+
+pub fn VoiceSpeakingUpdate.is_speaking(update: VoiceSpeakingUpdate) -> bool { update.flags != 0 }
+
+@derive(std.Json)
+priv struct VoiceSpeaking {
+    user_id: Id,
+    ssrc: u32,
+    @std.Json(raw: true)
+    speaking: str,
+}
+
+priv fn decode_speaking_update(data: str) -> VoiceSpeakingUpdate fails { Error } {
+    let update = std.json.decode<VoiceSpeaking>(data) catch {
+        std.json.Bad { .. } => fail Error { reason: "unreadable voice speaking update" }
+    }
+    if update.user_id.value == 0 || update.ssrc == 0 {
+        fail Error { reason: "invalid voice speaker or stream" }
+    }
+    let flags = match update.speaking {
+        "true" => SPEAKING_MICROPHONE,
+        "false" => 0,
+        _ => std.json.decode<u32>(update.speaking) catch {
+            std.json.Bad { .. } => fail Error { reason: "invalid voice speaking flags" }
+        },
+    }
+    VoiceSpeakingUpdate { user_id: update.user_id, ssrc: update.ssrc, flags }
+}
