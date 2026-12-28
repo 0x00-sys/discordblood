@@ -130,6 +130,8 @@ Caching is off by default. Set `Options.cache_limit` to a positive record count 
 
 Use `event.previous_message()` for the value just before an edit or deletion. For bulk deletions, iterate `event.previous_messages` in event order. Each cache hit has an `id` and a `decode()` method. On member updates and removals, `event.previous_member()` includes the old user details, nickname and roles. These methods return `None` on a cache miss.
 
+For updates and deletions, use `event.previous_stage_instance()`, `event.previous_scheduled_event()` or `event.previous_soundboard_sound()` to read the cached record from just before the change.
+
 The cache includes all [record types](discordblood/cache/types.blood) by default. Set `cache_types: .Some([.Channel, .Thread, .Message])` in `Options` to keep only channels, threads and messages. An empty list keeps nothing. Selecting `.Member` alone keeps each member's user details without a separate user record. Include `.Message` for previous messages on edits and deletes.
 
 Use `bot.cached_guild(id)` for server metadata, `bot.cached_channel(id)` for a channel or thread and `bot.cached_role(id)` for a role. Collections inside a server count separately and are omitted from its snapshot. Use complete server data for permission checks.
