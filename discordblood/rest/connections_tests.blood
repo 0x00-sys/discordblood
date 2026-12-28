@@ -1,0 +1,69 @@
+namespace discordblood
+
+test "user connections keep external IDs, unknown services and partial integrations" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/users/@me/connections", 200, r#"[
+            {"id":"abc/123","name":"Sam","type":"twitch","revoked":false,"verified":true,
+             "friend_sync":false,"show_activity":true,"two_way_link":false,"visibility":1,
+             "integrations":[{"id":"ext-1","type":"twitch","account":{"id":"a:b","name":null},
+                              "guild":{"id":"42","name":"Live","icon":null}},
+                             {"id":"ext-2","type":"future"}]},
+            {"id":"example.org","name":null,"type":"future","verified":false,"friend_sync":true,
+             "show_activity":false,"two_way_link":true,"visibility":99,"extra":true}
+        ]"#)
+        let items = b.user_connections(std.Redacted.new("fake-access"))?
+        assert items.len() == 2
+        let first = items[0]
+        assert first.id == "abc/123" && first.name == .Some("Sam") && first.kind == "twitch"
+        assert first.revoked == .Some(false) && first.verified && !first.friend_sync
+        assert first.show_activity && !first.two_way_link && first.visibility == CONNECTION_VISIBILITY_EVERYONE
+        let .Some(links) = first.integrations else { assert false; return }
+        assert links.len() == 2 && links[0].id == "ext-1" && links[0].kind == "twitch"
+        assert links[0].account is .Some(account) && account.id == "a:b" && account.name.is_none()
+        assert links[0].guild is .Some(guild) && guild.id.value == 42 && guild.name == "Live" && guild.icon.is_none()
+        assert links[1].kind == "future" && links[1].account.is_none() && links[1].guild.is_none()
+        let other = items[1]
+        assert other.id == "example.org" && other.kind == "future" && other.name.is_none()
+        assert other.revoked.is_none() && other.integrations.is_none() && other.visibility == 99
+        assert !other.verified && other.friend_sync && !other.show_activity && other.two_way_link
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1 && seen[0].body == .Empty
+        assert seen[0].url == "https://discord.com/api/v10/users/@me/connections"
+        assert seen[0].headers.get("authorization") == .Some("Bearer fake-access")
+        assert b.limits.with { mut l => l.buckets.len() == 1 && l.buckets.contains("Bearer GET /users/@me/connections") }
+    }
+}
+
+test "user connections distinguish null integrations from an empty list" {
+    let items = std.json.decode<Vec<UserConnection>>(r#"[
+        {"id":"one","name":"One","type":"github","verified":true,"friend_sync":false,
+         "show_activity":false,"two_way_link":true,"visibility":0,"integrations":null},
+        {"id":"two","name":"Two","type":"steam","verified":true,"friend_sync":false,
+         "show_activity":false,"two_way_link":true,"visibility":0,"integrations":[]}
+    ]"#)?
+    assert items[0].visibility == CONNECTION_VISIBILITY_NONE && items[0].integrations.is_none()
+    assert items[1].integrations is .Some(links) && links.is_empty()
+}
+
+test "user connections never fall back to bot credentials or expose private errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        for bad in ["", "Bearer fake", "fake\r\nother"] {
+            assert (try b.user_connections(std.Redacted.new(bad.clone()))) is .Err(Error { reason: "invalid OAuth2 access token" })
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        let access = std.Redacted.new("fake-access")
+        http.ClientStubCtrl.on_get("/api/v10/users/@me/connections", 401, r#"{"code":0,"message":"fake-access"}"#)
+        assert (try b.user_connections(access)) is .Err(Error { reason: "Discord returned HTTP 401 (code 0)" })
+        assert http.ClientStubCtrl.request_count() == 1
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/v10/users/@me/connections", 200, r#"[{"id":"private"}]"#)
+        assert (try b.user_connections(access)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/api/v10/users/@me/connections", 200, "[]")
+        assert b.user_connections(access)?.is_empty()
+    }
+}
