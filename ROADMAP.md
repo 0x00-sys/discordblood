@@ -74,7 +74,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 ### Typed gateway events from the fork
 
 - [x] Decode voice states on server creation and updates, including nested member server IDs, without requiring the cache
-- [ ] Decode voice server changes with a redacted token, voice channel effects, status and start time
+- [x] Decode voice server changes with a redacted token, voice channel effects, status and start time
 - [x] Decode reaction additions and removals, including bulk and emoji removals, and poll votes
 - [x] Decode thread list syncs, member updates and membership changes
 - [ ] Decode stage and scheduled event changes, including attendance
