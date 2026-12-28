@@ -1,11 +1,11 @@
 namespace discordblood
 
-priv fn udp_voice_connection() -> VoiceConnection<SendDaveSpy, TransportSpy> needs { std.sys.Net } fails { std.sys.IoError } {
+priv fn udp_voice_connection(b: Bot) -> VoiceConnection<SendDaveSpy, TransportSpy> needs { std.sys.Net } fails { std.sys.IoError } {
     let socket = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
     let g = expired_voice()
     let _ = voice_closed(mut g.recovery, .Some(4015), 0)
     let gateway = VoiceDaveGateway { gateway: move g, backend: SendDaveSpy {}, version: 1 }
-    VoiceConnection { gateway, transport: send_transport(), socket, speakers: VoiceSpeakers.new(),
+    VoiceConnection { generation: b.requests.with({ mut q => q.voice_generation }), gateway, transport: send_transport(), socket, speakers: VoiceSpeakers.new(),
         ssrc: std.u32.MAX, endpoint: "a.discord.media" }
 }
 
@@ -14,7 +14,7 @@ test "voice UDP failure replaces a pending resume with one fresh join" {
         let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
         defer b.close()
         let guild = joined_voice(b)?
-        let c = udp_voice_connection()?
+        let c = udp_voice_connection(b)?
         defer c.close()
         let k = VoiceKeepalive.new()
         let s = k.opened(c.socket, 0)
@@ -36,7 +36,7 @@ test "voice UDP recovery needs a failed keepalive on the connection's current so
         let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
         defer b.close()
         let _ = joined_voice(b)?
-        let c = udp_voice_connection()?
+        let c = udp_voice_connection(b)?
         defer c.close()
         let other = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
         defer std.sys.Net.close_quiet(move other)
@@ -63,7 +63,7 @@ test "voice UDP recovery retries a full queue with the latest settings and yield
             let b = Bot.new("test", Options { intents: INTENTS_ALL, queue: 1 })
             defer b.close()
             let guild = joined_voice(b)?
-            let c = udp_voice_connection()?
+            let c = udp_voice_connection(b)?
             defer c.close()
             let k = VoiceKeepalive.new()
             let s = k.opened(c.socket, 0)
@@ -98,7 +98,7 @@ test "voice UDP recovery respects terminal decisions, cancellation and replaceme
             let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
             defer b.close()
             let guild = joined_voice(b)?
-            let c = udp_voice_connection()?
+            let c = udp_voice_connection(b)?
             defer c.close()
             let k = VoiceKeepalive.new()
             let s = k.opened(c.socket, 0)
