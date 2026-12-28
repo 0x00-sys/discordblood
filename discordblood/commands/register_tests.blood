@@ -1,0 +1,93 @@
+namespace discordblood
+
+test "register, edit, fetch and delete one guild command" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("fake-bot", Options { intents: 0 })
+        defer bot.close()
+        let app = Id { value: 10 }
+        let guild = Id { value: 20 }
+        let path = "/api/v10/applications/10/guilds/20/commands"
+        let created = r#"{"id":"30","application_id":"10","guild_id":"20","version":"40","type":1,"name":"ping","description":"Check latency"}"#
+        let edited = r#"{"id":"30","application_id":"10","guild_id":"20","version":"41","type":1,"name":"time","description":"Check latency"}"#
+        http.ClientStubCtrl.on_post(path, 201, created)
+        http.ClientStubCtrl.on(.Patch, .Exact { path: "$path/30" }, 200, edited)
+        http.ClientStubCtrl.on_get("$path/30", 200, edited)
+        http.ClientStubCtrl.on_delete("$path/30", 204, "")
+
+        let command = Command { name: "ping", description: "Check latency" }
+        let saved = bot.register_command(app, .Some(guild), command)?
+        assert saved.id.value == 30 && saved.application_id == app && saved.guild_id == .Some(guild)
+        let edit = CommandEdit { name: .Some("time") }
+        let updated = bot.edit_command(app, .Some(guild), saved.id, edit)?
+        assert updated.version.value == 41 && updated.command.name == "time"
+        assert bot.command(app, .Some(guild), saved.id)?.command.name == "time"
+        bot.delete_command(app, .Some(guild), saved.id)?
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 4
+        for request in seen { assert request.headers.get("authorization") == .Some("Bot fake-bot") }
+        assert seen[0].body == .Json { data: r#"{"type":1,"name":"ping","description":"Check latency"}"# }
+        assert seen[1].body == .Json { data: r#"{"name":"time"}"# }
+        assert seen[2].body == .Empty && seen[3].body == .Empty
+        let routes = bot.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.contains("PATCH /applications/:app/guilds/20/commands/:command")
+        assert routes.contains("DELETE /applications/:app/guilds/20/commands/:command")
+    }
+}
+
+test "overwrite and list global context commands with localizations" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("fake-bot", Options { intents: 0 })
+        defer bot.close()
+        let app = Id { value: 10 }
+        let path = "/api/v10/applications/10/commands"
+        let response = r#"[{"id":"31","application_id":"10","version":"42","type":2,"name":"Inspect","name_localizations":{"fr":"Voir"},"description":"","contexts":null},{"id":"32","application_id":"10","version":"43","type":3,"name":"Save","description":"","name_localizations":null}]"#
+        http.ClientStubCtrl.on_put(path, 200, response)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?with_localizations=true" }, 200, response)
+        let commands = bot.overwrite_commands(app, .None, [
+            Command { kind: COMMAND_USER, name: "Inspect" },
+            Command { kind: COMMAND_MESSAGE, name: "Save" },
+        ])?
+        assert commands.len() == 2 && commands[0].guild_id.is_none()
+        assert commands[0].command.kind == COMMAND_USER && commands[1].command.kind == COMMAND_MESSAGE
+        let listed = bot.commands(app, .None)?
+        assert listed[0].command.name_localizations is .Some(names) && names.lookup("fr") == .Some("Voir")
+        assert listed[1].command.name_localizations.is_none()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body == .Json { data: r#"[{"type":2,"name":"Inspect"},{"type":3,"name":"Save"}]"# }
+        assert bot.limits.with({ mut limits => limits.buckets.contains("GET /applications/:app/commands") })
+    }
+}
+
+test "empty overwrite clears just the requested guild and command IDs share one route" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("fake-bot", Options { intents: 0 })
+        defer bot.close()
+        let app = Id { value: 10 }
+        http.ClientStubCtrl.on_put("/api/v10/applications/10/guilds/20/commands", 200, "[]")
+        assert bot.overwrite_commands(app, .Some(Id { value: 20 }), [])?.is_empty()
+        assert http.ClientStubCtrl.requests()[0].body == .Json { data: "[]" }
+        for id in 30..=31 {
+            http.ClientStubCtrl.on_delete("/api/v10/applications/10/commands/$id", 204, "")
+            bot.delete_command(app, .None, Id { value: id })?
+        }
+        let routes = bot.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 2 && routes.contains("DELETE /applications/:app/commands/:command")
+    }
+}
+
+test "command errors keep response bodies out of the reason" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("fake-bot", Options { intents: 0 })
+        defer bot.close()
+        let app = Id { value: 10 }
+        let path = "/api/v10/applications/10/commands"
+        http.ClientStubCtrl.on_post(path, 403, r#"{"message":"fake-bot"}"#)
+        http.ClientStubCtrl.on_get("$path/30", 200, r#"{"id":"fake-bot"}"#)
+        http.ClientStubCtrl.on_get(path, 200, "fake-bot")
+        let command = Command { kind: COMMAND_USER, name: "Inspect" }
+        assert (try bot.register_command(app, .None, command)) is .Err(Error { reason: "Discord returned HTTP 403" })
+        assert (try bot.command(app, .None, Id { value: 30 })) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try bot.commands(app, .None)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+    }
+}

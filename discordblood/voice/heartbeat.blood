@@ -1,0 +1,96 @@
+namespace discordblood
+
+/// One Voice Gateway v8 session. All times are monotonic nanoseconds.
+@derive(Copy)
+pub struct VoiceHeartbeat {
+    interval: u64 = 0,
+    deadline: u64 = HELLO_TIMEOUT,
+    nonce: u64 = 0,
+    pending: bool = false,
+    sequence: i64 = -1,
+}
+
+@derive(Eq, Show)
+pub enum VoiceHeartbeatStep {
+    Nothing,
+    Send(str),
+    Reconnect { reason: str },
+}
+
+@derive(std.Json)
+priv struct VoiceFrame {
+    op: u64,
+    seq: Option<u16> = .None,
+    @std.Json(raw: true)
+    d: str = "null",
+}
+
+@derive(Copy, std.Json)
+priv struct VoiceHello { heartbeat_interval: u64, v: u64 = 8 }
+
+@derive(Copy, std.Json)
+priv struct VoiceAck { t: u64 }
+
+pub fn VoiceHeartbeat.new() -> VoiceHeartbeat { VoiceHeartbeat {} }
+
+/// Call on each new socket. A resume keeps the sequence and must not reuse a pending nonce.
+pub fn VoiceHeartbeat.opened(mut h: VoiceHeartbeat, now: u64) {
+    h.interval = 0
+    h.deadline = now.saturating_add(HELLO_TIMEOUT)
+    h.pending = false
+}
+
+/// Discord accepts -1 before the first numbered message.
+pub fn VoiceHeartbeat.seq_ack(h: VoiceHeartbeat) -> i64 { h.sequence }
+
+pub fn VoiceHeartbeat.wake_at(h: VoiceHeartbeat) -> u64 { h.deadline }
+
+pub fn VoiceHeartbeat.receive(mut h: VoiceHeartbeat, text: str, now: u64) -> VoiceHeartbeatStep {
+    if now >= h.deadline && (h.interval == 0 || h.pending) { return h.tick(now) }
+    let f = std.json.decode<VoiceFrame>(text) catch {
+        std.json.Bad { .. } => return .Reconnect { reason: "unreadable voice frame" }
+    }
+    match f.op {
+        8 => {
+            if h.interval != 0 { return .Reconnect { reason: "duplicate voice hello" } }
+            let hello = std.json.decode<VoiceHello>(f.d) catch {
+                std.json.Bad { .. } => return .Reconnect { reason: "unreadable voice hello" }
+            }
+            if hello.v != 8 { return .Reconnect { reason: "unexpected voice gateway version" } }
+            let ms = hello.heartbeat_interval
+            if ms == 0 || ms > std.i64.MAX.to_u64() / MS { return .Reconnect { reason: "invalid voice heartbeat interval" } }
+            h.interval = ms * MS
+        },
+        6 => {
+            let ack = std.json.decode<VoiceAck>(f.d) catch {
+                std.json.Bad { .. } => return .Reconnect { reason: "unreadable voice heartbeat ACK" }
+            }
+            if ack.t == h.nonce { h.pending = false }
+        },
+        _ => (),
+    }
+    if f.seq is .Some(seq) { h.sequence = seq.to_i64() }
+    if f.op == 8 { return h.beat(now) }
+    .Nothing
+}
+
+/// Server binary messages start with a big-endian sequence number and one opcode byte.
+pub fn VoiceHeartbeat.receive_binary(mut h: VoiceHeartbeat, frame: [u8]) -> VoiceHeartbeatStep {
+    if frame.len() < 3 { return .Reconnect { reason: "short binary voice frame" } }
+    h.sequence = (frame[0].to_i64() << 8) | frame[1].to_i64()
+    .Nothing
+}
+
+priv fn VoiceHeartbeat.beat(mut h: VoiceHeartbeat, now: u64) -> VoiceHeartbeatStep {
+    h.nonce = h.nonce.wrapping_add(1)
+    h.pending = true
+    h.deadline = now.saturating_add(h.interval)
+    .Send("{\"op\":3,\"d\":{\"t\":${h.nonce},\"seq_ack\":${h.sequence}}}")
+}
+
+pub fn VoiceHeartbeat.tick(mut h: VoiceHeartbeat, now: u64) -> VoiceHeartbeatStep {
+    if now < h.deadline { return .Nothing }
+    if h.interval == 0 { return .Reconnect { reason: "no voice hello" } }
+    if h.pending { return .Reconnect { reason: "missed voice heartbeat ACK" } }
+    h.beat(now)
+}

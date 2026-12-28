@@ -1,0 +1,62 @@
+namespace discordblood
+
+test "a failed dial reports the shard without the address" {
+    let b = Bot.new("secret", Options { intents: 0, allow_any_server: true })
+    defer b.close()
+    let s = Session.new(2, 4, 0)
+    let held: Option<Event> = .None
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let end = connect_once(b, mut s, mut held, "bad://host/secret", 1)
+        provide { std.sys.Stdio.Capture } {
+            assert retry(b, mut s, end)
+            assert std.sys.Stdio.Capture.stderr_text()? == "shard 2 reconnecting: connect failed: invalid gateway address\n"
+        }
+    }
+}
+
+test "a rejected gateway address stays out of the fatal error" {
+    let b = Bot.new("secret", Options { intents: 0, workers: 1 })
+    defer b.close()
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v10/gateway/bot", 200, r#"{"url":"wss://example.org/secret"}"#)
+        let result = try b.run { _ => () }
+        let .Err(e) = result else { assert false; return }
+        assert e.reason == "shard 0: not a Discord gateway"
+    }
+}
+
+test "only retryable closes report and a new session forgets the old sequence" {
+    let b = Bot.new("secret", Options { intents: 0 })
+    defer b.close()
+    let s = Session.new(2, 4, 0)
+    s.resume = .Some(Resume { id: "secret", seq: 10, url: "" })
+    provide { std.sys.Stdio.Capture } {
+        assert retry(b, mut s, .Closed(4007))
+        assert s.resume.is_none()
+        assert !retry(b, mut s, .Closed(4014))
+        assert std.sys.Stdio.Capture.stderr_text()? == "shard 2 reconnecting: gateway closed with code 4007 (invalid sequence)\n"
+    }
+    assert b.quit.is_set()
+    assert b.fatal.with({ mut f => f.clone() }) == .Some("shard 2: gateway closed with code 4014 (disallowed intents)")
+}
+
+test "stopping suppresses pending retry reports" {
+    let b = Bot.new("secret", Options { intents: 0 })
+    defer b.close()
+    let s = Session.new(0, 1, 0)
+    provide { std.sys.Stdio.Capture } {
+        assert !retry(b, mut s, .Stopped)
+        b.stop()
+        assert !retry(b, mut s, .Lost("no hello"))
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+    assert b.fatal.with({ mut f => f.is_none() })
+}
+
+test "WebSocket errors keep the failure category without server text" {
+    assert socket_reason(.Protocol(.BadUpgrade { status: 503, why: "secret" })) == "WebSocket upgrade failed (HTTP 503)"
+    assert socket_reason(.Protocol(.BadHeader { why: "secret" })) == "WebSocket protocol error"
+    assert socket_reason(.Transport(.NoAddress { host: "secret" })) == "DNS lookup failed"
+    assert socket_reason(.Transport(.Timeout {})) == "timed out"
+    assert close_reason(4999) == "gateway closed with code 4999"
+}

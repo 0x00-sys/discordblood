@@ -1,4 +1,3 @@
-/// Runs shards and hands their events to a fixed number of workers.
 namespace discordblood
 
 pub bundle Io = {
@@ -57,12 +56,12 @@ pub fn Bot.stop(b: Bot) { b.quit.notify_all() }
 
 /// Connects, and calls `on` for each event until [[Bot.stop]]. Runs once. Fails if reconnecting can't help.
 /// Events of one server can be handled at the same time and out of order.
-pub fn Bot.run(b: Bot, on: (Event) -> ()) needs { Io } fails { Error } {
+pub fn Bot.run(b: Bot, on: (Event) -> ()) needs { Io, std.sys.Stdio } fails { Error } {
     b.run_workers() { while (try b.events.recv()) is .Ok(e) { on(e) } }?
 }
 
 /// Like [[Bot.run]], but each worker takes up to 32 events without waiting for a full batch.
-pub fn Bot.run_batches(b: Bot, on: ([Event]) -> ()) needs { Io } fails { Error } {
+pub fn Bot.run_batches(b: Bot, on: ([Event]) -> ()) needs { Io, std.sys.Stdio } fails { Error } {
     b.run_workers() { handle_batches(b.events, on) }?
 }
 
@@ -80,7 +79,7 @@ priv fn handle_batches(events: std.sync.Channel<Event>, on: ([Event]) -> ()) {
 }
 
 @inline
-priv fn Bot.run_workers(b: Bot, work: () -> ()) needs { Io } fails { Error } {
+priv fn Bot.run_workers(b: Bot, work: () -> ()) needs { Io, std.sys.Stdio } fails { Error } {
     let g = b.gateway()?
     let count = if b.options.shards == 0 { std.num.max(g.shards, 1) } else { b.options.shards }
     let pace = std.num.max(g.session_start_limit.max_concurrency, 1)
