@@ -301,4 +301,4 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 
 - [ ] A run against the real Discord with a test bot
 - [x] Examples for commands, components and moderation
-- [ ] New benchmarks with typed events and the cache
+- [x] New benchmarks with typed events and the cache
