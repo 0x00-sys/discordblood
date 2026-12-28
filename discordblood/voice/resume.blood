@@ -28,57 +28,81 @@ pub fn VoiceDaveGateway.resume_with_participants<B: ?Discard + VoiceDaveBackend 
 
 priv fn resume_voice_participants<B: ?Discard + VoiceDaveBackend + VoiceDaveParticipants>(
     mut g: VoiceDaveGateway<B>, endpoint: str, mut speakers: VoiceSpeakers,
-    replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> (), dial: str -> Result<http.WsConn, Error>) needs { Io } fails { Error } {
+    replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> (), dial: str -> Result<http.WsConn, Error>,
+    reconnect: Option<view VoiceReconnect> = .None) needs { Io } fails { Error } {
     if g.failed { fail Error { reason: "DAVE session failed" } }
-    let deadline = begin_voice_resume(mut g.gateway, endpoint, dial)?
-    errdefer fail_voice_resume(mut g.gateway)
-    while g.gateway.heartbeat.resuming {
-        let .Some((message, update)) = g.next_with_participants(mut speakers, deadline)? else {
-            fail Error { reason: "voice resume timed out" }
-        }
-        replay(message, update)
-    }
+    let deadline = begin_voice_resume(mut g.gateway, endpoint, dial, reconnect)?
+    errdefer fail_voice_resume(mut g.gateway, reconnect)
+    replay_voice(deadline, reconnect, { wake =>
+        let result = try g.next_with_participants(mut speakers, wake)
+        (g.gateway.heartbeat.resuming, move result)
+    }, { item => replay(item.0, item.1) })?
 }
 
 priv fn resume_voice(mut g: VoiceGateway, endpoint: str, replay: http.WsMessage -> (),
-    dial: str -> Result<http.WsConn, Error>) needs { Io } fails { Error } {
-    let deadline = begin_voice_resume(mut g, endpoint, dial)?
-    errdefer fail_voice_resume(mut g)
-    while g.heartbeat.resuming {
-        let .Some(message) = g.next_message(deadline)? else { fail Error { reason: "voice resume timed out" } }
-        replay(message)
-    }
+    dial: str -> Result<http.WsConn, Error>, reconnect: Option<view VoiceReconnect> = .None) needs { Io } fails { Error } {
+    let deadline = begin_voice_resume(mut g, endpoint, dial, reconnect)?
+    errdefer fail_voice_resume(mut g, reconnect)
+    replay_voice(deadline, reconnect, { wake =>
+        let result = try g.next_message(wake)
+        (g.heartbeat.resuming, move result)
+    }, replay)?
 }
 
 priv fn resume_dave_voice<B: ?Discard + VoiceDaveBackend>(mut g: VoiceDaveGateway<B>, endpoint: str,
-    replay: http.WsMessage -> (), dial: str -> Result<http.WsConn, Error>) needs { Io } fails { Error } {
+    replay: http.WsMessage -> (), dial: str -> Result<http.WsConn, Error>,
+    reconnect: Option<view VoiceReconnect> = .None) needs { Io } fails { Error } {
     if g.failed { fail Error { reason: "DAVE session failed" } }
-    let deadline = begin_voice_resume(mut g.gateway, endpoint, dial)?
-    errdefer fail_voice_resume(mut g.gateway)
-    while g.gateway.heartbeat.resuming {
-        let .Some(message) = g.next_message(deadline)? else { fail Error { reason: "voice resume timed out" } }
+    let deadline = begin_voice_resume(mut g.gateway, endpoint, dial, reconnect)?
+    errdefer fail_voice_resume(mut g.gateway, reconnect)
+    replay_voice(deadline, reconnect, { wake =>
+        let result = try g.next_message(wake)
+        (g.gateway.heartbeat.resuming, move result)
+    }, replay)?
+}
+
+priv fn replay_voice<T>(deadline: u64, reconnect: Option<view VoiceReconnect>,
+    read: u64 -> (bool, Result<Option<T>, Error>), replay: T -> ()) needs { std.sys.Clock } fails { Error } {
+    loop {
+        check_reconnect(reconnect)?
+        let wake = if reconnect.is_some() { std.num.min(deadline, std.sys.Clock.now().saturating_add(100 * MS)) } else { deadline }
+        let (resuming, result) = read(wake)
+        check_reconnect(reconnect)?
+        let .Some(message) = result? else {
+            if wake < deadline { continue }
+            fail Error { reason: "voice resume timed out" }
+        }
         replay(message)
+        if !resuming { return check_reconnect(reconnect)? }
     }
 }
 
-priv fn begin_voice_resume(mut g: VoiceGateway, endpoint: str, dial: str -> Result<http.WsConn, Error>) -> u64
+priv fn begin_voice_resume(mut g: VoiceGateway, endpoint: str, dial: str -> Result<http.WsConn, Error>,
+    reconnect: Option<view VoiceReconnect>) -> u64
     needs { Io } fails { Error } {
-    if g.recovery.action != .Some(.Resume) { fail Error { reason: "voice gateway cannot resume" } }
+    if g.recovery() != .Some(.Resume) { fail Error { reason: "voice gateway cannot resume" } }
+    if reconnect is .Some(r) && !reconnect_matches(r, g) { fail Error { reason: "voice gateway changed" } }
+    check_reconnect(reconnect)?
     replace_voice_socket(mut g, .None)
     g.recovery.code = .None
     g.recovery.action = .Some(.Rejoin)
     let url = voice_address(g.recovery.guild, g.recovery.user, g.session_id, endpoint, g.recovery.token)?
-    let conn = dial(url)?
+    errdefer fail_voice_resume(mut g, reconnect)
+    let conn = match dial(url) {
+        .Ok(socket) => socket,
+        .Err(err) => {
+            check_reconnect(reconnect)?
+            if err.reason == VOICE_TOO_LARGE { voice_oversized(mut g.recovery, .Rejoin, std.sys.Clock.now()) }
+            fail err
+        },
+    }
+    if reconnect is .Some(r) && !reconnect_current(r) {
+        conn.abort()
+        fail Error { reason: "voice reconnect cancelled" }
+    }
     if conn.phase() is .Closed {
         defer conn.abort()
-        // The upgrade read can include a terminal close before Resume can be written.
-        while (try conn.next_event(std.sys.Clock.now())) is .Ok(.Some(event)) {
-            if event is .Closed(.Clean(.Status { code, .. })) {
-                let err = voice_closed(mut g.recovery, .Some(code), std.sys.Clock.now())
-                if g.recovery.action == .Some(.Resume) { g.recovery.action = .Some(.Rejoin) }
-                fail err
-            }
-        }
+        if pending_voice_close(mut conn, mut g.recovery, .Rejoin, std.sys.Clock.now()) is .Some(err) { fail err }
         fail Error { reason: "could not send voice Resume" }
     }
     let data = VoiceResume {
@@ -98,7 +122,8 @@ priv fn begin_voice_resume(mut g: VoiceGateway, endpoint: str, dial: str -> Resu
     now.saturating_add(10 * SECOND)
 }
 
-priv fn fail_voice_resume(mut g: VoiceGateway) needs { Io } {
+priv fn fail_voice_resume(mut g: VoiceGateway, reconnect: Option<view VoiceReconnect>) needs { Io } {
     replace_voice_socket(mut g, .None)
+    if reconnect is .Some(r) && !reconnect_current(r) { g.recovery.action = .Some(.Stop) }
     if g.recovery.action.is_none() || g.recovery.action == .Some(.Resume) { g.recovery.action = .Some(.Rejoin) }
 }

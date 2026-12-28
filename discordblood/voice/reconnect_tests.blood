@@ -1,0 +1,280 @@
+namespace discordblood
+
+priv fn resumable_voice() -> VoiceGateway {
+    let g = expired_voice()
+    let _ = voice_closed(mut g.recovery, .Some(4015), 0)
+    move g
+}
+
+priv fn reconnect_socket(mut pending: Option<http.WsConn>, url: str) -> Result<http.WsConn, Error> {
+    if url != "wss://a.discord.media/?v=8" { return .Err(Error { reason: "wrong voice address" }) }
+    let .Some(conn) = pending.take() else { return .Err(Error { reason: "duplicate voice dial" }) }
+    .Ok(move conn)
+}
+
+test "voice leave cancels a queued rejoin and a delayed retry even after an identical new join" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for queued in [false, true] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES, queue: 1 })
+            defer b.close()
+            let guild = joined_voice(b)?
+            let .Some(r) = b.voice_reconnect(guild) else { assert false; return }
+            assert r.wait_until(0)
+            let g = expired_voice()
+            defer g.close()
+            if queued { assert r.request_rejoin(mut g)? }
+            b.request_voice_leave(guild)?
+            b.request_voice_leave(guild)?
+            assert b.voice_reconnect(guild).is_none() && !r.wait_until(0)
+            b.requests.with { mut q =>
+                let .Some(leave) = next_query(q, Session.new(1, 2, 0), 0) else { assert false; return }
+                assert leave.kind is .VoiceLeave(_) && q.pending.len() == 1
+                query_sent(mut q, leave, 0)
+            }
+            assert joined_voice(b)? == guild
+            let .Some(next) = b.voice_reconnect(guild) else { assert false; return }
+            let old = expired_voice()
+            defer old.close()
+            assert !r.request_rejoin(mut old)? && !r.wait_until(0)
+            let gateway = resumable_voice()
+            defer gateway.close()
+            assert (try r.resume(mut gateway, { _ => () })) is .Err(err) && err.reason == "voice reconnect cancelled"
+            assert gateway.recovery() == .Some(.Resume) && next.wait_until(0)
+            let fresh = expired_voice()
+            defer fresh.close()
+            assert next.request_rejoin(mut fresh)?
+        }
+    }
+}
+
+priv layer VoiceBackoffClock(started: std.sync.Shared<std.sync.WaitFlag>): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 {
+        started.with { flag => flag.notify_all() }
+        std.sys.Clock.now()
+    }
+    ..
+}
+
+priv layer VoiceResumePoll(replayed: std.sync.Shared<std.sync.WaitFlag>, waiting: std.sync.Shared<std.sync.WaitFlag>): std.sys.Poll needs { std.sys.Poll } {
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        if replayed.with({ flag => flag.is_set() }) { waiting.with { flag => flag.notify_all() } }
+        std.sys.Poll.wait(mut p, mut out, timeout_ns)?
+    }
+    ..
+}
+
+test "voice reconnect backoff stops on leave without cancelling the bot" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let .Some(r) = b.voice_reconnect(guild) else { assert false; return }
+        let start = std.sys.Clock.now()
+        let started = std.sync.Shared.new(std.sync.WaitFlag.new())
+        defer started.release()
+        scope {
+            let leaving = fork {
+                started.with({ flag => flag.wait_timeout(2 * SECOND) }) && (try b.request_voice_leave(guild)).is_ok()
+            }
+            let ready = provide { VoiceBackoffClock(started) } { r.wait_until(start + 5 * SECOND) }
+            assert leaving.join_ok() && !ready
+        }
+        assert std.sys.Clock.now() - start < 2 * SECOND && !b.quit.is_set() && !std.tasks.scope_cancelled()
+    }
+}
+
+test "voice leave interrupts a silent resume after replay without scheduling a fresh join" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let .Some(r) = b.voice_reconnect(guild) else { assert false; return }
+        let g = resumable_voice()
+        defer g.close()
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let frames = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut frames, true, 1, VOICE_HELLO, .None)
+        let (conn, peer) = fake_voice_gateway(deadline, frames)?
+        defer peer.close_before(deadline)
+        let pending: Option<http.WsConn> = .Some(move conn)
+        defer { if move pending is .Some(unused) { unused.abort() } }
+        let replayed = std.sync.Shared.new(std.sync.WaitFlag.new())
+        defer replayed.release()
+        let waiting = std.sync.Shared.new(std.sync.WaitFlag.new())
+        defer waiting.release()
+        scope {
+            let leaving = fork {
+                waiting.with({ flag => flag.wait_timeout(2 * SECOND) }) && (try b.request_voice_leave(guild)).is_ok()
+            }
+            let result = provide { VoiceResumePoll(replayed, waiting) } {
+                try resume_voice(mut g, r.credentials.endpoint, { message =>
+                    if message == .Text(VOICE_HELLO) { replayed.with { flag => flag.notify_all() } }
+                }, { url => reconnect_socket(mut pending, url) }, .Some(r))
+            }
+            assert leaving.join_ok()
+            assert result is .Err(err) && err.reason == "voice reconnect cancelled"
+        }
+        assert std.sys.Clock.now() < deadline && g.recovery() == .Some(.Stop) && g.conn.is_none()
+        assert !g.request_rejoin(b)? && !std.tasks.scope_cancelled()
+        let rx = std.bytes.Bytes.new()
+        while peer.read(mut rx, 4096, deadline)? > 0 {}
+        assert rx.len() > 0
+    }
+}
+
+test "voice leave during dial aborts the new socket before sending Resume" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let .Some(r) = b.voice_reconnect(guild) else { assert false; return }
+        let g = resumable_voice()
+        defer g.close()
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let (conn, peer) = fake_voice_gateway(deadline, [])?
+        defer peer.close_before(deadline)
+        let pending: Option<http.WsConn> = .Some(move conn)
+        defer { if move pending is .Some(unused) { unused.abort() } }
+        let result = try resume_voice(mut g, r.credentials.endpoint, { _ => () }, { url =>
+            let _ = try b.request_voice_leave(guild)
+            reconnect_socket(mut pending, url)
+        }, .Some(r))
+        assert result is .Err(err) && err.reason == "voice reconnect cancelled"
+        assert g.recovery() == .Some(.Stop) && g.conn.is_none()
+        check_resume_frames(mut peer, deadline, [])?
+        let rx = std.bytes.Bytes.new()
+        assert peer.read(mut rx, 4096, deadline)? == 0
+    }
+}
+
+test "voice leave in a DAVE replay callback stops buffered messages and invalidates a final Resumed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for participants in [false, true] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let guild = joined_voice(b)?
+            let .Some(r) = b.voice_reconnect(guild) else { assert false; return }
+            let g = VoiceDaveGateway { gateway: resumable_voice(), backend: ParticipantSpy {}, version: 1 }
+            defer g.close()
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let frames = std.bytes.Bytes.new()
+            if !participants { http.ws_encode_frame_into(mut frames, true, 1, VOICE_HELLO, .None) }
+            http.ws_encode_frame_into(mut frames, true, 1, VOICE_RESUMED, .None)
+            let (conn, peer) = fake_voice_gateway(deadline, frames)?
+            defer peer.close_before(deadline)
+            let pending: Option<http.WsConn> = .Some(move conn)
+            defer { if move pending is .Some(unused) { unused.abort() } }
+            let seen: Vec<http.WsMessage> = []
+            let speakers = VoiceSpeakers.new()
+            let result = if participants {
+                try resume_voice_participants(mut g, r.credentials.endpoint, mut speakers, { message, _ =>
+                    seen.push(message.clone())
+                    let _ = try b.request_voice_leave(guild)
+                }, { url => reconnect_socket(mut pending, url) }, .Some(r))
+            } else {
+                try resume_dave_voice(mut g, r.credentials.endpoint, { message =>
+                    seen.push(message.clone())
+                    let _ = try b.request_voice_leave(guild)
+                }, { url => reconnect_socket(mut pending, url) }, .Some(r))
+            }
+            assert result is .Err(err) && err.reason == "voice reconnect cancelled"
+            assert g.recovery() == .Some(.Stop) && g.gateway.conn.is_none() && !g.failed
+            if participants { assert seen == [.Text(VOICE_RESUMED)] }
+            else { assert seen == [.Text(VOICE_HELLO)] }
+        }
+    }
+}
+
+test "voice reconnect survives another guild leaving and a rejected leave but stops on server replacement" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for replace in [false, true] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES, queue: 1 })
+            defer b.close()
+            let guild = joined_voice(b)?
+            let .Some(r) = b.voice_reconnect(guild) else { assert false; return }
+            b.request_voice_leave(Id { value: 10 })?
+            assert (try b.request_voice_leave(guild)) is .Err(err) && err.reason == "voice leave queue full"
+            let g = resumable_voice()
+            defer g.close()
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let frames = std.bytes.Bytes.new()
+            http.ws_encode_frame_into(mut frames, true, 1, VOICE_HELLO, .None)
+            http.ws_encode_frame_into(mut frames, true, 1, VOICE_RESUMED, .None)
+            let (conn, peer) = fake_voice_gateway(deadline, frames)?
+            defer peer.close_before(deadline)
+            let pending: Option<http.WsConn> = .Some(move conn)
+            defer { if move pending is .Some(unused) { unused.abort() } }
+            let seen: Vec<http.WsMessage> = []
+            let result = try resume_voice(mut g, r.credentials.endpoint, { message =>
+                seen.push(message.clone())
+                if replace { move_server(b, 11) }
+            }, { url => reconnect_socket(mut pending, url) }, .Some(r))
+            if replace {
+                assert result is .Err(err) && err.reason == "voice reconnect cancelled"
+                assert g.recovery() == .Some(.Stop) && g.conn.is_none() && seen == [.Text(VOICE_HELLO)]
+                let .Some(id) = begin_voice_server_change(b, guild) else { assert false; return }
+                assert finish_voice_server_change(b, guild, id) is .Some(c) && c.token.expose() == "second"
+                assert !r.wait_until(0) && b.voice_reconnect(guild).is_some()
+            } else {
+                assert result.is_ok() && g.recovery().is_none() && g.conn.is_some() && r.wait_until(0)
+                assert seen == [.Text(VOICE_HELLO), .Text(VOICE_RESUMED)]
+                frames.clear()
+                http.ws_encode_frame_into(mut frames, true, 8, b"\x03\xe8", .None)
+                peer.write_all(frames, deadline)?
+            }
+        }
+    }
+}
+
+test "voice reconnect rejects a mismatched gateway and keeps a retry after a failed dial" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let .Some(r) = b.voice_reconnect(guild) else { assert false; return }
+        let g = VoiceDaveGateway { gateway: resumable_voice(), backend: ParticipantSpy {}, version: 1 }
+        defer g.close()
+        g.gateway.session_id = "different"
+        let speakers = VoiceSpeakers.new()
+        assert (try r.resume_with_participants(mut g, mut speakers, { _, _ => () })) is .Err(err) && err.reason == "voice gateway changed"
+        assert g.recovery() == .Some(.Resume)
+        g.gateway.session_id = "abc"
+        assert (try r.resume_dave(mut g, { _ => () })) is .Err(err) && err.reason == "voice gateway connect failed: DNS lookup failed"
+        assert g.recovery() == .Some(.Rejoin) && r.request_dave_rejoin(mut g)?
+    }
+}
+
+test "voice leave interrupts a stalled resume TLS handshake" {
+    provide { std.sys.Host, std.tasks.PoolTasks, VoiceTestLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = voice_request().guild_id
+        start_voice_join(b)?
+        voice_state(b)
+        server_dispatch(b, 10, r#"{"guild_id":"4194304","endpoint":"voice.discord.media","token":"first"}"#)
+        assert b.take_voice_credentials(guild).is_some()
+        let .Some(r) = b.voice_reconnect(guild) else { assert false; return }
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let worker = fork {
+                let g = resumable_voice()
+                defer g.close()
+                let result = provide { VoiceLoopback(port) } { try r.resume(mut g, { _ => () }) }
+                result is .Err(err) && err.reason == "voice reconnect cancelled" && g.recovery() == .Some(.Stop) && g.conn.is_none()
+            }
+            let accepted = try voice_test_peer(listener, 22)
+            let start = std.sys.Clock.now()
+            let left = try b.request_voice_leave(guild)
+            let cancelled = worker.join_ok()
+            let peer = accepted?
+            defer peer.close_before(0)
+            assert left.is_ok() && cancelled && std.sys.Clock.now() - start < 2 * SECOND
+            let bytes = std.bytes.Bytes.new()
+            while peer.read(mut bytes, 4096, start + 2 * SECOND)? > 0 {}
+            assert bytes.len() > 0
+        }
+    }
+}

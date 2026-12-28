@@ -1,0 +1,26 @@
+namespace discordblood
+
+priv const MAX_VOICE_MESSAGE: u64 = 16 << 20
+priv const VOICE_TOO_LARGE: str = "voice gateway read failed: WebSocket message too large"
+
+priv fn voice_dial_config() -> http.WsDialConfig {
+    http.WsDialConfig {
+        client: http.WsClientConfig { max_frame_bytes: MAX_VOICE_MESSAGE, max_message_bytes: MAX_VOICE_MESSAGE },
+    }
+}
+
+@derive(Copy)
+priv struct VoiceOversized {
+    retry_at: u64,
+    delay: u64,
+}
+
+priv fn voice_oversized(mut r: VoiceRecoveryState, action: VoiceRecovery, now: u64) {
+    // Time spent waiting to retry does not count as a stable connection.
+    let delay = if r.oversized is .Some(last) {
+        std.num.min(next_delay(last.delay, now.saturating_sub(last.retry_at)), 60 * SECOND)
+    } else { 0 }
+    r.oversized = .Some(VoiceOversized { retry_at: now.saturating_add(delay), delay })
+    r.code = .None
+    r.action = .Some(action)
+}

@@ -42,6 +42,12 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 - [x] Choose which record types use the shared cache
 - [x] Give handlers the previous cached message on edit or deletion
+- [ ] Give handlers the previous cached member, including its user, on update or removal
+- [ ] Give handlers the previous cached channel or thread on update or deletion, including thread archival
+- [ ] Give handlers the previous cached server on GUILD_DELETE, including outages, and the previous cached role on update or deletion
+- [ ] Give handlers the previous cached stage instance, scheduled event or soundboard sound on update or deletion
+- [ ] Cache voice states by server and user from GUILD_CREATE and VOICE_STATE_UPDATE and remove them on disconnect
+- [ ] Give handlers the previous cached voice state on VOICE_STATE_UPDATE, including disconnects
 - [x] Update last message IDs for messages and new forum or media posts
 - [x] Update or clear the last pin time on CHANNEL_PINS_UPDATE
 - [x] Sync active threads for the parents named in THREAD_LIST_SYNC or the whole server
@@ -176,7 +182,9 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Create invites with a CSV target list and reject conflicting inline IDs
 - [x] Download or replace an invite's target list and check import status
 - [x] Accept raw and percent-encoded reaction emoji without double encoding
-- [ ] Set bot-wide allowed mentions and preserve explicit message overrides
+- [x] Set bot-wide allowed mentions for message sends, edits and uploads. Preserve explicit overrides, including no mentions
+- [ ] Apply bot mention defaults and explicit overrides to forum posts and webhooks, including uploads
+- [ ] Apply bot mention defaults and explicit overrides to interaction replies, updates and followups, including uploads
 - [x] Keep or remove attachments on edits without uploading a file
 - [x] Send and edit webhook messages with files
 - [x] Create forum posts with files or components
@@ -235,7 +243,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Apply 429 headers, including global scope, before reading a slow or oversized body
 - [x] Track separate rate limits for webhook execution and message edits by webhook ID
 - [x] Share unauthenticated global limits across bots without blocking authenticated requests
-- [ ] Give interaction followups and edits short-lived limits per token without storing raw tokens
+- [x] Give interaction followups and edits short-lived limits per token without storing raw tokens
 
 ## Gateway
 
@@ -273,7 +281,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [x] Start a fresh join if the session has expired
 - [x] Move channels with a fresh session even if the server address stays the same
 - [x] Request a channel leave and cancel pending joins
-- [ ] Cancel voice reconnects when leaving the channel
+- [x] Cancel voice reconnects when leaving the channel
 - [x] Signal speaking before audio and send five frames of silence before stopping
 - [x] Encrypt and send Opus frames when DAVE is ready, paced by frame duration
 - [x] Match each audio stream to its speaker and forget it when they leave
@@ -292,7 +300,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
 - [x] Cancel in-flight handshakes and UDP discovery on close
 - [x] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
-- [ ] Apply the voice message size limit during resume and back off after repeated oversized messages
+- [x] Apply the voice message size limit during resume and back off after repeated oversized messages
 - [x] Send UDP keepalives and recover from write failures only if the socket is still current
 - [x] Replace a pending WebSocket resume with one fresh join on UDP failure
 - [ ] Ignore stale events, retries and teardown from a previous connection or join

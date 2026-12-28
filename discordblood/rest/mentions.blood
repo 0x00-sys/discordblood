@@ -1,0 +1,49 @@
+namespace discordblood
+
+pub struct AllowedMentions {
+    pub parse: Vec<str> = [],
+    pub roles: Vec<Id> = [],
+    pub users: Vec<Id> = [],
+    pub replied_user: bool = false,
+    priv inherit: bool = false,
+}
+
+priv fn suppresses_mentions(m: AllowedMentions) -> bool {
+    m.parse.is_empty() && m.roles.is_empty() && m.users.is_empty() && !m.replied_user
+}
+
+priv fn resolve_mentions(m: AllowedMentions, defaults: AllowedMentions) -> AllowedMentions {
+    if m.inherit && suppresses_mentions(m) { defaults.clone() } else { m.clone() }
+}
+
+@derive(std.Json)
+priv struct MentionPayload {
+    parse: Vec<str> = [],
+    @std.Json(omit_empty) roles: Vec<Id> = [],
+    @std.Json(omit_empty) users: Vec<Id> = [],
+    replied_user: bool = false,
+}
+
+impl std.Json for AllowedMentions {
+    fn to_json(m: Self, mut out: [u8], mut at: u64) {
+        let wire = MentionPayload { parse: m.parse.clone(), roles: m.roles.clone(), users: m.users.clone(), replied_user: m.replied_user }
+        std.Json.to_json(wire, mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let m: MentionPayload = std.Json.from_json_at(bytes, mut at, depth)?
+        AllowedMentions { parse: m.parse, roles: m.roles, users: m.users, replied_user: m.replied_user }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } { AllowedMentions { inherit: true } }
+}
+
+priv fn text_payload(b: Bot, text: str) -> str {
+    let m = b.options.allowed_mentions
+    let mentions = if suppresses_mentions(m) { r#"{"parse":[]}"# } else { std.json.encode(m) }
+    "{\"content\":${std.json.encode(text)},\"allowed_mentions\":$mentions}"
+}

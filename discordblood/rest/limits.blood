@@ -92,7 +92,6 @@ priv fn finish_scoped(mut l: Limits, route: str, now: u64, a: Answer, user: str,
     }
 }
 
-/// Forgets routes that weren't used for an hour, so that the map doesn't grow without end.
 priv fn Limits.clean(mut l: Limits, now: u64) {
     if now.saturating_sub(l.cleaned_at) < 60 * SECOND { return }
     l.cleaned_at = now
@@ -100,7 +99,9 @@ priv fn Limits.clean(mut l: Limits, now: u64) {
     l.user_routes.retain { _, b => b.busy || b.reset_at > now || b.retry_at > now }
     for key in l.buckets.keys() {
         let b = l.buckets.lookup(key) ?? continue
-        if !b.busy && b.reset_at <= now && b.retry_at <= now && now.saturating_sub(b.used_at) >= 3600 * SECOND {
+        // Interaction tokens expire after 15 minutes.
+        let ttl = if key.starts_with("/interactions/") { 20 * 60 * SECOND } else { 3600 * SECOND }
+        if !b.busy && b.reset_at <= now && b.retry_at <= now && now.saturating_sub(b.used_at) >= ttl {
             let _ = l.buckets.remove(key)
         }
     }

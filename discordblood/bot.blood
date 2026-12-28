@@ -6,6 +6,8 @@ pub bundle Io = {
 
 pub struct Options {
     pub intents: u64,
+    /// Omit to suppress mentions. An explicit AllowedMentions on a message replaces this setting.
+    pub allowed_mentions: AllowedMentions = AllowedMentions {},
     /// Full shard count. Zero asks Discord how many.
     pub shards: u64 = 0,
     /// Run only these zero-based IDs. Set the full count and supply a nonempty list without duplicates.

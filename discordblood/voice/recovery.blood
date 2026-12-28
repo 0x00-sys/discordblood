@@ -4,6 +4,7 @@ namespace discordblood
 pub enum VoiceRecovery {
     Stop,
     WaitForMove { deadline: u64 },
+    WaitForRetry { deadline: u64 },
     Rejoin,
     Resume,
 }
@@ -14,6 +15,7 @@ priv struct VoiceRecoveryState {
     token: std.Redacted<str>,
     code: Option<u16> = .None,
     action: Option<VoiceRecovery> = .None,
+    oversized: Option<VoiceOversized> = .None,
     shard: Option<u64> = .None,
     state: Option<VoiceState> = .None,
     server: Option<VoiceServer> = .None,
@@ -25,6 +27,7 @@ priv fn voice_close_error(r: VoiceRecoveryState) -> Error {
 }
 
 priv fn voice_closed(mut r: VoiceRecoveryState, code: Option<u16>, now: u64) -> Error {
+    r.oversized = .None
     r.code = code
     r.action = match code {
         .Some(4014) => .Some(.WaitForMove { deadline: now.saturating_add(5 * SECOND) }),
@@ -37,10 +40,13 @@ priv fn voice_closed(mut r: VoiceRecoveryState, code: Option<u16>, now: u64) -> 
 
 priv fn voice_decision(r: VoiceRecoveryState, now: u64) -> Option<VoiceRecovery> {
     if r.action is .Some(.WaitForMove { deadline }) && now >= deadline { return .Some(.Stop) }
+    if r.oversized is .Some(last) && now < last.retry_at && (r.action == .Some(.Resume) || r.action == .Some(.Rejoin)) {
+        return .Some(.WaitForRetry { deadline: last.retry_at })
+    }
     r.action
 }
 
-/// None until a WebSocket close. WaitForMove gives a deadline in monotonic nanoseconds.
+/// Deadlines are monotonic nanoseconds. Check recovery again at the WaitForRetry deadline.
 pub fn VoiceGateway.recovery(g: VoiceGateway) -> Option<VoiceRecovery> needs { std.sys.Clock } {
     voice_decision(g.recovery, std.sys.Clock.now())
 }
