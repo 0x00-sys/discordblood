@@ -106,6 +106,10 @@ Use `bot.request_members(discordblood.MemberRequest { guild_id: guild, filter: .
 
 Caching is off by default. Set `Options.cache_limit` to a positive record count to share a bounded cache across shards. The oldest entry leaves first. `bot.cached_message(id)` returns a snapshot or `None`. The cache updates before dispatch, so a handler may see a later edit.
 
+Use `bot.cached_guild(id)` for server metadata, `bot.cached_channel(id)` for a channel or thread and `bot.cached_role(id)` for a role. Collections inside a server count separately and are omitted from its snapshot. Use complete server data for permission checks.
+
+Use `bot.cached_user(id)` for a user from Ready, a user update or a member record. Use `bot.cached_member(guild, user)` for a server membership. Each takes one slot. Enable the Guild Members intent for membership updates. A cache miss tells you nothing about whether a user belongs to a server.
+
 See the [roadmap](ROADMAP.md) for what is still missing.
 
 ## Benchmarks

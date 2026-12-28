@@ -1,7 +1,7 @@
 namespace discordblood
 
 @derive(Copy, Eq, Hash)
-priv enum CacheKey { Message(Id) }
+priv enum CacheKey { Message(Id), Guild(Id), Channel(Id), Role(Id), User(Id), Member { guild: Id, user: Id } }
 
 priv struct Record {
     shard: u64,
@@ -13,21 +13,42 @@ priv struct Record {
 priv struct Cache {
     limit: u64,
     entries: std.OrderedMap<CacheKey, Record> = std.OrderedMap.new(),
+    guild_sizes: Map<Id, u64> = Map.new(),
+}
+
+priv fn uncount(mut c: Cache, guild: Id) {
+    let count = c.guild_sizes.lookup(guild) ?? return
+    if count == 1 { let _ = c.guild_sizes.remove(guild) }
+    else { c.guild_sizes.insert(guild, count - 1) }
+}
+
+priv fn cache_remove(mut c: Cache, key: CacheKey) {
+    if c.entries.remove(key) is .Some(record) && record.guild is .Some(id) { uncount(mut c, id) }
 }
 
 priv fn cache_put(mut c: Cache, key: CacheKey, move record: Record) {
     if c.limit == 0 { return }
-    if c.entries.len() >= c.limit && !c.entries.contains(key) {
+    let previous: Option<Id> = .None
+    if c.entries.get_view(key) is .Some(old) {
+        previous = old.guild
+    } else if c.entries.len() >= c.limit {
         let oldest = c.entries.key_at(0) catch { _ => return }
-        let _ = c.entries.remove(oldest)
+        cache_remove(mut c, oldest)
+    }
+    if previous != record.guild {
+        if previous is .Some(id) { uncount(mut c, id) }
+        if record.guild is .Some(id) {
+            let count = c.guild_sizes.lookup(id) ?? 0
+            c.guild_sizes.insert(id, count + 1)
+        }
     }
     c.entries.insert(key, move record)
 }
 
-priv fn Cache.forget(mut c: Cache, matches: (Record) -> bool) {
+priv fn forget(mut c: Cache, matches: (Record) -> bool) {
     let keys: Vec<CacheKey> = []
     c.entries.for_each { key, item => if matches(item) { keys.push(key) } }
-    for key in keys { let _ = c.entries.remove(key) }
+    for key in keys { cache_remove(mut c, key) }
 }
 
 priv fn cached<T: std.Json>(b: Bot, key: CacheKey) -> Option<T> {
@@ -46,23 +67,46 @@ priv struct Removed { id: Id, unavailable: bool = false }
 
 priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
     match e.name {
-        "READY" => c.forget { item => item.shard == e.shard },
+        "READY" => {
+            forget(mut c) { item => item.shard == e.shard }
+            cache_user(mut c, e.shard, std.json.decode<CacheReady>(e.json)?.user)
+        },
+        "USER_UPDATE" => cache_user(mut c, e.shard, std.json.decode<User>(e.json)?),
+        "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" | "GUILD_MEMBER_REMOVE" => cache_member_event(mut c, e)?,
+        "GUILD_MEMBERS_CHUNK" => {
+            let chunk = std.json.decode<MemberChunk>(e.json)?
+            for m in chunk.members { cache_member(mut c, e.shard, chunk.guild_id, m) }
+        },
+        "GUILD_CREATE" | "GUILD_UPDATE" => cache_guild(mut c, e)?,
         "GUILD_DELETE" => {
             let g = std.json.decode<Removed>(e.json)?
-            if !g.unavailable { c.forget { item => item.guild == .Some(g.id) } }
+            if g.unavailable { mark_unavailable(mut c, g.id, e.shard)? }
+            else { forget(mut c) { item => item.guild == .Some(g.id) } }
+        },
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
+            let ch = std.json.decode<Channel>(e.json)?
+            cache_channel(mut c, e.shard, ch.guild_id, ch)
+        },
+        "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
+            let change = std.json.decode<RoleChange>(e.json)?
+            cache_role(mut c, e.shard, change.guild_id, change.role)
+        },
+        "GUILD_ROLE_DELETE" => {
+            let change = std.json.decode<RoleDelete>(e.json)?
+            cache_remove(mut c, .Role(change.role_id))
         },
         "CHANNEL_DELETE" | "THREAD_DELETE" => {
             let ch = std.json.decode<Removed>(e.json)?
-            c.forget { item => item.channel == .Some(ch.id) }
+            forget(mut c) { item => item.channel == .Some(ch.id) }
         },
         "MESSAGE_CREATE" | "MESSAGE_UPDATE" => cache_message(mut c, e)?,
         "MESSAGE_DELETE" => {
             let m = std.json.decode<MessageDelete>(e.json)?
-            let _ = c.entries.remove(.Message(m.id))
+            cache_remove(mut c, .Message(m.id))
         },
         "MESSAGE_DELETE_BULK" => {
             let m = std.json.decode<MessageDeleteBulk>(e.json)?
-            for id in m.ids { let _ = c.entries.remove(.Message(id)) }
+            for id in m.ids { cache_remove(mut c, .Message(id)) }
         },
         _ => (),
     }

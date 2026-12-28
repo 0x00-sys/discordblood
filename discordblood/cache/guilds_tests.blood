@@ -1,0 +1,66 @@
+namespace discordblood
+
+priv fn remember_guild(b: Bot) {
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"3","name":"Server","member_count":5,"channels":[{"id":"2","type":0}],"threads":[{"id":"4","type":11}],"roles":[{"id":"3","name":"everyone"}]}"# })
+}
+
+test "guild collections count against the same limit and retain their scope" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 4 })
+    defer b.close()
+    remember_guild(b)
+    let id = Id { value: 3 }
+    let .Some(g) = b.cached_guild(id) else { assert false; return }
+    assert g.name == "Server" && g.channels.is_empty() && g.roles.is_empty() && g.threads.is_empty()
+    assert b.cached_channel(Id { value: 2 }) is .Some(ch) && ch.guild_id == .Some(id)
+    assert b.cached_channel(Id { value: 4 }) is .Some(t) && t.kind == 11 && t.guild_id == .Some(id)
+    assert b.cached_role(id) is .Some(r) && r.name == "everyone"
+    remember(b, 5)
+    assert b.cached_channel(Id { value: 2 }).is_none()
+    assert b.cache.with({ mut c => c.entries.len() }) == 4
+}
+
+test "guild updates preserve create fields and remove roles and channels independently" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })
+    defer b.close()
+    remember_guild(b)
+    let id = Id { value: 3 }
+    cache_event(b, Event { shard: 0, name: "GUILD_UPDATE", json: r#"{"id":"3","name":"New"}"# })
+    assert b.cached_guild(id) is .Some(g) && g.name == "New" && g.member_count == .Some(5)
+    cache_event(b, Event { shard: 0, name: "GUILD_ROLE_UPDATE", json: r#"{"guild_id":"3","role":{"id":"3","name":"staff"}}"# })
+    assert b.cached_role(id) is .Some(r) && r.name == "staff"
+    cache_event(b, Event { shard: 0, name: "GUILD_ROLE_DELETE", json: r#"{"guild_id":"3","role_id":"3"}"# })
+    assert b.cached_role(id).is_none() && b.cached_guild(id).is_some()
+    cache_event(b, Event { shard: 0, name: "THREAD_UPDATE", json: r#"{"id":"4","guild_id":"3","type":11,"name":"Thread"}"# })
+    assert b.cached_channel(Id { value: 4 }) is .Some(t) && t.name == .Some("Thread")
+    remember(b, 5)
+    cache_event(b, Event { shard: 0, name: "CHANNEL_DELETE", json: r#"{"id":"2"}"# })
+    assert b.cached_message(Id { value: 5 }).is_none() && b.cached_channel(Id { value: 2 }).is_none()
+}
+
+test "outages mark a guild until its replacement arrives and leaving clears all children" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 10 })
+    defer b.close()
+    remember_guild(b)
+    let id = Id { value: 3 }
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"3","unavailable":true}"# })
+    assert b.cached_guild(id) is .Some(g) && g.unavailable && g.name == "Server"
+    assert b.cached_role(id).is_some()
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"3","channels":[{"id":"9","type":99}]}"# })
+    assert b.cached_guild(id) is .Some(g) && !g.unavailable
+    assert b.cached_role(id).is_none() && b.cached_channel(Id { value: 9 }).is_some()
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"3"}"# })
+    assert b.cache.with({ mut c => c.entries.is_empty() })
+}
+
+test "a replacement guild forgets children even after the guild itself was evicted" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+    defer b.close()
+    remember_guild(b)
+    cache_event(b, Event { shard: 0, name: "CHANNEL_CREATE", json: r#"{"id":"8","guild_id":"3","type":0}"# })
+    remember(b, 5)
+    assert b.cached_guild(Id { value: 3 }).is_none()
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"3"}"# })
+    assert b.cached_message(Id { value: 5 }).is_none()
+    cache_event(b, Event { shard: 0, name: "READY", json: "{}" })
+    assert b.cache.with({ mut c => c.guild_sizes.is_empty() })
+}
