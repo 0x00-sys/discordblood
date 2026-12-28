@@ -10,6 +10,7 @@ priv fn cache_role(mut c: Cache, shard: u64, guild: Id, role: Role) {
 }
 
 priv fn cache_channel(mut c: Cache, shard: u64, guild: Option<Id>, channel: Channel) {
+    if channel.thread_metadata is .Some(meta) && meta.archived { return }
     let ch = channel.clone()
     ch.guild_id = guild
     cache_put(mut c, .Channel(ch.id), Record {
@@ -28,7 +29,7 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     let guild = g.id
     if g.unavailable { mark_unavailable(mut c, guild, e.shard)?; return }
     if e.name == "GUILD_CREATE" && c.guild_sizes.contains(guild) {
-        forget(mut c) { item => item.guild == .Some(guild) }
+        forget(mut c) { _, item => item.guild == .Some(guild) }
     }
     let roles = std.mem.replace(mut g.roles, [])
     let json = if e.name == "GUILD_UPDATE" {
