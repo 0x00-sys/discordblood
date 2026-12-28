@@ -44,7 +44,7 @@ pub struct Bot {
     limits: std.sync.Mutex<Limits>,
     /// When each login bucket may log in again.
     logins: std.sync.Mutex<Map<u64, u64>>,
-    presence: std.sync.Mutex<str>,
+    presence: std.sync.Mutex<GatewayPresence>,
     presence_version: std.sync.Atomic<u64>,
     requests: std.sync.Mutex<GatewayRequests>,
     cache: std.sync.Mutex<Cache>,
@@ -62,7 +62,8 @@ pub fn Bot.new(token: str, options: Options) -> Bot requires options.workers > 0
     Bot {
         options: options.clone(), selected: try selected_shards(options), token: std.Redacted.new(token.clone()), events,
         limits: std.sync.Mutex.new(Limits.new()), logins: std.sync.Mutex.new(Map.new()),
-        presence: std.sync.Mutex.new(""), presence_version: std.sync.Atomic.new(0),
+        presence: std.sync.Mutex.new(GatewayPresence { shards: std.num.max(options.shards, 1) }),
+        presence_version: std.sync.Atomic.new(0),
         requests: std.sync.Mutex.new(GatewayRequests {}),
         cache: std.sync.Mutex.new(Cache { limit: options.cache_limit }),
         fatal: std.sync.Mutex.new(.None), quit: std.sync.WaitFlag.new(),
@@ -131,6 +132,13 @@ priv fn Bot.run_workers(b: Bot, work: (u64) -> ()) needs { Io, std.sys.Stdio } f
     let n = if b.options.ordered { b.events.len_linear() } else { b.options.workers }
     if local.saturating_add(n) >= std.tasks.Tasks.carrier_limit() {
         fail Error { reason: "too many shards and workers for the thread pool" }
+    }
+    if b.options.shards == 0 {
+        let fits = b.presence.with { mut current =>
+            current.shards = count
+            presence_fits(b, current.json, count)
+        }
+        if !fits { fail Error { reason: "Identify with presence exceeds 4096 bytes" } }
     }
     let pace = std.num.max(g.session_start_limit.max_concurrency, 1)
     scope {
