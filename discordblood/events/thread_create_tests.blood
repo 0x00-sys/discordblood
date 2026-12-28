@@ -1,0 +1,72 @@
+namespace discordblood
+
+test "thread create distinguishes a new post from joining an existing private thread without a cache" {
+    let event = Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":"4","type":11,"parent_id":"2","newly_created":true}"# }
+    let post: Channel = event.thread_create()?.get()?
+    assert post.newly_created && post.thread_member().is_none()
+    let json = r#"{"id":"5","type":12,"guild_id":"3","parent_id":"2",
+        "member":{"id":"5","user_id":"9","join_timestamp":"2026-10-30T10:00:00Z","flags":1,"future":true}}"#
+    event.json = json.clone()
+    let joined = event.thread_create()?.get()?
+    assert !joined.newly_created && joined.kind == 12
+    let member = joined.thread_member().get()?
+    assert member.id == .Some(joined.id) && member.user_id.get()?.value == 9
+    assert member.join_timestamp == "2026-10-30T10:00:00Z" && member.flags == 1
+    assert event.json == json
+}
+
+test "embedded membership preserves omitted IDs and nested member details" {
+    let event = Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":4,"type":12,"newly_created":false,
+        "member":{"join_timestamp":"now","flags":0,"member":{"nick":"Sam"}}}"# }
+    let member = event.thread_create()?.get()?.thread_member().get()?
+    assert member.id.is_none() && member.user_id.is_none() && member.guild_id.is_none()
+    assert member.member.get()?.nick == .Some("Sam")
+}
+
+test "invalid embedded membership leaves the thread and original event readable" {
+    let event = Event { shard: 0, name: "OTHER", json: "not JSON" }
+    assert event.thread_create()?.is_none()
+    event.name = "THREAD_CREATE"
+    for raw in [
+        "null", "42", r#"{"flags":"bad"}"#,
+        r#"{"id":"bad","join_timestamp":"now","flags":0}"#,
+        r#"{"id":5,"join_timestamp":"now","flags":0}"#,
+        r#"{"guild_id":6,"join_timestamp":"now","flags":0}"#,
+        r#"{"join_timestamp":"now","flags":0,"member":{"guild_id":6}}"#,
+        r#"{"user_id":9,"join_timestamp":"now","flags":0,"member":{"user":{"id":8}}}"#,
+    ] {
+        let json = "{\"id\":4,\"type\":12,\"guild_id\":3,\"member\":$raw}"
+        event.json = json.clone()
+        let thread = event.thread_create()?.get()?
+        assert thread.id.value == 4 && thread.thread_member().is_none() && event.json == json
+    }
+    event.json = r#"{"id":4,"type":11,"newly_created":"yes"}"#
+    assert (try event.thread_create()) is .Err(Error { reason: "unreadable event payload" })
+}
+
+test "queued creation details stay out of channel snapshots with and without membership tracking" {
+    provide { std.sys.Clock.Test } {
+        for track in [false, true] {
+            let types: Vec<CacheType> = [.Thread]
+            if track { types.push(.ThreadMember) }
+            let b = Bot.new("test", Options { intents: 0, cache_limit: 2, cache_types: .Some(types) })
+            defer b.close()
+            thread_ready(b)
+            let s = started()
+            let thread = Id { value: 4 }
+            let bot = Id { value: 9 }
+            assert queue_frame(b, mut s, r#"{"op":0,"s":2,"t":"THREAD_CREATE","d":{"id":4,"guild_id":3,"type":12,
+                "newly_created":true,"member":{"join_timestamp":"first","flags":1}}}"#).is_none()
+            assert b.cached_thread_member(thread, bot).is_some() == track
+            let cached = b.cached_channel(thread).get()?
+            assert !cached.newly_created && cached.raw_member.is_empty()
+            assert queue_frame(b, mut s, r#"{"op":0,"s":3,"t":"THREAD_UPDATE","d":{"id":4,"name":"later"}}"#).is_none()
+            assert queue_frame(b, mut s, r#"{"op":0,"s":4,"t":"THREAD_DELETE","d":{"id":4}}"#).is_none()
+            assert b.cached_channel(thread).is_none() && b.cached_thread_member(thread, bot).is_none()
+            let created = next_change(b)?.thread_create()?.get()?
+            assert created.newly_created && created.thread_member().get()?.flags == 1
+            let before = next_change(b)?.previous_channel().get()?
+            assert !before.newly_created && before.raw_member.is_empty()
+        }
+    }
+}

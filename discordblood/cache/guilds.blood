@@ -15,6 +15,8 @@ priv fn cache_channel(mut c: Cache, shard: u64, guild: Option<Id>, channel: Chan
     if channel.thread_metadata is .Some(meta) && meta.archived { return }
     let ch = channel.clone()
     ch.guild_id = guild
+    ch.newly_created = false
+    ch.raw_member = ""
     cache_put(mut c, .Channel(ch.id), Record {
         shard, guild, channel: .Some(ch.id), thread_parent: parent, json: std.json.encode(ch),
     })
