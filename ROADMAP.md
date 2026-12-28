@@ -10,12 +10,13 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Typed events, with unknown events and values kept instead of failing
 - [x] Intents by name
 - [x] Handle events in batches
+- [x] Drain events held by busy shards on shutdown
 - [ ] An option to handle events of one channel in order
 
 ## Commands
 
 - [x] Register slash commands, user commands and message commands
-- [ ] Read interactions and their options
+- [x] Read interactions and their options
 - [ ] Reply, defer, edit and follow up
 - [ ] Autocomplete
 - [ ] Buttons and select menus
@@ -37,7 +38,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [ ] Servers
 - [ ] Members
 - [x] Bans
-- [ ] Roles
+- [x] Roles
 - [ ] Invites
 - [ ] Manage webhooks
 - [ ] Webhook messages

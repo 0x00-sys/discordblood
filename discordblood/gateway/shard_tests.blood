@@ -1,5 +1,32 @@
 namespace discordblood
 
+test "a stopped shard hands the last event to a draining worker in order" {
+    provide { std.tasks.PoolTasks } {
+        let b = Bot.new("test", Options { intents: 0, queue: 1 })
+        defer b.close()
+        assert b.events.try_send(Event { shard: 0, name: "FIRST", json: "{}" }).is_ok()
+        let sent = b.events.try_send(Event { shard: 0, name: "LAST", json: "{}" })
+        let .Err(.Full { item }) = move sent else { assert false; return }
+        b.stop()
+        scope {
+            let shard = fork { drain_held(b, .Some(item.clone())) }
+            let first = try b.events.recv()
+            shard.join_ok()
+            assert first is .Ok(event) && event.name == "FIRST"
+            assert b.events.try_recv() is .Ok(last) && last.name == "LAST"
+            assert b.events.try_recv() is .Err(.Empty)
+        }
+    }
+}
+
+test "a prematurely closed queue reports a failed handoff" {
+    let b = Bot.new("test", Options { intents: 0 })
+    defer b.close()
+    std.sync.Channel.close(b.events)
+    drain_held(b, .Some(Event { shard: 0, name: "LAST", json: "{}" }))
+    assert b.quit.is_set() && b.fatal.with({ mut f => f.is_some() })
+}
+
 test "a failed dial reports the shard without the address" {
     let b = Bot.new("secret", Options { intents: 0, allow_any_server: true })
     defer b.close()

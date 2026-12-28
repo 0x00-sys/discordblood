@@ -1,0 +1,160 @@
+namespace discordblood
+
+pub struct Interaction {
+    pub id: Id,
+    pub application_id: Id,
+    pub kind: u64,
+    pub token: std.Redacted<str>,
+    pub version: u64,
+    pub guild_id: Option<Id>,
+    pub guild: Option<InteractionGuild>,
+    pub channel_id: Option<Id>,
+    pub channel: Option<Channel>,
+    pub member: Option<Member>,
+    pub user: Option<User>,
+    pub message: Option<Message>,
+    pub app_permissions: str,
+    pub locale: Option<str>,
+    pub guild_locale: Option<str>,
+    pub context: Option<u64>,
+    pub attachment_size_limit: u64,
+    pub authorizing_integration_owners: Map<str, Id>,
+    pub entitlements: str,
+    pub data: str,
+    pub command: Option<InteractionCommand>,
+    pub component: Option<InteractionComponent>,
+    pub modal: Option<InteractionModal>,
+}
+
+impl std.Show for Interaction {
+    fn show(i: Self, mut out: str) { out.push("Interaction { id: ${i.id}, type: ${i.kind} }") }
+}
+
+@derive(std.Json)
+priv struct IncomingInteraction {
+    id: Id,
+    application_id: Id,
+    @std.Json(rename: "type")
+    kind: u64,
+    token: str,
+    version: u64 = 1,
+    guild_id: Option<Id> = .None,
+    guild: Option<InteractionGuild> = .None,
+    channel_id: Option<Id> = .None,
+    channel: Option<Channel> = .None,
+    member: Option<Member> = .None,
+    user: Option<User> = .None,
+    message: Option<Message> = .None,
+    app_permissions: str = "0",
+    locale: Option<str> = .None,
+    guild_locale: Option<str> = .None,
+    context: Option<u64> = .None,
+    attachment_size_limit: u64 = 0,
+    authorizing_integration_owners: Map<str, Id> = Map.new(),
+    @std.Json(raw: true)
+    entitlements: str = "[]",
+    @std.Json(raw: true)
+    data: str = "null",
+}
+
+@derive(std.Json)
+pub struct InteractionGuild {
+    pub id: Id,
+    pub features: Vec<str> = [],
+    pub locale: str = "",
+}
+
+@derive(std.Json)
+pub struct InteractionCommand {
+    pub id: Id,
+    pub name: str,
+    @std.Json(rename: "type")
+    pub kind: u64,
+    pub guild_id: Option<Id> = .None,
+    pub target_id: Option<Id> = .None,
+    pub options: Vec<InteractionOption> = [],
+    pub resolved: InteractionResolved = InteractionResolved {},
+}
+
+@derive(std.Json)
+pub struct InteractionComponent {
+    pub id: Option<u64> = .None,
+    pub custom_id: str,
+    pub component_type: u64,
+    pub values: Vec<str> = [],
+    pub resolved: InteractionResolved = InteractionResolved {},
+}
+
+@derive(std.Json)
+pub struct InteractionModal {
+    pub custom_id: str,
+    @std.Json(raw: true)
+    pub components: str,
+    pub resolved: InteractionResolved = InteractionResolved {},
+}
+
+@derive(std.Json)
+pub struct InteractionResolved {
+    pub users: Map<str, User> = Map.new(),
+    pub members: Map<str, Member> = Map.new(),
+    pub roles: Map<str, Role> = Map.new(),
+    pub channels: Map<str, Channel> = Map.new(),
+    pub messages: Map<str, Message> = Map.new(),
+    pub attachments: Map<str, Attachment> = Map.new(),
+}
+
+priv fn InteractionResolved.link_members(mut r: InteractionResolved, guild_id: Option<Id>) {
+    let members = std.mem.take(mut r.members)
+    members.for_each_mut { id, mut member =>
+        member.guild_id = guild_id
+        if member.user.is_none() { member.user = r.users.lookup(id) }
+    }
+    r.members = move members
+}
+
+pub fn InteractionCommand.target_user(c: InteractionCommand) -> Option<User> {
+    if c.kind == 2 && c.target_id is .Some(id) { c.resolved.users.lookup("$id") } else { .None }
+}
+
+pub fn InteractionCommand.target_message(c: InteractionCommand) -> Option<Message> {
+    if c.kind == 3 && c.target_id is .Some(id) { c.resolved.messages.lookup("$id") } else { .None }
+}
+
+pub fn Event.interaction_create(event: Event) -> Option<Interaction> fails { Error } {
+    if event.name != "INTERACTION_CREATE" { return .None }
+    let interaction = read_interaction(event.json) catch { _ => fail Error { reason: "unreadable INTERACTION_CREATE" } }
+    .Some(move interaction)
+}
+
+priv fn read_interaction(json: str) -> Interaction fails { std.json.Bad } {
+    let IncomingInteraction {
+        id, application_id, kind, token, version, guild_id, guild, channel_id, channel, member, user,
+        message, app_permissions, locale, guild_locale, context, attachment_size_limit,
+        authorizing_integration_owners, entitlements, data,
+    } = std.json.decode<IncomingInteraction>(json)?
+    if member.take() is .Some(m) {
+        m.guild_id = guild_id
+        member = .Some(move m)
+    }
+    let command: Option<InteractionCommand> = .None
+    let component: Option<InteractionComponent> = .None
+    let modal: Option<InteractionModal> = .None
+    if kind == 2 || kind == 4 {
+        let c = std.json.decode<InteractionCommand>(data)?
+        c.resolved.link_members(guild_id)
+        command = .Some(move c)
+    } else if kind == 3 {
+        let c = std.json.decode<InteractionComponent>(data)?
+        c.resolved.link_members(guild_id)
+        component = .Some(move c)
+    } else if kind == 5 {
+        let m = std.json.decode<InteractionModal>(data)?
+        m.resolved.link_members(guild_id)
+        modal = .Some(move m)
+    }
+    Interaction {
+        id, application_id, kind, token: std.Redacted.new(move token), version, guild_id, guild, channel_id,
+        channel, member, user, message, app_permissions, locale, guild_locale, context, attachment_size_limit,
+        authorizing_integration_owners, entitlements, data, command, component, modal,
+    }
+}

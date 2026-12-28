@@ -1,0 +1,94 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct RoleCreate {
+    @std.Json(omit_empty) pub name: Option<str> = .None,
+    @std.Json(omit_empty) pub permissions: Option<str> = .None,
+    @std.Json(omit_empty) pub color: Option<u64> = .None,
+    @std.Json(omit_empty) pub colors: Option<RoleColors> = .None,
+    @std.Json(omit_empty) pub hoist: Option<bool> = .None,
+    @std.Json(omit_empty) pub icon: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub unicode_emoji: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub mentionable: Option<bool> = .None,
+}
+
+@derive(std.Json)
+pub struct RoleEdit {
+    @std.Json(omit_empty) pub name: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub permissions: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub color: std.FieldPatch<u64> = .Unchanged,
+    @std.Json(omit_empty) pub colors: std.FieldPatch<RoleColors> = .Unchanged,
+    @std.Json(omit_empty) pub hoist: std.FieldPatch<bool> = .Unchanged,
+    @std.Json(omit_empty) pub icon: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub unicode_emoji: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub mentionable: std.FieldPatch<bool> = .Unchanged,
+}
+
+@derive(Copy, std.Json)
+pub struct RolePosition {
+    pub id: Id,
+    @std.Json(omit_empty) pub position: std.FieldPatch<i64> = .Unchanged,
+}
+
+pub fn Bot.roles(b: Bot, guild: Id) -> Vec<Role> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/roles"
+    b.request(.Get, path, "GET $path", "")?.decode<Vec<Role>>()?
+}
+
+pub fn Bot.role(b: Bot, guild: Id, role: Id) -> Role needs { Io } fails { Error } {
+    let path = "/guilds/$guild/roles"
+    b.request(.Get, "$path/$role", "GET $path/:role", "")?.decode<Role>()?
+}
+
+pub fn Bot.create_role(b: Bot, guild: Id, data: RoleCreate) -> Role needs { Io } fails { Error } {
+    if data.permissions is .Some(bits) { check_role_permissions(bits)? }
+    if data.color is .Some(color) { check_role_color(color)? }
+    if data.colors is .Some(colors) { colors.check()? }
+    let path = "/guilds/$guild/roles"
+    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<Role>()?
+}
+
+pub fn Bot.edit_role(b: Bot, guild: Id, role: Id, data: RoleEdit) -> Role needs { Io } fails { Error } {
+    if data.permissions is .Set(bits) { check_role_permissions(bits)? }
+    if data.color is .Set(color) { check_role_color(color)? }
+    if data.colors is .Set(colors) { colors.check()? }
+    let path = "/guilds/$guild/roles"
+    b.request(.Patch, "$path/$role", "PATCH $path/:role", std.json.encode(data))?.decode<Role>()?
+}
+
+pub fn Bot.reorder_roles(b: Bot, guild: Id, positions: Vec<RolePosition>) -> Vec<Role> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/roles"
+    b.request(.Patch, path, "PATCH $path", std.json.encode(positions))?.decode<Vec<Role>>()?
+}
+
+pub fn Bot.delete_role(b: Bot, guild: Id, role: Id) needs { Io } fails { Error } {
+    let path = "/guilds/$guild/roles"
+    let _ = b.request(.Delete, "$path/$role", "DELETE $path/:role", "")?
+}
+
+pub fn Bot.add_member_role(b: Bot, guild: Id, user: Id, role: Id) needs { Io } fails { Error } {
+    let path = "/guilds/$guild/members"
+    let _ = b.request(.Put, "$path/$user/roles/$role", "PUT $path/:user/roles/:role", "")?
+}
+
+pub fn Bot.remove_member_role(b: Bot, guild: Id, user: Id, role: Id) needs { Io } fails { Error } {
+    let path = "/guilds/$guild/members"
+    let _ = b.request(.Delete, "$path/$user/roles/$role", "DELETE $path/:user/roles/:role", "")?
+}
+
+priv fn check_role_permissions(bits: str) fails { Error } {
+    if bits.is_empty() { fail Error { reason: "empty role permissions" } }
+    for i in 0..bits.len() {
+        if !std.text.is_ascii_digit(bits.byte(i)) { fail Error { reason: "role permissions must be decimal digits" } }
+    }
+}
+
+priv fn check_role_color(color: u64) fails { Error } {
+    if color > 0xffffff { fail Error { reason: "role color exceeds 0xffffff" } }
+}
+
+priv fn RoleColors.check(colors: RoleColors) fails { Error } {
+    check_role_color(colors.primary_color)?
+    if colors.secondary_color is .Some(color) { check_role_color(color)? }
+    if colors.tertiary_color is .Some(color) { check_role_color(color)? }
+}

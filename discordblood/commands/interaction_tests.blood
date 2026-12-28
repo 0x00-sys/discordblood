@@ -1,0 +1,95 @@
+namespace discordblood
+
+priv fn interaction_event(json: str) -> Event {
+    Event { shard: 0, name: "INTERACTION_CREATE", json: json.clone() }
+}
+
+test "interaction creation checks the event name before decoding and hides bad payloads" {
+    let other = Event { shard: 0, name: "MESSAGE_CREATE", json: "{" }
+    assert other.interaction_create()?.is_none()
+    for json in [
+        r#"{"type":2,"token":"fake-secret"}"#,
+        r#"{"id":"1","application_id":"2","type":2,"token":"fake-secret"}"#,
+        r#"{"id":"1","application_id":"2","type":4,"token":"fake-secret","data":{"id":"3","name":"x","type":1,"options":false}}"#,
+        r#"{"id":"1","application_id":"2","type":2,"token":"fake-secret","data":{"id":"3","name":"x","type":1,"resolved":{"users":{"4":{"id":"bad"}}}}}"#,
+    ] {
+        assert (try interaction_event(json).interaction_create()) is .Err(Error { reason: "unreadable INTERACTION_CREATE" })
+    }
+}
+
+test "guild command links users and members and keeps permissions separate" {
+    let event = interaction_event(r#"{
+        "id":"1","application_id":"2","type":2,"token":"fake-secret","version":1,
+        "guild_id":"3","guild":{"id":"3","features":["COMMUNITY"],"locale":"en-US"},
+        "channel_id":"4","channel":{"id":"4","type":0},"member":{"user":{"id":"5"}},
+        "app_permissions":"1","locale":"de","guild_locale":"en-US","context":0,
+        "authorizing_integration_owners":{"0":"3"},"attachment_size_limit":10485760,
+        "data":{"id":"6","name":"inspect","type":2,"target_id":"7","guild_id":"9",
+            "resolved":{
+                "users":{"7":{"id":"7","username":"Alice"}},
+                "members":{"7":{"roles":["8"]},"10":{"user":{"id":"10"}}},
+                "roles":{"8":{"id":"8","name":"mod"}},
+                "channels":{"4":{"id":"4","type":0,"permissions":"2","app_permissions":"4"}},
+                "attachments":{"11":{"id":"11","filename":"log.txt"}}
+            }
+        }
+    }"#)
+    let i = event.interaction_create()?.get()?
+    assert i.id.value == 1 && i.application_id.value == 2 && i.kind == 2
+    assert i.token.expose() == "fake-secret" && std.text.show(i.token) == "<REDACTED>"
+    assert !std.text.show(i).contains("fake-secret")
+    assert i.guild is .Some(g) && g.locale == "en-US" && g.features[0] == "COMMUNITY"
+    assert i.channel is .Some(ch) && ch.id.value == 4
+    assert i.member is .Some(m) && m.guild_id == i.guild_id && m.user is .Some(u) && u.id.value == 5
+    assert i.context == .Some(0) && i.attachment_size_limit == 10485760
+    assert i.authorizing_integration_owners.get("0")?.value == 3
+    let .Some(c) = i.command else { assert false; return }
+    assert c.id.value == 6 && c.name == "inspect" && c.guild_id == .Some(Id { value: 9 })
+    assert c.target_user() is .Some(target) && target.id.value == 7
+    assert c.target_message().is_none()
+    let member = c.resolved.members.get("7")?
+    assert member.guild_id == .Some(Id { value: 3 }) && member.display_name() == "Alice"
+    assert c.resolved.members.get("10")?.user is .Some(existing) && existing.id.value == 10
+    assert c.resolved.roles.get("8")?.name == "mod"
+    let channel = c.resolved.channels.get("4")?
+    assert i.app_permissions == "1" && channel.permissions == .Some("2") && channel.app_permissions == .Some("4")
+    assert c.resolved.attachments.get("11")?.filename == "log.txt"
+}
+
+test "DM message command reads the target separately from the triggering message" {
+    let i = interaction_event(r#"{
+        "id":"1","application_id":"2","type":2,"token":"fake","user":{"id":"3"},
+        "data":{"id":"4","type":3,"name":"quote","target_id":"5",
+            "resolved":{"messages":{"5":{"id":"5","channel_id":"6","content":"hello"}}}}
+    }"#).interaction_create()?.get()?
+    assert i.user is .Some(u) && u.id.value == 3 && i.member.is_none() && i.message.is_none()
+    assert i.command is .Some(c) && c.target_user().is_none() && c.target_message() is .Some(m) && m.content == "hello"
+}
+
+test "component and modal interactions preserve their input and resolved data" {
+    let i = interaction_event(r#"{
+        "id":"1","application_id":"2","type":3,"token":"fake","guild_id":"3",
+        "message":{"id":"4","channel_id":"5"},
+        "data":{"id":8,"custom_id":"pick","component_type":999,"values":["6"],
+            "resolved":{"users":{"6":{"id":"6","username":"A"}},"members":{"6":{}}}}
+    }"#).interaction_create()?.get()?
+    assert i.command.is_none() && i.message is .Some(m) && m.id.value == 4
+    let .Some(component) = i.component else { assert false; return }
+    assert component.component_type == 999 && component.id == .Some(8) && component.values[0] == "6"
+    assert component.resolved.members.get("6")?.display_name() == "A"
+    let modal = interaction_event(r#"{
+        "id":"1","application_id":"2","type":5,"token":"fake",
+        "data":{"custom_id":"upload","components":[{"type":999}],"resolved":{"attachments":{"4":{"id":"4","filename":"a"}}}}
+    }"#).interaction_create()?.get()?
+    let .Some(form) = modal.modal else { assert false; return }
+    assert form.custom_id == "upload" && form.components == r#"[{"type":999}]"#
+    assert form.resolved.attachments.get("4")?.filename == "a"
+}
+
+test "ping and unknown interactions keep unknown data without assuming a command" {
+    let ping = interaction_event(r#"{"id":"1","application_id":"2","type":1,"token":"fake"}"#).interaction_create()?.get()?
+    assert ping.command.is_none() && ping.data == "null"
+    let future = interaction_event(r#"{"id":"1","application_id":"2","type":900,"token":"fake","data":[{"future":true}]}"#).interaction_create()?.get()?
+    assert future.kind == 900 && future.command.is_none() && future.component.is_none() && future.modal.is_none()
+    assert future.data == r#"[{"future":true}]"#
+}

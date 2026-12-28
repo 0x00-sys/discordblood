@@ -5,6 +5,7 @@ priv fn run_shard(b: Bot, id: u64, count: u64, pace: u64, url: str) needs { Io, 
     let delay: u64 = 0
     // Discord counts a queued frame as received even if the connection drops before we can deliver it.
     let held: Option<Event> = .None
+    defer { drain_held(b, move held) }
     while !b.quit.is_set() {
         let began = std.sys.Clock.now()
         let end = connect_once(b, mut s, mut held, url, pace)
@@ -13,6 +14,13 @@ priv fn run_shard(b: Bot, id: u64, count: u64, pace: u64, url: str) needs { Io, 
         // Spread retries after a shared outage.
         let wait = delay + random() % (delay / 2 + 1)
         if b.quit.wait_timeout(wait) { return }
+    }
+}
+
+priv fn drain_held(b: Bot, move held: Option<Event>) {
+    // Workers keep draining until every shard has returned.
+    if move held is .Some(event) && b.events.send(move event).is_err() {
+        let _ = b.give_up("event queue closed before the shard stopped")
     }
 }
 
@@ -154,7 +162,7 @@ priv fn Bot.offer(b: Bot, move e: Event) fails { Full } {
     match b.events.try_send(move e) {
         .Ok(_) => (),
         .Err(.Full { item }) => fail Full { event: item },
-        .Err(.Closed { item: _ }) => (),
+        .Err(.Closed { item: _ }) => { let _ = b.give_up("event queue closed before the shard stopped") },
     }
 }
 
