@@ -150,7 +150,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [ ] Read public widgets and build widget image URLs
 - [ ] Read and edit widget settings
 - [ ] Get member counts by role
-- [ ] Fetch computed server permissions for a member or role
+- [x] Fetch computed server permissions for a member or role
 - [ ] Send URL-encoded audit log reasons on supported requests
 
 ### Channels and messages
