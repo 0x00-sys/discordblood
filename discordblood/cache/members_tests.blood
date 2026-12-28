@@ -1,5 +1,27 @@
 namespace discordblood
 
+test "evicting a user never rolls back the name on surviving memberships" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 3 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    cache_event(b, Event { shard: 0, name: "GUILD_MEMBERS_CHUNK", json: r#"{"guild_id":"3","members":[{"user":{"id":"7","username":"old"},"nick":"One","roles":["5"]}],"chunk_index":0,"chunk_count":1}"# })
+    let .Some(before) = b.cached_member(guild, user) else { assert false; return }
+    cache_event(b, Event { shard: 1, name: "GUILD_MEMBERS_CHUNK", json: r#"{"guild_id":"4","members":[{"user":{"id":"7","username":"new"},"nick":"Two"}],"chunk_index":0,"chunk_count":1}"# })
+    assert b.cached_member(guild, user) is .Some(m) && m.user is .Some(u) && u.username == "new"
+    remember(b, 10)
+    assert b.cached_user(user).is_none()
+    let .Some(after) = b.cached_member(guild, user) else { assert false; return }
+    assert after.user is .Some(u) && u.username == "new"
+    assert after.nick == .Some("One") && after.roles == [Id { value: 5 }]
+    assert before.user is .Some(u) && u.username == "old"
+    assert b.cache.with({ mut c => c.entries.len() }) == 3
+    remember(b, 11)
+    assert b.cached_member(Id { value: 4 }, user) is .Some(m) && m.nick == .Some("Two")
+    remember(b, 12)
+    assert b.cache.with({ mut c => c.member_users.is_empty() })
+}
+
 test "guild members share users but keep separate roles and nicknames across guilds" {
     let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })
     defer b.close()
