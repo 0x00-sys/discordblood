@@ -1,0 +1,123 @@
+namespace discordblood
+
+@derive(Copy, std.Json)
+pub struct VoiceJoinRequest {
+    pub guild_id: Id,
+    pub channel_id: Id,
+    pub self_mute: bool = false,
+    pub self_deaf: bool = false,
+}
+
+pub struct VoiceCredentials {
+    pub guild_id: Id,
+    pub channel_id: Id,
+    pub user_id: Id,
+    pub session_id: str,
+    pub endpoint: str,
+    pub token: std.Redacted<str>,
+}
+
+@derive(std.Json)
+priv struct VoiceReady { user: User }
+
+@derive(std.Json)
+priv struct VoiceState {
+    guild_id: Id,
+    channel_id: Option<Id>,
+    user_id: Id,
+    session_id: str = "",
+}
+
+@derive(std.Json)
+priv struct VoiceServerUpdate { guild_id: Id, endpoint: Option<str>, token: str = "" }
+
+priv struct VoiceServer { endpoint: str, token: std.Redacted<str> }
+
+priv struct VoiceJoin {
+    channel_id: Id,
+    sent: bool = false,
+    state: Option<VoiceState> = .None,
+    server: Option<VoiceServer> = .None,
+}
+
+/// Queue one join per guild. A fresh READY clears sent requests on that shard.
+pub fn Bot.request_voice_join(b: Bot, r: VoiceJoinRequest) fails { Error } {
+    if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
+    if (b.options.intents & INTENT_GUILD_VOICE_STATES) == 0 { fail Error { reason: "missing Guild Voice States intent" } }
+    if r.guild_id.value == 0 || r.channel_id.value == 0 { fail Error { reason: "expected a guild and voice channel" } }
+    let frame = "{\"op\":4,\"d\":${std.json.encode(r)}}"
+    let problem: Option<str> = b.requests.with { mut q =>
+        if q.joins.contains(r.guild_id) { return .Some("voice join already pending") }
+        if q.pending.len() >= b.options.queue || q.joins.len() >= b.options.queue {
+            return .Some("voice join queue full")
+        }
+        q.joins.insert(r.guild_id, VoiceJoin { channel_id: r.channel_id })
+        q.pending.push(GatewayQuery { guild: r.guild_id, kind: .Voice, frame: frame.clone() })
+        .None
+    }
+    if problem is .Some(reason) { fail Error { reason: reason.clone() } }
+}
+
+/// Check on either voice update. Credentials let you start a connection and are returned only once.
+pub fn Bot.take_voice_credentials(b: Bot, guild: Id) -> Option<VoiceCredentials> {
+    b.requests.with { mut q =>
+        let .Some(join) = q.joins.get_view(guild) else { return .None }
+        let .Some(state) = join.state else { return .None }
+        let .Some(server) = join.server else { return .None }
+        let result = VoiceCredentials {
+            guild_id: guild, channel_id: join.channel_id, user_id: state.user_id,
+            session_id: state.session_id.clone(), endpoint: server.endpoint.clone(), token: server.token.clone(),
+        }
+        let _ = q.joins.remove(guild)
+        .Some(move result)
+    }
+}
+
+priv fn voice_event(b: Bot, e: Event, shards: u64) {
+    if (b.options.intents & INTENT_GUILD_VOICE_STATES) == 0 { return }
+    match e.name {
+        "READY" | "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE" => {
+            b.requests.with { mut q => update_voice(mut q, e, shards) }
+        },
+        _ => (),
+    }
+}
+
+priv fn update_voice(mut q: GatewayRequests, e: Event, shards: u64) {
+    if e.name == "READY" {
+        let _ = q.voice_users.remove(e.shard)
+        for guild in q.joins.keys() {
+            if (guild.value >> 22) % shards == e.shard && q.joins.get_view(guild) is .Some(join) && join.sent {
+                let _ = q.joins.remove(guild)
+            }
+        }
+        let .Ok(ready) = try std.json.decode<VoiceReady>(e.json) else { return }
+        q.voice_users.insert(e.shard, ready.user.id)
+        return
+    }
+    if q.joins.is_empty() { return }
+    if e.name == "VOICE_STATE_UPDATE" {
+        let .Ok(state) = try std.json.decode<VoiceState>(e.json) else { return }
+        if (state.guild_id.value >> 22) % shards != e.shard || q.voice_users.lookup(e.shard) != .Some(state.user_id) { return }
+        let _ = q.joins.modify(state.guild_id) { mut join =>
+            if !join.sent { return }
+            if state.channel_id == .Some(join.channel_id) && !state.session_id.is_empty() {
+                join.state = .Some(state.clone())
+            } else {
+                join.state = .None
+                join.server = .None
+            }
+        }
+    } else if e.name == "VOICE_SERVER_UPDATE" {
+        let .Ok(server) = try std.json.decode<VoiceServerUpdate>(e.json) else { return }
+        if (server.guild_id.value >> 22) % shards != e.shard { return }
+        let _ = q.joins.modify(server.guild_id) { mut join =>
+            if !join.sent { return }
+            if server.endpoint is .Some(host) && !host.is_empty() && !server.token.is_empty() {
+                join.server = .Some(VoiceServer { endpoint: host.clone(), token: std.Redacted.new(server.token.clone()) })
+            } else {
+                join.server = .None
+            }
+        }
+    }
+}

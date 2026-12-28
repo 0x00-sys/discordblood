@@ -13,13 +13,92 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Drain events held by busy shards on shutdown
 - [x] An option to handle events of one channel in order
 
+## Gateway and model parity with discordgo
+
+Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23b69dcb2c584cfbe3f88e5b90c9d18dfb9a040) with discordblood at `1c57b9c`.
+
+### Shards and dispatch
+
+- [ ] Run selected shards while keeping the full shard count
+- [ ] Cancel gateway connection setup when the bot stops
+- [ ] Set the initial presence in Identify
+- [ ] Set the large server threshold in Identify
+- [ ] Pace Identify writes per token and bucket from the end of each write
+- [ ] Time out silent connections waiting for READY or RESUMED, allowing long replays
+- [ ] Reject dispatches before READY on a fresh login but allow replay on resume
+- [ ] Reconnect when dispatches continue without heartbeat ACKs while reads are active
+- [ ] Count presence updates from completed writes
+- [ ] Share one send limit across gateway commands and reserve room for heartbeats
+- [ ] Report shard connections and disconnects to handlers, including terminal close codes
+- [ ] Expose the sequence number of each dispatch
+- [ ] Register and remove handlers during dispatch
+- [ ] Keep one-shot handlers safe under concurrent dispatch
+- [ ] Decode RATE_LIMITED with the opcode, retry delay and request metadata
+- [ ] Request channel info and decode CHANNEL_INFO
+- [ ] Request soundboard sounds and decode SOUNDBOARD_SOUNDS
+
+### Events and cache
+
+- [ ] Choose which record types use the shared cache
+- [ ] Give handlers the previous cached message on edit or deletion
+- [ ] Update last message IDs for messages and new forum or media posts
+- [ ] Update or clear the last pin time on CHANNEL_PINS_UPDATE
+- [ ] Sync active threads for the parents named in THREAD_LIST_SYNC or the whole server
+- [ ] Evict archived threads and children of deleted channels
+- [ ] Track thread membership changes, including removal of the bot
+- [ ] Cache presences from server events and member chunks without clearing omitted user fields
+- [ ] Track normal and burst reactions, including removals by emoji and duplicate bot events
+- [ ] Apply poll votes to known answers when results are cached
+- [ ] Refresh cached emoji and sticker lists from server events
+- [ ] Track soundboard changes and full list replacements
+- [ ] Track stage instances from server creation through deletion
+- [ ] Track scheduled events and preserve attendance counts across partial updates
+- [ ] Decode typing events with the channel and user
+- [ ] Decode ban and unban events
+- [ ] Decode invite creation and deletion
+- [ ] Decode integration changes
+- [ ] Decode webhook update notifications
+- [ ] Decode AutoMod rule changes and action executions
+- [ ] Decode new audit log entries
+- [ ] Decode application command permission changes
+- [ ] Decode entitlement changes
+- [ ] Decode subscription changes
+
+### Models and permissions
+
+- [ ] Fill in server IDs on nested channels, threads and members in server events
+- [ ] Link message members to their authors and server
+- [ ] Recover missing server IDs on message events from cached channels
+- [ ] Read reply targets and forwarded message snapshots
+- [ ] Read message interaction metadata and resolved command targets
+- [ ] Preserve string and integer nonces on incoming messages
+- [ ] Read embed media details, including audio, video and dimensions
+- [ ] Read server incident timestamps for raids, DM spam and restrictions
+- [ ] Read unusual DM activity expiry without rejecting members on malformed dates
+- [ ] Read forum tags, layout and default reactions from channels
+- [ ] Decode rich presence activities with timestamps, assets and application IDs
+- [ ] Build avatar URLs with server, user and default avatar fallbacks
+- [ ] Resolve mentions in message text without revealing hidden channels
+- [ ] Use the highest colored role, preferring the older role on ties
+- [ ] Calculate member and message author permissions from one consistent cache snapshot
+- [ ] Distinguish the bot's denied access from unknown permissions for others in hidden channels
+
+### Interactions and examples
+
+- [ ] Verify incoming HTTP interaction signatures before decoding the body
+- [ ] Expose typed entitlements on interactions
+- [ ] Show how to answer a server message by DM
+- [ ] Show how to handle concurrent messages in a thread
+- [ ] Show autocomplete for the focused command option
+- [ ] Show how to read a context menu's target message
+
 ## Commands
 
 - [x] Register slash commands, user commands and message commands
 - [x] Read interactions and their options
 - [x] Reply, defer, edit and follow up
 - [x] Autocomplete
-- [ ] Buttons and select menus
+- [x] Buttons and select menus
 - [ ] Modals
 - [ ] Components v2
 
@@ -41,17 +120,112 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Roles
 - [x] Invites
 - [x] Manage webhooks
-- [ ] Webhook messages
+- [x] Webhook messages
 - [x] Emojis
 - [x] Stickers
-- [ ] Soundboard
-- [ ] Scheduled events
+- [x] Soundboard
+- [x] Scheduled events
 - [x] Stages
-- [ ] Auto moderation
+- [x] Auto moderation
 - [ ] Audit log
-- [ ] Application
-- [ ] Entitlements
-- [ ] Subscriptions
+- [x] Application
+- [x] Entitlements
+- [x] Subscriptions
+
+## REST parity with discordgo
+
+Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation, stages and audit log branches.
+
+### Servers
+
+- [ ] Get and list templates. Keep numeric placeholder IDs and exact permission bits in snapshots
+- [ ] Create, sync, edit and delete templates
+- [ ] Read and update onboarding prompts and default channels
+- [ ] Read and edit welcome screens, including clearing fields
+- [ ] Read new member home settings and handle an empty response
+- [ ] List and delete integrations
+- [ ] Preview and start a member prune for 1 to 30 days
+- [ ] Set and clear incident restrictions on invites and direct messages
+- [ ] List, filter, approve and reject join requests
+- [ ] Read public widgets and build widget image URLs
+- [ ] Read and edit widget settings
+- [ ] Get member counts by role
+- [ ] Fetch computed server permissions for a member or role
+- [ ] Send URL-encoded audit log reasons on supported requests
+
+### Channels and messages
+
+- [ ] Search server messages with filters and pagination
+- [ ] Search channel threads by name, tags and archive state
+- [ ] Return index progress and retry delay for HTTP 202 from either search
+- [ ] Follow announcement channels
+- [ ] Crosspost announcement messages
+- [ ] List voice regions
+- [ ] Set and clear voice channel status
+- [ ] Fetch voice states and edit stage suppression and requests to speak
+- [ ] Read back channel video quality, forum defaults and thread message totals
+- [ ] Add and remove invite target users individually and in bulk
+- [ ] Create invites with a CSV target list and reject conflicting inline IDs
+- [ ] Download or replace an invite's target list and check import status
+- [ ] Accept raw and percent-encoded reaction emoji without double encoding
+- [ ] Set bot-wide allowed mentions and preserve explicit message overrides
+- [ ] Keep or remove attachments on edits without uploading a file
+- [ ] Send and edit webhook messages with files
+- [ ] Create forum posts with files or components
+- [ ] Send and read shared client themes
+
+### Commands and interactions
+
+- [ ] List command permissions in a server and fetch them for one command
+- [ ] Edit one command's permissions with an OAuth2 bearer token
+- [ ] Register Activity entry point handlers and respond with an Activity launch
+- [ ] Request a locale and read localized command, option and choice text
+- [ ] Return callback data when an interaction uses `with_response=true`
+- [ ] Upload files in interaction callbacks
+- [ ] Upload files in original response edits and followups
+- [ ] Add a poll when completing a deferred reply
+
+### Users and applications
+
+- [ ] Fetch users by ID and read the bot's own profile
+- [ ] Change the bot's username and set or clear its avatar and banner
+- [ ] Fetch avatars, server icons and splashes from the CDN without credentials
+- [ ] Read the current OAuth2 authorization with a bearer token
+- [ ] Fetch OpenID Connect user info and public keys
+- [ ] List the authorized user's connections
+- [ ] Fetch the authorized user's membership in a server
+- [ ] List the current user's application entitlements by SKU and consumption state
+- [ ] Query SKU subscriptions with OAuth2 without supplying a user ID
+- [ ] Read and update application role connection metadata
+- [ ] Read, update and delete the authorized user's role connection
+- [ ] Look up and unlink application identities, preserving escaped external IDs
+- [ ] Read and update identity profiles without replacing omitted data
+
+### Social SDK
+
+- [ ] Create, fetch, edit and delete lobbies with bot authorization
+- [ ] Add, update and remove lobby members, including bulk changes
+- [ ] Create or join a lobby and leave it with user authorization
+- [ ] Link and unlink lobby channels
+- [ ] Create linked channel invites for yourself or another member
+- [ ] Send and list lobby messages
+- [ ] Update moderation metadata on lobby messages and game direct messages
+
+### Requests and rate limits
+
+- [ ] Discover the Gateway URL without a bot token
+- [ ] Send raw request bodies with an explicit content type
+- [ ] Expose HTTP status, Discord code and retry delay as typed error fields
+- [ ] Cancel individual requests during rate limit waits, retries and HTTP calls
+- [ ] Set response size limits per request and report oversized replies separately
+- [ ] Set retry limits per request and allow callers to opt out of 429 retries
+- [ ] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
+- [ ] Stop retrying 429s without a positive delay. Pause the affected scope for non-JSON replies
+- [ ] Honor absolute rate limit resets using the server date to account for clock skew
+- [ ] Apply 429 headers, including global scope, before reading a slow or oversized body
+- [ ] Track separate rate limits for webhook execution and message edits by webhook ID
+- [ ] Share unauthenticated global limits across bots without blocking authenticated requests
+- [ ] Give interaction followups and edits short-lived limits per token without storing raw tokens
 
 ## Gateway
 
@@ -63,17 +237,17 @@ One item is about one pull request. Split an item if it gets large. The order ca
 ## Cache
 
 - [x] Optional message cache, off by default, with a size limit and partial updates
-- [ ] Servers, channels, threads and roles within the same cache limit
-- [ ] Users, members and member chunks within the same cache limit
+- [x] Servers, channels, threads and roles within the same cache limit
+- [x] Users, members and member chunks within the same cache limit
 
 ## Voice
 
 Discord requires XChaCha20-Poly1305 support for voice packets and end-to-end encryption (DAVE) for audio.
 Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 
-- [ ] Request a join and wait for both voice state and voice server updates, in either order
+- [x] Request a join and wait for both voice state and voice server updates, in either order
 - [ ] Time out a pending join without cancelling a newer one
-- [ ] Connect to Voice Gateway v8 and advertise the supported DAVE version
+- [x] Connect to Voice Gateway v8 and advertise the supported DAVE version
 - [x] Send heartbeats with the last sequence number and detect missed replies
 - [x] Discover the public IP address and port over UDP
 - [ ] Select the transport mode once per session and check the session description
@@ -87,10 +261,41 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Start a fresh join if the session has expired
 - [ ] Move channels with a fresh session even if the server address stays the same
 - [ ] Leave the channel and cancel pending joins and reconnects
-- [ ] Signal speaking before audio and send five frames of silence before stopping
+- [x] Signal speaking before audio and send five frames of silence before stopping
 - [ ] Encrypt and send Opus frames when DAVE is ready, paced by frame duration
-- [ ] Match each audio stream to its speaker and forget it when they leave
+- [x] Match each audio stream to its speaker and forget it when they leave
 - [ ] Receive and decrypt Opus frames for each speaker
+
+## Voice parity with discordgo
+
+Compared discordgo `a23b69d` with discordblood `0d243b3` and the join, speaking, gateway and transport branches.
+Signaling and recovery can use test backends. Secure audio needs a verified RTP backend with XChaCha20-Poly1305 support.
+Keep signaling and routing in discordblood. Leave MLS and frame encryption to an app-supplied DAVE backend.
+
+- [ ] Send Media Sink Wants (op 15) only when configured. Check `any` and each SSRC (0 to 100) and resend the latest settings on fresh sessions
+- [ ] Let callers combine microphone, soundshare and priority speaking flags
+- [ ] Deliver speaking flags and speaker IDs to handlers without delaying disconnects
+- [ ] Apply voice server updates in order after joining. Disconnect on a null endpoint and wait for its replacement
+- [ ] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
+- [ ] Cancel in-flight handshakes and UDP discovery on close
+- [ ] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
+- [ ] Apply the voice message size limit during resume and back off after repeated oversized messages
+- [ ] Send UDP keepalives and recover from write failures only if the socket is still current
+- [ ] Replace a pending WebSocket resume with one fresh join on UDP failure
+- [ ] Ignore stale events, retries and teardown from a previous connection or join
+- [ ] Restore active voice connections after a shard reconnect with the latest channel, mute and deaf settings
+- [ ] Create a DAVE backend per fresh session and advertise its supported version in Identify
+- [ ] Tell DAVE the local SSRC and report each remote participant joining or leaving once
+- [ ] Reject malformed DAVE messages before calling the backend
+- [ ] Stop media before closing DAVE and reject callbacks from a closed session
+- [ ] Hold the current Opus frame during DAVE transitions and expose readiness to callers
+- [ ] Route marked frames from peers that switch to DAVE before the local transition
+- [ ] Require a working transport backend before accepting the negotiated mode or consuming queued audio
+- [ ] Keep bounded Opus queues across reconnects and release them on leave
+- [ ] Skip the receive queue and reader when deafened
+- [ ] Advance RTP timestamps across pauses and wraparound
+- [ ] Parse RTP source lists and header extensions without passing extension data to Opus
+- [ ] Report persistent unknown speakers and decryption failures per SSRC without flooding logs
 
 ## Before 0.1.0
 

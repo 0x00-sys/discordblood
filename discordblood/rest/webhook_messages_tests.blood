@@ -1,0 +1,184 @@
+namespace discordblood
+
+test "webhook execution without wait accepts empty replies and suppresses mentions" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 20 }
+        let token = std.Redacted.new("fake.token")
+        let path = "/api/v10/webhooks/20/fake.token"
+        http.ClientStubCtrl.on(.Post, .Target { target: path.clone() }, 204, "")
+        http.ClientStubCtrl.on(.Post, .Target { target: "$path?thread_id=30" }, 204, "")
+        let data = MessageSend { content: "@everyone" }
+        assert b.execute_webhook(id, token, data)?.is_none()
+        let options = WebhookExecuteOptions { thread_id: .Some(Id { value: 30 }) }
+        assert b.execute_webhook(id, token, data, options)?.is_none()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        for request in seen {
+            assert request.headers.get("authorization").is_none()
+            assert request.body == .Json { data: r#"{"content":"@everyone","tts":false,"allowed_mentions":{"parse":[],"replied_user":false}}"# }
+        }
+        assert b.limits.with { mut l => l.buckets.is_empty() }
+    }
+}
+
+test "webhook execution waits for a typed message and sends overrides and explicit mentions" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on(.Post, .Target { target: "/api/v10/webhooks/20/fake.token?thread_id=30&wait=true" }, 200,
+            r#"{"id":"40","channel_id":"30","webhook_id":"20","content":"<@6>"}"#)
+        let id = Id { value: 20 }
+        let thread = Id { value: 30 }
+        let data = MessageSend {
+            content: "<@6>", embeds: [Embed { title: "Hi" }], flags: .Some(4100), tts: true,
+            allowed_mentions: AllowedMentions { users: [Id { value: 6 }] },
+        }
+        let options = WebhookExecuteOptions {
+            wait: true, thread_id: .Some(thread), username: .Some("A \"name\""), avatar_url: .Some("https://example.org/a.png"),
+        }
+        let result = b.execute_webhook(id, std.Redacted.new("fake.token"), data, options)?
+        let .Some(message) = result else { assert false; return }
+        assert message.id.value == 40 && message.channel_id == thread && message.webhook_id == .Some(id)
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("authorization").is_none()
+        assert seen[0].body == .Json { data: r#"{"content":"<@6>","embeds":[{"title":"Hi"}],"tts":true,"flags":4100,"allowed_mentions":{"parse":[],"users":["6"],"replied_user":false},"username":"A \"name\"","avatar_url":"https://example.org/a.png"}"# }
+    }
+}
+
+test "webhooks can create a tagged thread with a poll alone" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on(.Post, .Target { target: "/api/v10/webhooks/20/fake.token?wait=true" }, 200,
+            r#"{"id":"40","channel_id":"30"}"#)
+        let options = WebhookExecuteOptions {
+            wait: true, thread_name: .Some("Vote"), applied_tags: [Id { value: 1 }, Id { value: 2 }],
+        }
+        let data = MessageSend { poll: .Some(example_poll()) }
+        let result = b.execute_webhook(Id { value: 20 }, std.Redacted.new("fake.token"), data, options)?
+        assert result is .Some(message) && message.channel_id.value == 30
+        let seen = http.ClientStubCtrl.requests()
+        let .Json { data: body } = seen[0].body else { assert false; return }
+        assert body.contains(r#""thread_name":"Vote","applied_tags":["1","2"]"#)
+        assert body.contains("\"poll\":${std.json.encode(example_poll())}")
+    }
+}
+
+test "webhook messages fetch, edit and delete with or without a thread" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 20 }
+        let token = std.Redacted.new("fake.token")
+        let message = Id { value: 40 }
+        let threads: Vec<Option<Id>> = [.None, .Some(Id { value: 30 })]
+        for thread in threads {
+            let path = "/api/v10/webhooks/20/fake.token/messages/40"
+            if thread.is_some() { path.push("?thread_id=30") }
+            http.ClientStubCtrl.on(.Get, .Target { target: path.clone() }, 200, r#"{"id":"40","channel_id":"30","content":"first"}"#)
+            http.ClientStubCtrl.on(.Patch, .Target { target: path.clone() }, 200, r#"{"id":"40","channel_id":"30","content":"updated"}"#)
+            http.ClientStubCtrl.on(.Delete, .Target { target: path }, 204, "")
+            assert b.webhook_message(id, token, message, thread)?.content == "first"
+            let edit = if thread.is_some() {
+                MessageEdit { content: .Some(""), embeds: .Some([]), flags: .Some(0) }
+            } else {
+                MessageEdit { content: .Some("<@6>"), allowed_mentions: AllowedMentions { users: [Id { value: 6 }] } }
+            }
+            assert b.edit_webhook_message(id, token, message, edit, thread)?.content == "updated"
+            b.delete_webhook_message(id, token, message, thread)?
+        }
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 6
+        for request in seen { assert request.headers.get("authorization").is_none() }
+        assert seen[0].body == .Empty && seen[2].body == .Empty && seen[3].body == .Empty && seen[5].body == .Empty
+        assert seen[1].body == .Json { data: r#"{"content":"<@6>","allowed_mentions":{"parse":[],"users":["6"],"replied_user":false}}"# }
+        assert seen[4].body == .Json { data: r#"{"content":"","embeds":[],"flags":0,"allowed_mentions":{"parse":[],"replied_user":false}}"# }
+        assert b.limits.with { mut l => l.buckets.is_empty() }
+    }
+}
+
+test "webhook messages reject unsupported fields and invalid drafts before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 20 }
+        let token = std.Redacted.new("fake.token")
+        let embeds = Vec.filled(11, Embed { title: "Hi" })
+        let poll = example_poll()
+        poll.duration = 0
+        let long = ""
+        for _ in 0..2001 { long.push("x") }
+        for data in [
+            MessageSend {}, MessageSend { content: long.clone() }, MessageSend { embeds: embeds.clone() },
+            MessageSend { poll: .Some(poll) }, MessageSend { content: "hi", flags: .Some(MESSAGE_EPHEMERAL) },
+            MessageSend { content: "hi", nonce: .Some("abc") }, MessageSend { content: "hi", enforce_nonce: true },
+            MessageSend { content: "hi", sticker_ids: [id] }, MessageSend { content: "hi", message_reference: .Some(MessageReference {}) },
+        ] {
+            assert (try b.execute_webhook(id, token, data)).is_err()
+        }
+        for options in [
+            WebhookExecuteOptions { thread_id: .Some(id), thread_name: .Some("new") },
+            WebhookExecuteOptions { thread_name: .Some("") }, WebhookExecuteOptions { thread_name: .Some(long.clone()) },
+            WebhookExecuteOptions { applied_tags: [id] }, WebhookExecuteOptions { username: .Some("") },
+            WebhookExecuteOptions { thread_name: .Some("new"), applied_tags: Vec.filled(6, id) },
+        ] {
+            assert (try b.execute_webhook(id, token, MessageSend { content: "hi" }, options)).is_err()
+        }
+        for edit in [
+            MessageEdit { flags: .Some(4096) }, MessageEdit { flags: .Some(MESSAGE_EPHEMERAL) },
+            MessageEdit { embeds: .Some(embeds) }, MessageEdit { content: .Some(long) },
+        ] {
+            assert (try b.edit_webhook_message(id, token, id, edit)).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "webhook messages keep credentials out of unsafe requests and failures" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let other = Bot.new("test", Options { intents: 0, allow_any_server: true, api: "https://discord.com.example/api/v10" })
+        defer other.close()
+        let id = Id { value: 20 }
+        let token = std.Redacted.new("fake.token")
+        let data = MessageSend { content: "hi" }
+        assert (try other.execute_webhook(id, token, data)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try other.webhook_message(id, token, id)) is .Err(Error { reason: "invalid Discord API base" })
+        let bad = std.Redacted.new("fake/token")
+        assert (try b.execute_webhook(id, bad, data)) is .Err(Error { reason: "invalid webhook token" })
+        assert (try b.delete_webhook_message(id, bad, id)) is .Err(Error { reason: "invalid webhook token" })
+        assert http.ClientStubCtrl.request_count() == 0
+        let path = "/api/v10/webhooks/20/fake.token"
+        http.ClientStubCtrl.on(.Post, .Target { target: path.clone() }, 400, r#"{"code":50035,"message":"fake.token"}"#)
+        http.ClientStubCtrl.on(.Post, .Target { target: "$path?wait=true" }, 200, "fake.token")
+        http.ClientStubCtrl.on_get("$path/messages/20", 200, "fake.token")
+        assert (try b.execute_webhook(id, token, data)) is .Err(Error { reason: "Discord returned HTTP 400 (code 50035)" })
+        let wait = WebhookExecuteOptions { wait: true }
+        assert (try b.execute_webhook(id, token, data, wait)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.webhook_message(id, token, id)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.edit_webhook_message(id, token, id, MessageEdit {})) is .Err(Error { reason: "no answer from Discord" })
+    }
+}
+
+test "webhooks enable components on send and explicit removal" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 20 }
+        let token = std.Redacted.new("fake.token")
+        let path = "/api/v10/webhooks/20/fake.token"
+        http.ClientStubCtrl.on(.Post, .Target { target: "$path?with_components=true" }, 204, "")
+        http.ClientStubCtrl.on(.Patch, .Target { target: "$path/messages/40?thread_id=30&with_components=true" }, 200,
+            r#"{"id":"40","channel_id":"30"}"#)
+        let row = ActionRow { components: .Buttons([Button { label: "Go", custom_id: "go" }]) }
+        assert b.execute_webhook(id, token, MessageSend { components: [row] })?.is_none()
+        let edit = MessageEdit { components: .Some([]) }
+        let _ = b.edit_webhook_message(id, token, Id { value: 40 }, edit, .Some(Id { value: 30 }))?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body is .Json { data } && data.contains(r#""custom_id":"go""#)
+        assert seen[1].body is .Json { data } && data.contains(r#""components":[]"#)
+    }
+}

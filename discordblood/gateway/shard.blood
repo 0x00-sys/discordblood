@@ -127,7 +127,7 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
         if s.ready && now >= query_at {
             let query = b.requests.with { mut q => next_query(q, s, now) }
             if query is .Some(item) {
-                if !say(mut conn, item.frame) { return .Lost("could not request members") }
+                if !say(mut conn, item.frame) { return .Lost("could not send gateway request") }
                 let sent = std.sys.Clock.now()
                 b.requests.with { mut q => query_sent(mut q, item, sent) }
                 // Leave room under Discord's 120 commands a minute for presence and heartbeats.
@@ -169,6 +169,7 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
             .Identify => login_at = .Some(b.login_slot(s.shard % pace)),
             .Dispatch { name, json } => {
                 let event = Event { shard: s.shard, name, json }
+                voice_event(b, event, s.shards)
                 cache_event(b, event)
                 let index = event_queue(event, b.events.len_linear())
                 if (try b.offer(Pending { index, event })) is .Err(back) { held = .Some(back) }

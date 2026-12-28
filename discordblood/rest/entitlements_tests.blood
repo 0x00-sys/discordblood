@@ -1,0 +1,147 @@
+namespace discordblood
+
+test "entitlement pages use ID cursors and one comma-separated SKU filter" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let path = "/api/v10/applications/10/entitlements"
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?limit=100" }, 200, r#"[{
+            "id":"20","sku_id":"30","application_id":"10","type":8,"deleted":false,
+            "user_id":"40","guild_id":"50","subscription_id":"60","consumed":false,
+            "starts_at":"2026-07-13T12:00:00Z","ends_at":null,"extra":1
+        }]"#)
+        let query = "?limit=1&before=20&user_id=40&guild_id=50&sku_ids=30,18446744073709551615&exclude_ended=true&exclude_deleted=false"
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path$query" }, 200, "[]")
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?limit=100&after=20&only_active=true" }, 200, "[]")
+
+        let list = b.entitlements(app, EntitlementPage {})?
+        assert list.len() == 1
+        let e = list[0]
+        assert e.id.value == 20 && e.application_id == app && e.kind == 8 && !e.deleted
+        assert e.starts_at == .Some("2026-07-13T12:00:00Z") && e.ends_at.is_none()
+        assert e.subscription_id == .Some(Id { value: 60 }) && e.consumed == .Some(false)
+        let page = EntitlementPage {
+            limit: 1, before: .Some(e.id), user_id: e.user_id, guild_id: e.guild_id,
+            sku_ids: [e.sku_id, Id { value: std.u64.MAX }], exclude_ended: true, exclude_deleted: false,
+        }
+        assert b.entitlements(app, page)?.is_empty()
+        assert b.entitlements(app, EntitlementPage { after: .Some(e.id), only_active: true })?.is_empty()
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes == ["GET /applications/:app/entitlements"]
+    }
+}
+
+test "entitlement filters reject invalid limits and SKU sets before HTTP" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        assert (try b.entitlements(app, EntitlementPage { limit: 0 })).is_err()
+        assert (try b.entitlements(app, EntitlementPage { limit: 101 })).is_err()
+        assert (try b.entitlements(app, EntitlementPage { sku_ids: [app, app] })).is_err()
+        let page = EntitlementPage {}
+        for id in 1..=101 { page.sku_ids.push(Id { value: id }) }
+        assert (try b.entitlements(app, page)).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+
+        let _ = page.sku_ids.pop()?
+        http.ClientStubCtrl.on_get("/api/v10/applications/10/entitlements", 200, "[]")
+        assert b.entitlements(app, page)?.is_empty()
+    }
+}
+
+test "entitlement lookup keeps purchase fields and consumption sends an empty POST" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let path = "/api/v10/applications/10/entitlements/20"
+        http.ClientStubCtrl.on_get(path, 200, r#"{
+            "id":"20","sku_id":"30","application_id":"10","type":99,"deleted":false,
+            "user_id":"40","guild_id":null,"starts_at":null,"ends_at":"2026-08-13T12:00:00Z",
+            "fulfilled_at":"2026-07-13T12:01:00Z","fulfillment_status":3,"gifter_user_id":"50","parent_id":"60"
+        }"#)
+        http.ClientStubCtrl.on_post("$path/consume", 204, "")
+        let e = b.entitlement(app, Id { value: 20 })?
+        assert e.kind == 99 && e.guild_id.is_none() && e.starts_at.is_none()
+        assert e.ends_at == .Some("2026-08-13T12:00:00Z") && e.fulfilled_at == .Some("2026-07-13T12:01:00Z")
+        assert e.fulfillment_status == .Some(3) && e.gifter_user_id == .Some(Id { value: 50 })
+        assert e.parent_id == .Some(Id { value: 60 })
+        b.consume_entitlement(app, e.id)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && seen[0].body == .Empty && seen[1].body == .Empty
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.contains("GET /applications/:app/entitlements/:entitlement")
+        assert routes.contains("POST /applications/:app/entitlements/:entitlement/consume")
+    }
+}
+
+test "test entitlements grant guild or user access and return the ID for deletion" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let sku = Id { value: 30 }
+        let path = "/api/v10/applications/10/entitlements"
+        http.ClientStubCtrl.on_post(path, 201,
+            r#"{"id":"20","sku_id":"30","application_id":"10","type":4,"guild_id":"40","deleted":false}"#)
+        http.ClientStubCtrl.on_post("/api/v10/applications/11/entitlements", 201,
+            r#"{"id":"21","sku_id":"30","application_id":"11","type":4,"user_id":"50","deleted":false}"#)
+        http.ClientStubCtrl.on_delete("$path/20", 204, "")
+        let guild = b.create_test_entitlement(app, sku, .Guild(Id { value: 40 }))?
+        let user = b.create_test_entitlement(Id { value: 11 }, sku, .User(Id { value: 50 }))?
+        assert guild.guild_id == .Some(Id { value: 40 }) && guild.user_id.is_none()
+        assert guild.starts_at.is_none() && guild.ends_at.is_none() && guild.subscription_id.is_none()
+        assert user.user_id == .Some(Id { value: 50 }) && user.guild_id.is_none() && user.consumed.is_none()
+        b.delete_test_entitlement(app, guild.id)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3
+        for request in seen { assert request.headers.get("authorization") == .Some("Bot test") }
+        assert seen[0].body == .Json { data: r#"{"sku_id":"30","owner_id":"40","owner_type":1}"# }
+        assert seen[1].body == .Json { data: r#"{"sku_id":"30","owner_id":"50","owner_type":2}"# }
+        assert seen[2].body == .Empty
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 2 && routes.contains("POST /applications/:app/entitlements")
+        assert routes.contains("DELETE /applications/:app/entitlements/:entitlement")
+    }
+}
+
+test "application SKUs keep unknown kinds and flags" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/applications/10/skus", 200, r#"[
+            {"id":"30","type":3,"application_id":"10","name":"One Coin","slug":"one-coin","flags":4,"extra":null},
+            {"id":"31","type":99,"application_id":"10","name":"New","slug":"new","flags":1028}
+        ]"#)
+        let skus = b.skus(Id { value: 10 })?
+        assert skus.len() == 2 && skus[0].id.value == 30 && skus[0].application_id.value == 10
+        assert skus[0].kind == 3 && skus[0].name == "One Coin" && skus[0].slug == "one-coin"
+        assert skus[1].kind == 99 && skus[1].flags == 1028
+        assert b.limits.with({ mut limits => limits.buckets.contains("GET /applications/:app/skus") })
+    }
+}
+
+test "entitlement and SKU errors keep response bodies private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let path = "/api/v10/applications/10/entitlements"
+        http.ClientStubCtrl.on_get("$path/20", 404, r#"{"code":10029,"message":"secret"}"#)
+        http.ClientStubCtrl.on_get("$path/21", 200, "null")
+        http.ClientStubCtrl.on_get("$path/22", 200, "{")
+        http.ClientStubCtrl.on_get(path, 200, "null")
+        http.ClientStubCtrl.on_get("/api/v10/applications/10/skus", 200, r#"[{"id":"secret"}]"#)
+        http.ClientStubCtrl.on_post("$path/20/consume", 400, r#"{"code":40018,"message":"secret"}"#)
+        let id = Id { value: 20 }
+        assert (try b.entitlement(app, id)) is .Err(Error { reason: "Discord returned HTTP 404 (code 10029)" })
+        assert (try b.consume_entitlement(app, id)) is .Err(Error { reason: "Discord returned HTTP 400 (code 40018)" })
+        for value in 21..=22 {
+            assert (try b.entitlement(app, Id { value })) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        }
+        assert (try b.entitlements(app, EntitlementPage {})) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.skus(app)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+    }
+}

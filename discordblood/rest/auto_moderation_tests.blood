@@ -1,0 +1,172 @@
+namespace discordblood
+
+test "auto moderation lists rules, keeps unknown kinds and shares routes across rule IDs" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let path = "/api/v10/guilds/10/auto-moderation/rules"
+        let rule = r#"{"id":"20","guild_id":"10","creator_id":"30","name":"words","event_type":1,"trigger_type":4,"trigger_metadata":{"presets":[1,2,3,99],"allow_list":["pass"]},"actions":[{"type":1,"metadata":{"custom_message":null}}],"enabled":true,"exempt_roles":["40"],"exempt_channels":["50"]}"#
+        let future = r#"{"id":"21","guild_id":"10","creator_id":"30","name":"future","event_type":88,"trigger_type":89,"trigger_metadata":{"extra":1},"actions":[{"type":90,"metadata":{"new":true}}],"enabled":false}"#
+        http.ClientStubCtrl.on_get(path, 200, "[$rule,$future]")
+        http.ClientStubCtrl.on_get("$path/20", 200, rule)
+        http.ClientStubCtrl.on_get("$path/21", 200, future)
+        let rules = b.auto_moderation_rules(guild)?
+        assert rules.len() == 2 && rules[0].guild_id == guild && rules[0].creator_id.value == 30
+        let first = b.auto_moderation_rule(guild, rules[0].id)?
+        assert first.name == "words" && first.enabled && first.trigger_type == AUTO_MODERATION_TRIGGER_KEYWORD_PRESET
+        assert first.trigger_metadata.presets is .Some(values) && values[0] == AUTO_MODERATION_PRESET_PROFANITY &&
+            values[1] == AUTO_MODERATION_PRESET_SEXUAL_CONTENT && values[2] == AUTO_MODERATION_PRESET_SLURS && values[3] == 99
+        assert first.trigger_metadata.allow_list is .Some(words) && words[0] == "pass"
+        assert first.actions[0].metadata is .Some(metadata) && metadata.custom_message.is_none()
+        assert first.exempt_roles[0].value == 40 && first.exempt_channels[0].value == 50
+        let second = b.auto_moderation_rule(guild, rules[1].id)?
+        assert second.event_type == 88 && second.trigger_type == 89 && second.actions[0].kind == 90
+        assert b.limits.with { mut l =>
+            l.buckets.len() == 2 && l.buckets.contains("GET /guilds/10/auto-moderation/rules") &&
+                l.buckets.contains("GET /guilds/10/auto-moderation/rules/:rule")
+        }
+    }
+}
+
+test "auto moderation creates a member profile rule without extra metadata" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/guilds/10/auto-moderation/rules", 200,
+            r#"{"id":"20","guild_id":"10","creator_id":"30","name":"profile","event_type":2,"trigger_type":6,"trigger_metadata":{"keyword_filter":["blocked"],"regex_patterns":["^bad"]},"actions":[{"type":4}],"enabled":false}"#)
+        let created = b.create_auto_moderation_rule(Id { value: 10 }, AutoModerationRuleCreate {
+            name: "profile", event_type: AUTO_MODERATION_EVENT_MEMBER_UPDATE, trigger_type: AUTO_MODERATION_TRIGGER_MEMBER_PROFILE,
+            trigger_metadata: .Some(AutoModerationTriggerMetadata { keyword_filter: .Some(["blocked"]), regex_patterns: .Some(["^bad"]) }),
+            actions: [AutoModerationAction { kind: AUTO_MODERATION_ACTION_BLOCK_MEMBER_INTERACTION }],
+        })?
+        assert created.id.value == 20 && created.actions[0].kind == 4 && created.actions[0].metadata.is_none()
+        assert created.trigger_metadata.regex_patterns is .Some(patterns) && patterns[0] == "^bad"
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body is .Json { data } &&
+            data == r#"{"name":"profile","event_type":2,"trigger_type":6,"trigger_metadata":{"keyword_filter":["blocked"],"regex_patterns":["^bad"]},"actions":[{"type":4}]}"#
+    }
+}
+
+test "auto moderation sends typed actions and explicit false for mention raid protection" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/guilds/10/auto-moderation/rules", 200,
+            r#"{"id":"20","guild_id":"10","creator_id":"30","name":"mentions","event_type":1,"trigger_type":5,"trigger_metadata":{"mention_total_limit":5,"mention_raid_protection_enabled":false},"actions":[{"type":1,"metadata":{"custom_message":"Stop"}},{"type":2,"metadata":{"channel_id":"40"}},{"type":3,"metadata":{"duration_seconds":60}}],"enabled":true}"#)
+        let created = b.create_auto_moderation_rule(Id { value: 10 }, AutoModerationRuleCreate {
+            name: "mentions", event_type: AUTO_MODERATION_EVENT_MESSAGE_SEND, trigger_type: AUTO_MODERATION_TRIGGER_MENTION_SPAM,
+            trigger_metadata: .Some(AutoModerationTriggerMetadata { mention_total_limit: .Some(5), mention_raid_protection_enabled: .Some(false) }),
+            actions: [
+                AutoModerationAction { kind: AUTO_MODERATION_ACTION_BLOCK_MESSAGE, metadata: .Some(AutoModerationActionMetadata { custom_message: .Some("Stop") }) },
+                AutoModerationAction { kind: AUTO_MODERATION_ACTION_SEND_ALERT_MESSAGE, metadata: .Some(AutoModerationActionMetadata { channel_id: .Some(Id { value: 40 }) }) },
+                AutoModerationAction { kind: AUTO_MODERATION_ACTION_TIMEOUT, metadata: .Some(AutoModerationActionMetadata { duration_seconds: .Some(60) }) },
+            ],
+            enabled: .Some(true), exempt_roles: .Some([Id { value: 50 }]), exempt_channels: .Some([Id { value: 60 }]),
+        })?
+        assert created.trigger_metadata.mention_raid_protection_enabled == .Some(false)
+        assert created.actions[0].metadata is .Some(block) && block.custom_message == .Some("Stop")
+        assert created.actions[1].metadata is .Some(alert) && alert.channel_id == .Some(Id { value: 40 })
+        assert created.actions[2].metadata is .Some(timeout) && timeout.duration_seconds == .Some(60)
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("authorization") == .Some("Bot test")
+        assert seen[0].body is .Json { data } &&
+            data == r#"{"name":"mentions","event_type":1,"trigger_type":5,"trigger_metadata":{"mention_total_limit":5,"mention_raid_protection_enabled":false},"actions":[{"type":1,"metadata":{"custom_message":"Stop"}},{"type":2,"metadata":{"channel_id":"40"}},{"type":3,"metadata":{"duration_seconds":60}}],"enabled":true,"exempt_roles":["50"],"exempt_channels":["60"]}"#
+    }
+}
+
+test "auto moderation edits clear lists and disable a rule without changing its trigger type" {
+    assert std.json.encode(AutoModerationRuleEdit {}) == "{}"
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let path = "/api/v10/guilds/10/auto-moderation/rules"
+        http.ClientStubCtrl.on_patch("$path/20", 200,
+            r#"{"id":"20","guild_id":"10","creator_id":"30","name":"words","event_type":1,"trigger_type":1,"trigger_metadata":{"keyword_filter":["blocked"],"allow_list":[]},"actions":[{"type":1}],"enabled":false}"#)
+        http.ClientStubCtrl.on_patch("$path/21", 200, r#"{"id":"fake-token"}"#)
+        let updated = b.edit_auto_moderation_rule(guild, Id { value: 20 }, AutoModerationRuleEdit {
+            trigger_metadata: .Some(AutoModerationTriggerMetadata { allow_list: .Some([]) }),
+            enabled: .Some(false), exempt_roles: .Some([]), exempt_channels: .Some([]),
+        })?
+        assert !updated.enabled && updated.trigger_type == AUTO_MODERATION_TRIGGER_KEYWORD
+        assert updated.trigger_metadata.keyword_filter is .Some(words) && words[0] == "blocked"
+        assert (try b.edit_auto_moderation_rule(guild, Id { value: 21 }, AutoModerationRuleEdit {
+            trigger_metadata: .Some(AutoModerationTriggerMetadata { mention_total_limit: .Some(0), mention_raid_protection_enabled: .Some(true) }),
+        })) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body is .Json { data } &&
+            data == r#"{"trigger_metadata":{"allow_list":[]},"enabled":false,"exempt_roles":[],"exempt_channels":[]}"#
+        assert seen[1].body is .Json { data } &&
+            data == r#"{"trigger_metadata":{"mention_total_limit":0,"mention_raid_protection_enabled":true}}"#
+        assert b.limits.with { mut l => l.buckets.len() == 1 && l.buckets.contains("PATCH /guilds/10/auto-moderation/rules/:rule") }
+    }
+}
+
+test "auto moderation deletion accepts no content and keeps Discord errors private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        http.ClientStubCtrl.on_delete("/api/v10/guilds/10/auto-moderation/rules/20", 204, "")
+        http.ClientStubCtrl.on_delete("/api/v10/guilds/10/auto-moderation/rules/21", 403, r#"{"code":50013,"message":"fake-token"}"#)
+        b.delete_auto_moderation_rule(guild, Id { value: 20 })?
+        assert (try b.delete_auto_moderation_rule(guild, Id { value: 21 })) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+        for request in http.ClientStubCtrl.requests() {
+            assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bot test")
+        }
+        assert b.limits.with { mut l => l.buckets.len() == 1 && l.buckets.contains("DELETE /guilds/10/auto-moderation/rules/:rule") }
+    }
+}
+
+test "auto moderation rejects invalid rules before sending requests" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let rule = Id { value: 20 }
+        let create = AutoModerationRuleCreate {
+            name: "test", event_type: AUTO_MODERATION_EVENT_MESSAGE_SEND, trigger_type: AUTO_MODERATION_TRIGGER_KEYWORD_PRESET,
+            actions: [AutoModerationAction { kind: AUTO_MODERATION_ACTION_BLOCK_MESSAGE }],
+        }
+        assert (try b.create_auto_moderation_rule(guild, create)).is_err()
+        create.trigger_type = AUTO_MODERATION_TRIGGER_KEYWORD
+        create.trigger_metadata = .Some(AutoModerationTriggerMetadata { allow_list: .Some(Vec.filled(101, "ok")) })
+        assert (try b.create_auto_moderation_rule(guild, create)).is_err()
+        create.trigger_type = AUTO_MODERATION_TRIGGER_SPAM
+        create.trigger_metadata = .None
+        create.actions = [AutoModerationAction { kind: AUTO_MODERATION_ACTION_TIMEOUT, metadata: .Some(AutoModerationActionMetadata { duration_seconds: .Some(60) }) }]
+        assert (try b.create_auto_moderation_rule(guild, create)).is_err()
+        for edit in [
+            AutoModerationRuleEdit { name: .Some("") },
+            AutoModerationRuleEdit { exempt_roles: .Some(Vec.filled(21, guild)) },
+            AutoModerationRuleEdit { exempt_channels: .Some(Vec.filled(51, guild)) },
+            AutoModerationRuleEdit { actions: .Some([]) },
+            AutoModerationRuleEdit { actions: .Some(Vec.filled(6, AutoModerationAction { kind: AUTO_MODERATION_ACTION_BLOCK_MESSAGE })) },
+        ] {
+            assert (try b.edit_auto_moderation_rule(guild, rule, edit)).is_err()
+        }
+        for metadata in [
+            AutoModerationTriggerMetadata { mention_total_limit: .Some(51) },
+            AutoModerationTriggerMetadata { keyword_filter: .Some([std.text.repeat("x", 61)]) },
+            AutoModerationTriggerMetadata { regex_patterns: .Some(Vec.filled(11, "a")) },
+            AutoModerationTriggerMetadata { regex_patterns: .Some([std.text.repeat("x", 261)]) },
+            AutoModerationTriggerMetadata { allow_list: .Some(Vec.filled(1001, "x")) },
+        ] {
+            let edit = AutoModerationRuleEdit { trigger_metadata: .Some(metadata.clone()) }
+            assert (try b.edit_auto_moderation_rule(guild, rule, edit)).is_err()
+        }
+        for action in [
+            AutoModerationAction { kind: AUTO_MODERATION_ACTION_SEND_ALERT_MESSAGE },
+            AutoModerationAction { kind: AUTO_MODERATION_ACTION_SEND_ALERT_MESSAGE, metadata: .Some(AutoModerationActionMetadata {}) },
+            AutoModerationAction { kind: AUTO_MODERATION_ACTION_TIMEOUT },
+            AutoModerationAction { kind: AUTO_MODERATION_ACTION_TIMEOUT, metadata: .Some(AutoModerationActionMetadata {}) },
+            AutoModerationAction { kind: AUTO_MODERATION_ACTION_TIMEOUT, metadata: .Some(AutoModerationActionMetadata { duration_seconds: .Some(2419201) }) },
+            AutoModerationAction { kind: AUTO_MODERATION_ACTION_BLOCK_MESSAGE, metadata: .Some(AutoModerationActionMetadata { custom_message: .Some(std.text.repeat("x", 151)) }) },
+        ] {
+            let edit = AutoModerationRuleEdit { actions: .Some([action.clone()]) }
+            assert (try b.edit_auto_moderation_rule(guild, rule, edit)).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}

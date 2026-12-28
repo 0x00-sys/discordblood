@@ -45,13 +45,14 @@ priv fn response_message(data: MessageSend) -> str fails { Error } {
     if data.nonce.is_some() || data.enforce_nonce || !data.sticker_ids.is_empty() || data.message_reference.is_some() {
         fail Error { reason: "interaction messages cannot use nonces, stickers or message references" }
     }
-    if data.content.is_empty() && data.embeds.is_empty() && data.poll.is_none() {
-        fail Error { reason: "an interaction message needs content, an embed or a poll" }
+    if data.content.is_empty() && data.embeds.is_empty() && data.components.is_empty() && data.poll.is_none() {
+        fail Error { reason: "an interaction message needs content, an embed, a component or a poll" }
     }
     check_message_send(data)?
     let json = "{\"allowed_mentions\":${std.json.encode(data.allowed_mentions)}"
     if !data.content.is_empty() { json.push(",\"content\":${std.json.encode(data.content)}") }
     if !data.embeds.is_empty() { json.push(",\"embeds\":${std.json.encode(data.embeds)}") }
+    if !data.components.is_empty() { json.push(",\"components\":${std.json.encode(data.components)}") }
     if data.poll is .Some(poll) { json.push(",\"poll\":${std.json.encode(poll)}") }
     if data.tts { json.push(",\"tts\":true") }
     if data.flags is .Some(flags) { json.push(",\"flags\":$flags") }
@@ -60,7 +61,7 @@ priv fn response_message(data: MessageSend) -> str fails { Error } {
 }
 
 priv fn response_edit(edit: MessageEdit) -> str fails { Error } {
-    if edit.embeds is .Some(embeds) && embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
+    check_message_edit(edit)?
     if edit.flags is .Some(flags) && (flags & MESSAGE_EPHEMERAL) != 0 {
         fail Error { reason: "an edit cannot make a message ephemeral" }
     }
