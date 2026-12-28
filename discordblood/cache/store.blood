@@ -115,14 +115,14 @@ priv fn cached<T: std.Json>(b: Bot, key: CacheKey) -> Option<T> {
 }
 
 priv fn cache_event(b: Bot, e: Event) {
-    if b.options.cache_limit == 0 { return }
-    b.cache.with { mut c => update_cache(mut c, e) catch { std.json.Bad { .. } => return } }
+    let event = e.clone()
+    cache_dispatch(b, mut event)
 }
 
 @derive(Copy, std.Json)
 priv struct Removed { id: Id, unavailable: bool = false }
 
-priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
+priv fn update_cache(mut c: Cache, mut e: Event) fails { std.json.Bad } {
     if c.types is .Some(types) && types.is_empty() { return }
     match e.name {
         "READY" => {
@@ -135,8 +135,8 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
             let user = merge_user(c, std.json.Cursor.new(e.json))?
             cache_user(mut c, e.shard, user)
         },
-        "GUILD_MEMBER_ADD" | "GUILD_MEMBER_REMOVE" if tracks_accounts(c) || tracks(c, .Guild) => cache_member_event(mut c, e)?,
-        "GUILD_MEMBER_UPDATE" if tracks_accounts(c) => cache_member_event(mut c, e)?,
+        "GUILD_MEMBER_ADD" | "GUILD_MEMBER_REMOVE" if tracks_accounts(c) || tracks(c, .Guild) => cache_member_event(mut c, mut e)?,
+        "GUILD_MEMBER_UPDATE" if tracks_accounts(c) => cache_member_event(mut c, mut e)?,
         "GUILD_MEMBERS_CHUNK" if tracks_accounts(c) => {
             let chunk = std.json.decode<CacheChunk>(e.json)?
             cache_members_and_presences(mut c, e, chunk.guild_id, chunk.members)?
