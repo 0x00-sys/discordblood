@@ -1,0 +1,108 @@
+namespace discordblood
+
+priv fn mention_message(content: str) -> Message {
+    Message {
+        id: Id { value: 9 }, channel_id: Id { value: 7 }, content: content.clone(),
+        mentions: [User { id: Id { value: 3 }, username: "sam" }, User { id: Id { value: 6 }, username: "lee" }],
+        mention_roles: [Id { value: 4 }, Id { value: 5 }],
+    }
+}
+
+priv fn cache_mention_guild(b: Bot) {
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{
+        "id":"1","members":[{"user":{"id":"3"},"nick":"Sam <#7>"}],
+        "roles":[{"id":"4","name":"support","mentionable":true},{"id":"5","name":"staff"},
+                 {"id":"8","name":"other","mentionable":true}],
+        "channels":[{"id":"7","type":0,"name":"general"},{"id":"10","type":2,"name":"voice"},
+                    {"id":"11","type":0,"name":"secret","flags":131074},{"id":"12","type":0},
+                    {"id":"13","type":99,"name":"unknown"},{"id":"14","type":15,"name":"forum"}],
+        "threads":[{"id":"20","type":11,"name":"post","parent_id":"14"},
+                   {"id":"21","type":11,"name":"hidden","parent_id":"11"},
+                   {"id":"22","type":11,"name":"missing","parent_id":"99"},
+                   {"id":"23","type":11,"name":"unknown"},
+                   {"id":"24","type":12,"name":"private","parent_id":"7"},
+                   {"id":"25","type":11,"name":"wrong","parent_id":"10"},
+                   {"id":"26","type":11,"name":"hidden","parent_id":"7","flags":131072}]
+    }"# })
+}
+
+test "mention resolution uses the message lists and never parses a replacement as a mention" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 32 })
+    defer b.close()
+    cache_mention_guild(b)
+    let input = "Hi <@3><@!3> <@6> <@!6> <@99> <@&4> <@&5> <@&8> <#7> <#7>!"
+    let message = mention_message(input)
+    assert b.resolve_mentions(message) == "Hi @Sam <#7>@Sam <#7> @lee @lee <@99> @support <@&5> <@&8> #general #general!"
+    assert message.content == input
+    message.mentions = []
+    message.mention_roles = []
+    assert b.resolve_mentions(message) == "Hi <@3><@!3> <@6> <@!6> <@99> <@&4> <@&5> <@&8> #general #general!"
+}
+
+test "mention resolution leaves hidden channels and threads with unsafe parents untouched" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 32 })
+    defer b.close()
+    cache_mention_guild(b)
+    let keep = "<#10> <#11> <#12> <#13> <#21> <#22> <#23> <#24> <#25> <#26> <#99>"
+    let message = mention_message("<#7> <#20> $keep")
+    message.guild_id = .Some(Id { value: 1 })
+    assert b.resolve_mentions(message) == "#general #post $keep"
+    cache_event(b, Event { shard: 0, name: "CHANNEL_UPDATE", json: r#"{"id":"14","guild_id":"1","type":15,"flags":131072}"# })
+    assert b.resolve_mentions(message) == "#general <#20> $keep"
+}
+
+test "mention resolution never borrows a role, member, channel or thread parent from another guild" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 32 })
+    defer b.close()
+    cache_mention_guild(b)
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{
+        "id":"2","members":[{"user":{"id":"6"},"nick":"foreign"}],
+        "roles":[{"id":"4","name":"foreign","mentionable":true}],
+        "channels":[{"id":"14","type":15,"name":"foreign"}]
+    }"# })
+    let message = mention_message("<@6> <@&4> <#14> <#20> <#7>")
+    assert b.resolve_mentions(message) == "@lee <@&4> <#14> <#20> #general"
+    message.guild_id = .Some(Id { value: 2 })
+    assert b.resolve_mentions(message) == "@lee <@&4> <#14> <#20> <#7>"
+}
+
+test "mention resolution falls back to message usernames without a trusted source channel" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 32 })
+    defer b.close()
+    let message = mention_message("<@3> <@!3> <@&4> <#7>")
+    let fallback = "@sam @sam <@&4> <#7>"
+    assert b.resolve_mentions(message) == fallback
+    cache_mention_guild(b)
+    cache_event(b, Event { shard: 0, name: "CHANNEL_CREATE", json: r#"{"id":"30","type":1}"# })
+    let sources: Vec<u64> = [99, 11, 21, 30]
+    for id in sources {
+        message.channel_id = Id { value: id }
+        assert b.resolve_mentions(message) == fallback
+    }
+    message.channel_id = Id { value: 7 }
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"1","unavailable":true}"# })
+    assert b.resolve_mentions(message) == fallback
+}
+
+test "mention resolution requires a visible announcement parent for an announcement thread" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{
+        "id":"1","channels":[{"id":"7","type":5,"name":"news"}],
+        "threads":[{"id":"8","type":10,"name":"discussion","parent_id":"7"}]
+    }"# })
+    let message = mention_message("<#7> <#8>")
+    message.channel_id = Id { value: 8 }
+    assert b.resolve_mentions(message) == "#news #discussion"
+    cache_event(b, Event { shard: 0, name: "CHANNEL_UPDATE", json: r#"{"id":"7","guild_id":"1","type":0,"name":"new"}"# })
+    assert b.resolve_mentions(message) == message.content
+}
+
+test "mention parsing preserves UTF-8, malformed IDs and unrelated Discord markup" {
+    let b = Bot.new("test", Options { intents: 0 })
+    defer b.close()
+    let keep = "été <@> <@!> <@&> <#> <@03> <@+3> <@3x> <@18446744073709551619> <@é> <:foo:3> <t:3> @here"
+    let message = mention_message("$keep <<@3>雪<@!3><@")
+    assert b.resolve_mentions(message) == "$keep <@sam雪@sam<@"
+    assert b.resolve_mentions(mention_message(keep)) == keep
+}
