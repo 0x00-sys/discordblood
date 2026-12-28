@@ -96,7 +96,10 @@ priv fn cache_thread_members(mut c: Cache, e: Event) fails { std.json.Bad } {
             cache_remove(mut c, key)
         }
     }
+    if added.is_empty() { return }
+    let items = std.json.Cursor.new(e.json).field("added_members")?
     for m in added {
+        let .Some(item) = items.next_elem()? else { return }
         let scope = parent
         if scope is .NotThread {
             let key = CacheKey.ThreadMember { thread, user: m.user_id }
@@ -104,7 +107,10 @@ priv fn cache_thread_members(mut c: Cache, e: Event) fails { std.json.Bad } {
             if old.guild != .Some(guild) { continue }
             scope = old.thread_parent
         }
-        if m.member is .Some(member) { cache_member(mut c, e.shard, guild, member) }
+        if m.member is .Some(member) { cache_member(mut c, e.shard, guild, member, item.field("member")?)? }
+        if item.opt_field("presence")? is .Some(presence) {
+            cache_presence(mut c, e.shard, .Some(guild), presence, .Some(m.user_id))
+        }
         cache_thread_member(mut c, e.shard, guild, scope, m)
     }
 }

@@ -3,7 +3,8 @@ namespace discordblood
 /// Uses the same path, authorization and rate limit rules as [[Bot.request]].
 pub fn Bot.request_raw(
     b: Bot, method: http.Method, path: str, route: str, content_type: str, move data: Vec<u8>,
+    options: RequestOptions = RequestOptions {},
 ) -> Reply needs { Io } fails { Error } {
     if content_type.trim().is_empty() { fail Error { reason: "missing content type" } }
-    request_body(b, method, path, route, .Bytes { data }, content_type)?
+    request_body(b, method, path, route, .Bytes { data }, content_type, .None, .None, options)?
 }

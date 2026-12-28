@@ -1,0 +1,97 @@
+namespace discordblood
+
+test "CDN images preserve binary data and skip credentials and API buckets" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0, api: "https://other.example", allow_any_server: true })
+        defer b.close()
+        let user = User { id: Id { value: 7 }, avatar: .Some("a_abc") }
+        let guild = Id { value: 8 }
+        let member = Member { guild_id: .Some(guild), user: .Some(user.clone()), avatar: .Some("def") }
+        let bytes: Vec<u8> = [137, 80, 78, 71, 0, 255]
+        http.ClientStubCtrl.on_bytes(.Get, .Url { url: "https://cdn.discordapp.com/avatars/7/a_abc.gif?size=128" }, 200, bytes.clone())
+        http.ClientStubCtrl.on_get("/guilds/8/users/7/avatars/def.png", 200, "member")
+        http.ClientStubCtrl.on_get("/icons/8/a_icon.webp", 200, "icon")
+        http.ClientStubCtrl.on_get("/splashes/8/a_splash.png", 200, "splash")
+        assert b.user_avatar(user, CdnOptions { size: 128 })? == bytes
+        assert b.member_avatar(member)? == b"member".to_vec()
+        assert b.guild_icon(guild, "a_icon", CdnOptions { size: 16, format: .Webp })? == b"icon".to_vec()
+        assert b.guild_splash(guild, "a_splash", CdnOptions { size: 4096 })? == b"splash".to_vec()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 4
+        assert seen[1].url == "https://cdn.discordapp.com/guilds/8/users/7/avatars/def.png"
+        assert seen[2].url == "https://cdn.discordapp.com/icons/8/a_icon.webp?size=16&animated=true"
+        assert seen[3].url == "https://cdn.discordapp.com/splashes/8/a_splash.png?size=4096"
+        for request in seen {
+            assert request.body == .Empty && request.headers.get("authorization").is_none()
+            assert request.headers.get("cookie").is_none()
+        }
+        assert b.limits.with { mut limits => limits.buckets.is_empty() }
+    }
+}
+
+test "CDN avatar fallbacks work without a bot token" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("", Options { intents: 0 })
+        defer b.close()
+        let user = User { id: Id { value: 4194304 }, avatar: .Some("a_avatar") }
+        let member = Member { user: .Some(user.clone()) }
+        http.ClientStubCtrl.on(.Get, .Url { url: "https://cdn.discordapp.com/avatars/4194304/a_avatar.avif?animated=true" }, 200, "user")
+        http.ClientStubCtrl.on(.Get, .Url { url: "https://cdn.discordapp.com/embed/avatars/1.png" }, 200, "default")
+        assert b.member_avatar(member, CdnOptions { format: .Avif, size: 24 })? == b"user".to_vec()
+        user.avatar = .None
+        assert b.user_avatar(user, CdnOptions { size: 128, format: .Webp })? == b"default".to_vec()
+    }
+}
+
+test "CDN formats respect animation and image size limits" {
+    let url = "https://cdn.discordapp.com/icons/8/a_icon.gif"
+    assert cdn_url(url, CdnOptions { format: .Png })? == "https://cdn.discordapp.com/icons/8/a_icon.png"
+    assert cdn_url(url, CdnOptions { format: .Gif, size: 8192 })? == url
+    let splash = "https://cdn.discordapp.com/splashes/8/splash.png"
+    assert cdn_url(splash, CdnOptions { format: .Jpeg, size: 8 })? == "https://cdn.discordapp.com/splashes/8/splash.jpeg"
+    assert cdn_url(splash, CdnOptions { format: .Webp })? == "https://cdn.discordapp.com/splashes/8/splash.webp"
+}
+
+test "CDN requests reject missing images and unsafe paths before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 8 }
+        assert (try b.member_avatar(Member {})).is_err()
+        assert (try b.guild_icon(guild, "")).is_err()
+        assert (try b.guild_splash(guild, "")).is_err()
+        assert (try b.guild_splash(guild, "a_hash", CdnOptions { format: .Gif })).is_err()
+        assert (try b.guild_icon(guild, "static", CdnOptions { format: .Gif })).is_err()
+        for hash in ["https://other.example/secret", "//other.example", "../secret", "%2F", "x?size=1", "x#y", "x\r\ny"] {
+            assert (try b.guild_icon(guild, hash)).is_err()
+            assert (try b.guild_splash(guild, hash)).is_err()
+            assert (try b.user_avatar(User { id: guild, avatar: .Some(hash.clone()) })).is_err()
+        }
+        b.stop()
+        assert (try b.guild_icon(guild, "abc")).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "CDN redirects and errors never expose URLs or bodies" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 8 }
+        let headers = http.ClientHeaders.new()
+        headers.set("Location", "https://other.example/secret")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Exact { path: "/icons/8/redirect.png" }, 302, move headers, []))
+        http.ClientStubCtrl.on_get("/icons/8/missing.png", 404, "secret")
+        http.ClientStubCtrl.on_get("/icons/8/empty.png", 200, "")
+        let .Err(redirect) = try b.guild_icon(guild, "redirect") else { assert false; return }
+        assert redirect.status == .Some(302) && !redirect.reason.contains("secret")
+        assert http.ClientStubCtrl.request_count() == 1
+        let .Err(missing) = try b.guild_icon(guild, "missing") else { assert false; return }
+        assert missing.status == .Some(404) && !missing.reason.contains("secret")
+        let .Err(empty) = try b.guild_icon(guild, "empty") else { assert false; return }
+        assert empty.status == .Some(200)
+        let .Err(transport) = try b.guild_icon(guild, "secret") else { assert false; return }
+        assert transport.status.is_none() && !transport.reason.contains("secret")
+        assert http.ClientStubCtrl.request_count() == 4
+    }
+}

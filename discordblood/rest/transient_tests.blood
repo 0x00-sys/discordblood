@@ -1,0 +1,30 @@
+namespace discordblood
+
+test "only transient server responses allow a safe retry" {
+    for status in [500u64, 502, 503, 504] {
+        for method in [http.Method.Get, .Head, .Options, .Delete, .Put, .Patch] {
+            assert retry_server_error(method, status, "")
+        }
+        assert retry_server_error(.Patch, status, "Application/JSON ; charset=utf-8")
+        assert !retry_server_error(.Post, status, "application/json")
+        assert !retry_server_error(.Patch, status, "multipart/form-data; boundary=example")
+        assert !retry_server_error(.Patch, status, "application/jsonp")
+    }
+    for status in [400u64, 429, 501, 505, 599] {
+        assert !retry_server_error(.Get, status, "")
+        assert !retry_server_error(.Delete, status, "")
+    }
+}
+
+test "a JSON edit retries with identical bytes and preserves the last Discord error" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_patch("/api/v10/edit", 502, r#"{"code":7,"message":"private"}"#)
+        let result = try b.request(.Patch, "/edit", "PATCH /edit", r#"{"name":"new"}"#, RequestOptions { max_retries: 1 })
+        assert result is .Err(Error { status: .Some(502), code: .Some(7), reason: "Discord returned HTTP 502 (code 7)" })
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2 && sent[0] == sent[1]
+        assert b.limits.with({ mut l => l.take("PATCH /edit", 0) }) == .Go
+    }
+}
