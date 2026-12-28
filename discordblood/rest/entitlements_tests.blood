@@ -1,5 +1,62 @@
 namespace discordblood
 
+test "current user entitlements repeat SKUs and distinguish false from omitted" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let token = std.Redacted.new("fake-access")
+        let app = Id { value: 10 }
+        let sku = Id { value: 30 }
+        let path = "/api/v10/users/@me/applications/10/entitlements"
+        let all = "?exclude_consumed=true&sku_ids=30&sku_ids=18446744073709551615"
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path$all" }, 200, r#"[{
+            "id":"20","sku_id":"30","application_id":"10","type":10,"deleted":false,
+            "user_id":"40","guild_id":null,"consumed":false,"fulfillment_status":3
+        }]"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?exclude_consumed=false" }, 200,
+            r#"[{"id":"21","sku_id":"31","application_id":"10","type":1,"deleted":false,"consumed":true}]"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?sku_ids=30" }, 200,
+            r#"[{"id":"22","sku_id":"30","application_id":"10","type":8,"deleted":false}]"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: path }, 200, "[]")
+        let query = UserEntitlementQuery { sku_ids: [sku, Id { value: std.u64.MAX }], exclude_consumed: .Some(true) }
+        let list = b.current_user_entitlements(token, app, query)?
+        assert list.len() == 1
+        let e = list[0]
+        assert e.id.value == 20 && e.application_id == app && e.sku_id == sku && e.kind == 10
+        assert e.user_id == .Some(Id { value: 40 }) && e.guild_id.is_none()
+        assert e.consumed == .Some(false) && e.fulfillment_status == .Some(3)
+        let included = b.current_user_entitlements(token, app, UserEntitlementQuery { exclude_consumed: .Some(false) })?
+        assert included.len() == 1 && included[0].consumed == .Some(true)
+        let filtered = b.current_user_entitlements(token, app, UserEntitlementQuery { sku_ids: [sku] })?
+        assert filtered.len() == 1 && filtered[0].id.value == 22 && filtered[0].consumed.is_none()
+        assert b.current_user_entitlements(token, app)?.is_empty()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 4
+        for request in seen {
+            assert request.body == .Empty && request.headers.get("authorization") == .Some("Bearer fake-access")
+        }
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["Bearer GET /users/@me/applications/:app/entitlements"]
+    }
+}
+
+test "current user entitlements keep malformed replies and errors private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let token = std.Redacted.new("fake-access")
+        let path = "/api/v10/users/@me/applications"
+        http.ClientStubCtrl.on_get("$path/10/entitlements", 200, "{")
+        http.ClientStubCtrl.on_get("$path/11/entitlements", 200, "null")
+        http.ClientStubCtrl.on_get("$path/12/entitlements", 403, r#"{"code":50001,"message":"fake-access"}"#)
+        for value in 10..=11 {
+            let result = try b.current_user_entitlements(token, Id { value })
+            assert result is .Err(Error { reason: "unreadable Discord response (HTTP 200)", status: .Some(200) })
+        }
+        let denied = try b.current_user_entitlements(token, Id { value: 12 })
+        assert denied is .Err(Error { reason: "Discord returned HTTP 403 (code 50001)", status: .Some(403), code: .Some(50001) })
+    }
+}
+
 test "entitlement pages use ID cursors and one comma-separated SKU filter" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("test", Options { intents: 0 })
@@ -43,11 +100,16 @@ test "entitlement filters reject invalid limits and SKU sets before HTTP" {
         let page = EntitlementPage {}
         for id in 1..=101 { page.sku_ids.push(Id { value: id }) }
         assert (try b.entitlements(app, page)).is_err()
+        let token = std.Redacted.new("fake-access")
+        assert (try b.current_user_entitlements(token, app, UserEntitlementQuery { sku_ids: [app, app] })).is_err()
+        assert (try b.current_user_entitlements(token, app, UserEntitlementQuery { sku_ids: page.sku_ids.clone() })).is_err()
         assert http.ClientStubCtrl.request_count() == 0
 
         let _ = page.sku_ids.pop()?
         http.ClientStubCtrl.on_get("/api/v10/applications/10/entitlements", 200, "[]")
         assert b.entitlements(app, page)?.is_empty()
+        http.ClientStubCtrl.on_get("/api/v10/users/@me/applications/10/entitlements", 200, "[]")
+        assert b.current_user_entitlements(token, app, UserEntitlementQuery { sku_ids: page.sku_ids })?.is_empty()
     }
 }
 

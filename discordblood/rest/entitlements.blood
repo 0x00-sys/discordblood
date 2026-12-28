@@ -41,6 +41,11 @@ pub struct EntitlementPage {
     pub only_active: bool = false,
 }
 
+pub struct UserEntitlementQuery {
+    pub sku_ids: Vec<Id> = [],
+    pub exclude_consumed: Option<bool> = .None,
+}
+
 @derive(Copy)
 pub enum EntitlementOwner { Guild(Id), User(Id) }
 
@@ -51,21 +56,36 @@ pub fn Bot.skus(b: Bot, app: Id) -> Vec<Sku> needs { Io } fails { Error } {
     b.request(.Get, "/applications/$app/skus", "GET /applications/:app/skus", "")?.decode<Vec<Sku>>()?
 }
 
+priv fn add_entitlement_skus(mut path: str, sku_ids: Vec<Id>, separator: str) fails { Error } {
+    if sku_ids.len() > 100 { fail Error { reason: "an entitlement filter accepts at most 100 SKUs" } }
+    let seen: Set<Id> = Set.new()
+    for id in sku_ids {
+        if !seen.insert(id) { fail Error { reason: "duplicate SKU in entitlement filter" } }
+        let prefix = if seen.len() > 1 { separator } else if path.contains("?") { "&sku_ids=" } else { "?sku_ids=" }
+        path.push(prefix)
+        path.push("$id")
+    }
+}
+
+/// Pass the user's OAuth2 access token without the Bearer prefix.
+pub fn Bot.current_user_entitlements(
+    b: Bot, token: std.Redacted<str>, app: Id, query: UserEntitlementQuery = UserEntitlementQuery {},
+) -> Vec<Entitlement> needs { Io } fails { Error } {
+    let path = "/users/@me/applications/$app/entitlements"
+    if query.exclude_consumed is .Some(value) { path.push("?exclude_consumed=$value") }
+    add_entitlement_skus(mut path, query.sku_ids, "&sku_ids=")?
+    bearer_request(b, token, .Get, path, "GET /users/@me/applications/:app/entitlements")?.decode<Vec<Entitlement>>()?
+}
+
 /// Pass entitlement IDs for before and after.
 pub fn Bot.entitlements(b: Bot, app: Id, page: EntitlementPage) -> Vec<Entitlement> needs { Io } fails { Error } {
     if page.limit < 1 || page.limit > 100 { fail Error { reason: "entitlement limit must be 1 to 100" } }
-    if page.sku_ids.len() > 100 { fail Error { reason: "an entitlement filter accepts at most 100 SKUs" } }
     let path = "/applications/$app/entitlements?limit=${page.limit}"
     if page.before is .Some(id) { path.push("&before=$id") }
     if page.after is .Some(id) { path.push("&after=$id") }
     if page.user_id is .Some(id) { path.push("&user_id=$id") }
     if page.guild_id is .Some(id) { path.push("&guild_id=$id") }
-    let seen: Set<Id> = Set.new()
-    for id in page.sku_ids {
-        if !seen.insert(id) { fail Error { reason: "duplicate SKU in entitlement filter" } }
-        path.push(if seen.len() == 1 { "&sku_ids=" } else { "," })
-        path.push("$id")
-    }
+    add_entitlement_skus(mut path, page.sku_ids, ",")?
     if page.exclude_ended { path.push("&exclude_ended=true") }
     if !page.exclude_deleted { path.push("&exclude_deleted=false") }
     if page.only_active { path.push("&only_active=true") }
