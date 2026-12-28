@@ -300,7 +300,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Route marked frames from peers that switch to DAVE before the local transition
 - [x] Require a working transport backend before accepting the negotiated mode or consuming queued audio
 - [x] Keep bounded Opus queues across reconnects and release them on leave
-- [ ] Skip the receive queue and reader when deafened
+- [x] Skip the receive queue and reader when deafened
 - [x] Advance RTP timestamps across pauses and wraparound
 - [x] Parse RTP source lists and header extensions without passing extension data to Opus
 - [x] Report persistent unknown speakers and decryption failures per SSRC without flooding logs

@@ -121,6 +121,8 @@ Use `bot.cached_guild(id)` for server metadata, `bot.cached_channel(id)` for a c
 
 Use `bot.cached_user(id)` for a user from Ready, a user update or a member record. Use `bot.cached_member(guild, user)` for a server membership. Each takes one slot. Enable the Guild Members intent for membership updates. A cache miss tells you nothing about whether a user belongs to a server.
 
+For a voice bot that only sends audio, enable the Guild Voice States intent. Set `self_deaf: true` in the `VoiceJoinRequest` you pass to `bot.request_voice_join`. Use `discordblood.VoiceOpusQueues.new(true)` to create only the send queue. With these queues, `VoiceOpusReceiver.read` returns `.Closed` without reading a UDP packet. Your app must supply a DAVE implementation for key exchange and frame encryption. It must also supply a verified AEAD backend that supports XChaCha20-Poly1305 for RTP packets.
+
 See the [roadmap](ROADMAP.md) for what is still missing.
 
 ## Benchmarks
