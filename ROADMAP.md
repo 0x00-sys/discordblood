@@ -8,7 +8,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [ ] IDs as their own type, with the creation time
 - [ ] Models for users, members, roles, servers, channels and messages
 - [ ] Typed events, with unknown events and values kept instead of failing
-- [ ] Intents by name
+- [x] Intents by name
 - [ ] Handle events in batches, so one shard uses less CPU
 - [ ] An option to handle events of one channel in order
 
