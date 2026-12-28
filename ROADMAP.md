@@ -87,7 +87,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 ### Interactions and examples
 
-- [ ] Verify incoming HTTP interaction signatures before decoding the body
+- [x] Verify incoming HTTP interaction signatures before decoding the body
 - [x] Expose typed entitlements on interactions
 - [ ] Show how to answer a server message by DM
 - [ ] Show how to handle concurrent messages in a thread
