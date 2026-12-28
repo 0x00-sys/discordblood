@@ -21,7 +21,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Autocomplete
 - [x] Buttons and select menus
 - [ ] Modals
-- [ ] Components v2
+- [x] Components v2
 
 ## REST
 
