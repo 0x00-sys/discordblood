@@ -66,6 +66,10 @@ test "upload validation rejects header injection and invalid attachment metadata
         assert (try b.edit_message_with_files(id, id, MessageEdit {}, [id], Vec.filled(10, file.clone()))).is_err()
         assert (try b.edit_message_with_files(id, id, MessageEdit {}, [id, id], [file.clone()])).is_err()
         assert (try b.edit_message_with_files(id, id, MessageEdit {}, [Id { value: 0 }], [file.clone()])).is_err()
+        assert (try b.edit_message_with_files(id, id, MessageEdit {}, [Id { value: 1 }], Vec.filled(2, file.clone()))).is_err()
+        assert (try b.edit_message_with_files(id, id, MessageEdit {}, [id], [])).is_err()
+        assert (try b.edit_message_with_files(id, id, MessageEdit { attachments: .Some([]) }, [id], [file.clone()])).is_err()
+        assert (try b.edit_message_with_files(id, id, MessageEdit { attachments: .Some([id]) }, [], [file.clone()])).is_err()
         let poll = PollCreate { question: PollQuestion { text: "Which?" }, answers: [] }
         assert (try b.create_message_with_files(id, MessageSend { poll: .Some(poll) }, [file.clone()])).is_err()
         let embeds = Vec.filled(11, Embed {})

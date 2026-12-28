@@ -24,3 +24,27 @@ pub struct RoleColors {
 }
 
 pub fn Role.mention(role: Role) -> str { "<@&${role.id}>" }
+
+/// Returns the primary color of the highest colored role, falling back to @everyone and then zero.
+pub fn Guild.member_color(guild: Guild, member: Member) -> u64 {
+    if guild.unavailable || guild.id.value == 0 || (member.guild_id ?? guild.id) != guild.id { return 0 }
+    let everyone: u64 = 0
+    let best: u64 = 0
+    let position: i64 = 0
+    let id = guild.id
+    for role in guild.roles {
+        let color = if role.colors is .Some(colors) { colors.primary_color } else { role.color }
+        if color == 0 || role.id.value == 0 { continue }
+        if role.id == guild.id {
+            everyone = color
+            continue
+        }
+        if !member.roles.contains(role.id) { continue }
+        if best == 0 || role.position > position || (role.position == position && role.id.value < id.value) {
+            best = color
+            position = role.position
+            id = role.id
+        }
+    }
+    if best == 0 { everyone } else { best }
+}

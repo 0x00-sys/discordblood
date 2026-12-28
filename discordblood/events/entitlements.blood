@@ -1,0 +1,14 @@
+namespace discordblood
+
+pub fn Event.entitlement_create(e: Event) -> Option<Entitlement> fails { Error } {
+    e.decode<Entitlement>("ENTITLEMENT_CREATE")?
+}
+
+/// When a subscription ends, Discord sends an update with ends_at.
+pub fn Event.entitlement_update(e: Event) -> Option<Entitlement> fails { Error } {
+    e.decode<Entitlement>("ENTITLEMENT_UPDATE")?
+}
+
+pub fn Event.entitlement_delete(e: Event) -> Option<Entitlement> fails { Error } {
+    e.decode<Entitlement>("ENTITLEMENT_DELETE")?
+}
