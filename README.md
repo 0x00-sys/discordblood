@@ -122,6 +122,10 @@ The [gateway](discordblood/gateway) handles heartbeats, reconnects and session r
 
 Each [typed event](discordblood/events/dispatch.blood) checks the name before decoding. For example, `event.message_create()?` returns `None` for every other event. Use `event.decode<T>("EVENT_NAME")?` with your own JSON type. The original name and JSON stay available, even on a decode error.
 
+| Event method | What to expect |
+|---|---|
+| `event.channel_pins_update()?` | The channel ID and latest pin time. The time can be absent, and DMs have no server ID. |
+
 The [models](discordblood/model) include `User`, `Member`, `Role`, `Guild` (server), `Channel` and `Message`. Numeric kinds keep unknown values.
 
 Use `bot.request_members(discordblood.MemberRequest { guild_id: guild, filter: .All, nonce: "list" })?` to request every member. Enable the Guild Members intent first. Use `.Users(ids)` or `.Prefix { query: "sam", limit: 10 }` for smaller requests. Match `event.guild_members_chunk()?` by nonce and collect all chunk indexes. Discord limits full lists to one per server every 30 seconds. The bot queues up to `Options.queue` requests and returns an error when full.
