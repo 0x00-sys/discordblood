@@ -1,7 +1,7 @@
 namespace discordblood
 
-@derive(Copy)
-priv enum QueryKind { Members, AllMembers, Voice }
+@derive(Copy, Eq)
+priv enum QueryKind { Members, AllMembers, Voice(u64) }
 
 priv struct GatewayQuery { guild: Id, kind: QueryKind, frame: str }
 
@@ -9,6 +9,8 @@ priv struct GatewayRequests {
     pending: Vec<GatewayQuery> = [],
     sent: Map<Id, u64> = Map.new(),
     joins: Map<Id, VoiceJoin> = Map.new(),
+    voice_generation: u64 = 0,
+    voice_deadline: u64 = std.u64.MAX,
     voice_users: Map<u64, Id> = Map.new(),
 }
 
@@ -22,13 +24,14 @@ priv fn next_query(q: GatewayRequests, s: Session, now: u64) -> Option<GatewayQu
 }
 
 priv fn query_sent(mut q: GatewayRequests, item: GatewayQuery, now: u64) {
+    expire_voice_joins(mut q, now)
     for i in 0..q.pending.len() {
-        if q.pending[i].frame != item.frame { continue }
+        if q.pending[i].kind != item.kind || q.pending[i].frame != item.frame { continue }
         let _ = q.pending.remove(i) catch { NotFound {} => return }
+        if item.kind is .Voice(_) {
+            let _ = q.joins.modify(item.guild) { mut join => join.sent = true }
+        }
         break
-    }
-    if item.kind is .Voice {
-        let _ = q.joins.modify(item.guild) { mut join => join.sent = true }
     }
     if item.kind is .AllMembers {
         for guild in q.sent.keys() {

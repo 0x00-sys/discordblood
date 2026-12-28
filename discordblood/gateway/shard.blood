@@ -125,7 +125,11 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
             if !say(mut conn, frame) { return .Lost("could not update presence") }
         }
         if s.ready && now >= query_at {
-            let query = b.requests.with { mut q => next_query(q, s, now) }
+            let query = b.requests.with { mut q =>
+                let at = std.sys.Clock.now()
+                expire_voice_joins(mut q, at)
+                next_query(q, s, at)
+            }
             if query is .Some(item) {
                 if !say(mut conn, item.frame) { return .Lost("could not send gateway request") }
                 let sent = std.sys.Clock.now()
