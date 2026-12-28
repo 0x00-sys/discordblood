@@ -75,7 +75,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 - [ ] Decode voice states on server creation and updates, including nested member server IDs, without requiring the cache
 - [ ] Decode voice server changes with a redacted token, voice channel effects, status and start time
-- [ ] Decode reaction additions and removals, including bulk and emoji removals, and poll votes
+- [x] Decode reaction additions and removals, including bulk and emoji removals, and poll votes
 - [ ] Decode thread list syncs, member updates and membership changes
 - [ ] Decode stage and scheduled event changes, including attendance
 - [ ] Decode emoji, sticker and soundboard changes
