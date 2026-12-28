@@ -68,7 +68,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Request a join and wait for both voice state and voice server updates, in either order
 - [ ] Time out a pending join without cancelling a newer one
 - [ ] Connect to Voice Gateway v8 and advertise the supported DAVE version
-- [ ] Send heartbeats with the last sequence number and detect missed replies
+- [x] Send heartbeats with the last sequence number and detect missed replies
 - [ ] Discover the public IP address and port over UDP
 - [ ] Select the transport mode once per session and check the session description
 - [ ] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`
