@@ -1,0 +1,89 @@
+namespace discordblood
+
+test "thread search encodes the name, repeats tags and returns a typed page" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let path = "/api/v10/channels/7/threads/search"
+        let query = "name=caf%C3%A9%20%2F%2B%26%3D%23%25&slop=0&min_id=100&max_id=18446744073709551615&tag=8&tag=9"
+        let page = "tag_setting=match_all&archived=false&sort_by=last_message_time&sort_order=desc&limit=25&offset=50"
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?$query&$page" }, 200, r#"{
+            "threads":[{"id":"123","type":11,"name":"café /+&=#%","applied_tags":["8","9"]}],
+            "members":[{"id":"123","user_id":"42","join_timestamp":"2026-07-13T12:00:00Z","flags":0}],
+            "first_messages":[{"id":"123","channel_id":"123","content":"first"}],
+            "has_more":true,"total_results":80
+        }"#)
+        let result = b.search_threads(Id { value: 7 }, ThreadSearch {
+            name: "café /+&=#%", slop: .Some(0),
+            min_id: .Some(Id { value: 100 }), max_id: .Some(Id { value: std.u64.MAX }),
+            tags: [Id { value: 8 }, Id { value: 9 }], tag_setting: .Some(.All), archived: .Some(false),
+            sort_by: .Some(.LastMessageTime), sort_order: .Some(.Descending), limit: 25, offset: 50,
+        })?
+        let .Ready(found) = result else { assert false; return }
+        assert found.has_more && found.total_results == 80
+        assert found.threads.len() == 1 && found.threads[0].name == .Some("café /+&=#%")
+        assert found.threads[0].applied_tags[1].value == 9
+        assert found.members.len() == 1 && found.members[0].id == found.threads[0].id && found.members[0].user_id.value == 42
+        assert found.first_messages.len() == 1 && found.first_messages[0].channel_id == found.threads[0].id
+        assert found.first_messages[0].content == "first"
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["GET /channels/7/threads/search"]
+    }
+}
+
+test "thread search omits default filters and accepts empty pages without first messages" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on(.Get, .Target { target: "/api/v10/channels/7/threads/search" }, 200,
+            r#"{"threads":[],"members":[],"has_more":false,"total_results":0}"#)
+        let .Ready(page) = b.search_threads(Id { value: 7 })? else { assert false; return }
+        assert page.threads.is_empty() && page.members.is_empty() && page.first_messages.is_empty()
+        assert !page.has_more && page.total_results == 0
+    }
+}
+
+test "archived thread search returns indexing progress without retrying" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let path = "/api/v10/channels/7/threads/search"
+        let query = "tag=9&tag_setting=match_some&archived=true&sort_by=archive_time&sort_order=asc&limit=1&offset=9975"
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?$query" }, 202,
+            r#"{"message":"Try again later","code":110000,"documents_indexed":7,"retry_after":2}"#)
+        let result = b.search_threads(Id { value: 7 }, ThreadSearch {
+            tags: [Id { value: 9 }], tag_setting: .Some(.Any), archived: .Some(true),
+            sort_by: .Some(.ArchiveTime), sort_order: .Some(.Ascending), limit: 1, offset: 9975,
+        })?
+        assert result is .Indexing(p) && p.code == 110000 && p.documents_indexed == 7 && p.retry_after == 2
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "thread search rejects invalid filters before HTTP and accepts the boundary values" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 7 }
+        let name = std.text.join(Vec.filled(100, "é"), "")
+        let tags: Vec<Id> = []
+        for i in 1..=21 { tags.push(Id { value: i }) }
+        assert (try b.search_threads(id, ThreadSearch { name: "${name}a" })).is_err()
+        assert (try b.search_threads(id, ThreadSearch { tags: tags.clone() })).is_err()
+        assert (try b.search_threads(id, ThreadSearch { tags: [id, id] })).is_err()
+        assert (try b.search_threads(id, ThreadSearch { slop: .Some(101) })).is_err()
+        assert (try b.search_threads(id, ThreadSearch { limit: 26 })).is_err()
+        assert (try b.search_threads(id, ThreadSearch { offset: 9976 })).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+
+        let path = "/api/v10/channels/7/threads/search"
+        let encoded = std.text.join(Vec.filled(100, "%C3%A9"), "")
+        let query = "name=$encoded&slop=100"
+        for i in 1..=20 { query.push("&tag=$i") }
+        let empty = r#"{"threads":[],"members":[],"has_more":false,"total_results":0}"#
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?$query&sort_by=relevance" }, 200, empty)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?sort_by=creation_time" }, 200, empty)
+        let filters = ThreadSearch { name, slop: .Some(100), tags: tags.slice(0, 20), sort_by: .Some(.Relevance) }
+        assert b.search_threads(id, filters)? is .Ready(_)
+        assert b.search_threads(id, ThreadSearch { sort_by: .Some(.CreationTime) })? is .Ready(_)
+    }
+}
