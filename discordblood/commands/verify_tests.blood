@@ -1,0 +1,53 @@
+namespace discordblood
+
+priv const VERIFY_KEY: str = "e3686dae7b363b13e3ee62795272bdcf27235e8d1a1a7354a7e29136495b9489"
+priv const VERIFY_TIME: str = "1608597133"
+priv const VERIFY_BODY: str = r#" {"id":"1","application_id":"2","type":2,"token":"fake-secret","data":{"id":"3","name":"café","type":1}}"#
+priv const VERIFY_SIG: str = "6ced7e2dc0196ab215adc76e4d6f884d9c8f7d55f3d7fce9073e610a65935a0721d173a8b518991fe79374aad8f75554727061be187d61672dd75e307e491605"
+
+test "verified HTTP interactions use the original bytes and decode typed commands" {
+    let i = verify_interaction(VERIFY_KEY, VERIFY_SIG, VERIFY_TIME, VERIFY_BODY)?
+    assert i.id.value == 1 && i.command is .Some(c) && c.name == "café"
+    assert i.token.expose() == "fake-secret" && !std.text.show(i).contains("fake-secret")
+    let trimmed = VERIFY_BODY.trim()
+    assert (try verify_interaction(VERIFY_KEY, VERIFY_SIG, VERIFY_TIME, trimmed)) is .Err(Error { status: .Some(401) })
+    assert (try verify_interaction(VERIFY_KEY, VERIFY_SIG, "1608597133 ", trimmed)) is .Err(Error { status: .Some(401) })
+}
+
+test "HTTP interactions reject malformed headers, a different key and a changed signature" {
+    let other = "61b0f388acc1466c3bd886fc04490f0c798223f80a53ccb2ce2ffd9b21830939"
+    for key in ["", "ab", "${VERIFY_KEY}00", VERIFY_KEY.replace("e", "z"), other] {
+        assert (try verify_interaction(key, VERIFY_SIG, VERIFY_TIME, VERIFY_BODY)) is .Err(Error { status: .Some(401) })
+    }
+    for sig in ["", "abc", "${VERIFY_SIG}00", VERIFY_SIG.replace("c", "g"), VERIFY_SIG.replace("6ced", "7ced")] {
+        assert (try verify_interaction(VERIFY_KEY, sig, VERIFY_TIME, VERIFY_BODY)) is .Err(Error { status: .Some(401) })
+    }
+    for time in ["", "1608597134", "01608597133", "bad", "123456789012345678901"] {
+        assert (try verify_interaction(VERIFY_KEY, VERIFY_SIG, time, VERIFY_BODY)) is .Err(Error { status: .Some(401) })
+    }
+}
+
+test "HTTP interactions check signatures before UTF-8 and JSON and hide bad bodies" {
+    let bad_json = r#"{"token":"fake-secret""#
+    let bad_utf8: Vec<u8> = [255]
+    let json_sig = "b52d44b1217fa8470e686ca1def54993e7feb453ec974ebe8b3bb7e1d47a364203e8f5d3c062a2a2a23dc2e0abcea8f303f12ddbd7d5a0d4013f64a654baba06"
+    let utf8_sig = "5fe36f1e801f1eafc14bfbca126cbbee5214536757b4e9c1ec132997af62f3dbf87ba78d74c87f20df25f24d37a22d32a2b685b4b65afe752a4779263819050f"
+    assert (try verify_interaction(VERIFY_KEY, VERIFY_SIG, VERIFY_TIME, bad_json)) is
+        .Err(Error { reason: "invalid interaction signature", status: .Some(401) })
+    assert (try verify_interaction(VERIFY_KEY, VERIFY_SIG, VERIFY_TIME, bad_utf8)) is
+        .Err(Error { reason: "invalid interaction signature", status: .Some(401) })
+    assert (try verify_interaction(VERIFY_KEY, json_sig, VERIFY_TIME, bad_json)) is
+        .Err(Error { reason: "unreadable HTTP interaction", status: .Some(400) })
+    assert (try verify_interaction(VERIFY_KEY, utf8_sig, VERIFY_TIME, bad_utf8)) is
+        .Err(Error { reason: "unreadable HTTP interaction", status: .Some(400) })
+}
+
+test "HTTP interactions accept at most one MiB even with a valid signature" {
+    let body = VERIFY_BODY.clone()
+    body.push(std.text.repeat(" ", (1 << 20) - body.len()))
+    let exact = "9b31b3b7ccc4a99b3ba30bdcf8ba7ee1c9a4f8c70ab00d9193a182be53a8a81dedc874a08d435320974268559b8a8f130780aa9a8d72b7d754ca4761a82f9a04"
+    assert verify_interaction(VERIFY_KEY, exact, VERIFY_TIME, body)?.kind == 2
+    body.push(" ")
+    let over = "de936c579fad1a495174f47c04b52c966ab82d7a4507c13b1ad8c8546a84e231fe72a00bf2ce531de6d5100b8f84d369aea96184b958b734e2e89154a6625900"
+    assert (try verify_interaction(VERIFY_KEY, over, VERIFY_TIME, body)) is .Err(Error { status: .Some(401) })
+}

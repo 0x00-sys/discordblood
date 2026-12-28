@@ -34,7 +34,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Expose the sequence number of each dispatch
 - [ ] Register and remove handlers during dispatch
 - [ ] Keep one-shot handlers safe under concurrent dispatch
-- [ ] Decode RATE_LIMITED with the opcode, retry delay and request metadata
+- [x] Decode RATE_LIMITED with the opcode, retry delay and request metadata
 - [ ] Request channel info and decode CHANNEL_INFO
 - [ ] Request soundboard sounds and decode SOUNDBOARD_SOUNDS
 
@@ -58,12 +58,12 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Decode ban and unban events
 - [x] Decode invite creation and deletion
 - [x] Decode integration changes
-- [ ] Decode webhook update notifications
+- [x] Decode webhook update notifications
 - [x] Decode AutoMod rule changes and action executions
-- [ ] Decode new audit log entries
+- [x] Decode new audit log entries
 - [x] Decode application command permission changes
-- [ ] Decode entitlement changes
-- [ ] Decode subscription changes
+- [x] Decode entitlement changes
+- [x] Decode subscription changes
 
 ### Models and permissions
 
@@ -87,7 +87,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 ### Interactions and examples
 
-- [ ] Verify incoming HTTP interaction signatures before decoding the body
+- [x] Verify incoming HTTP interaction signatures before decoding the body
 - [x] Expose typed entitlements on interactions
 - [ ] Show how to answer a server message by DM
 - [ ] Show how to handle concurrent messages in a thread
@@ -168,11 +168,11 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Fetch voice states and edit stage suppression and requests to speak
 - [x] Read back channel video quality, forum defaults and thread message totals
 - [x] Add and remove invite target users individually and in bulk
-- [ ] Create invites with a CSV target list and reject conflicting inline IDs
-- [ ] Download or replace an invite's target list and check import status
+- [x] Create invites with a CSV target list and reject conflicting inline IDs
+- [x] Download or replace an invite's target list and check import status
 - [x] Accept raw and percent-encoded reaction emoji without double encoding
 - [ ] Set bot-wide allowed mentions and preserve explicit message overrides
-- [ ] Keep or remove attachments on edits without uploading a file
+- [x] Keep or remove attachments on edits without uploading a file
 - [ ] Send and edit webhook messages with files
 - [ ] Create forum posts with files or components
 - [ ] Send and read shared client themes
@@ -203,7 +203,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Read and update application role connection metadata
 - [x] Read, update and delete the authorized user's role connection
 - [x] Look up and unlink application identities, preserving escaped external IDs
-- [ ] Read and update identity profiles without replacing omitted data
+- [x] Read and update identity profiles without replacing omitted data
 
 ### Social SDK
 
@@ -211,7 +211,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Add, update and remove lobby members, including bulk changes
 - [x] Create or join a lobby and leave it with user authorization
 - [x] Link and unlink lobby channels
-- [ ] Create linked channel invites for yourself or another member
+- [x] Create linked channel invites for yourself or another member
 - [x] Send and list lobby messages
 - [ ] Update moderation metadata on lobby messages and game direct messages
 

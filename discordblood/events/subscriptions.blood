@@ -1,0 +1,13 @@
+namespace discordblood
+
+pub fn Event.subscription_create(e: Event) -> Option<Subscription> fails { Error } {
+    e.decode<Subscription>("SUBSCRIPTION_CREATE")?
+}
+
+pub fn Event.subscription_update(e: Event) -> Option<Subscription> fails { Error } {
+    e.decode<Subscription>("SUBSCRIPTION_UPDATE")?
+}
+
+pub fn Event.subscription_delete(e: Event) -> Option<Subscription> fails { Error } {
+    e.decode<Subscription>("SUBSCRIPTION_DELETE")?
+}

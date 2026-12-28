@@ -1,0 +1,21 @@
+namespace discordblood
+
+/// A single-use invite to the lobby's linked channel. It expires after one hour.
+@derive(std.Json)
+pub struct LobbyInvite { pub code: str }
+
+/// Pass the lobby member's access token with the sdk.social_layer scope, without the Bearer prefix.
+pub fn Bot.create_lobby_channel_invite(b: Bot, lobby: Id, token: std.Redacted<str>) -> LobbyInvite needs { Io } fails { Error } {
+    if lobby.value == 0 { fail Error { reason: "invalid lobby ID" } }
+    if !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
+    let path = "/lobbies/$lobby/members/@me/invites"
+    bearer_request(b, token, .Post, path, "POST /lobbies/:lobby/members/@me/invites")?.decode<LobbyInvite>()?
+}
+
+pub fn Bot.create_lobby_channel_invite_for_user(b: Bot, lobby: Id, user: Id) -> LobbyInvite needs { Io } fails { Error } {
+    if lobby.value == 0 { fail Error { reason: "invalid lobby ID" } }
+    if user.value == 0 { fail Error { reason: "invalid user ID" } }
+    if !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
+    let path = "/lobbies/$lobby/members/$user/invites"
+    b.request(.Post, path, "POST /lobbies/:lobby/members/:user/invites", "")?.decode<LobbyInvite>()?
+}
