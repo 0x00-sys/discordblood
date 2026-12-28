@@ -51,7 +51,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Track normal and burst reactions, including removals by emoji and duplicate bot events
 - [x] Apply poll votes to known answers when results are cached
 - [x] Refresh cached emoji and sticker lists from server events
-- [ ] Track soundboard changes and full list replacements
+- [x] Track soundboard changes and full list replacements
 - [x] Track stage instances from server creation through deletion
 - [x] Track scheduled events and preserve attendance counts across partial updates
 - [x] Decode typing events with the channel and user
