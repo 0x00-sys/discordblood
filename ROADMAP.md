@@ -90,7 +90,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Show how to answer a server message by DM
 - [ ] Show how to handle concurrent messages in a thread
 - [ ] Show autocomplete for the focused command option
-- [ ] Show how to read a context menu's target message
+- [x] Show how to read a context menu's target message
 
 ## Commands
 
