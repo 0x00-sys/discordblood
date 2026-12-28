@@ -8,3 +8,28 @@ test "members can arrive without a user" {
     member.user = .Some(User { id: Id { value: 5 }, username: "fallback" })
     assert member.display_name() == "fallback"
 }
+
+test "members keep the unusual DM activity expiry across a JSON round trip" {
+    let member = std.json.decode<Member>(r#"{"unusual_dm_activity_until":"2026-10-14T11:30:15.692000+02:00"}"#)?
+    let until = std.time.parse_rfc3339("2026-10-14T09:30:15.692Z")?
+    assert member.unusual_dm_activity_until() == .Some(until)
+    let copy = std.json.decode<Member>(std.json.encode(member))?
+    assert copy.unusual_dm_activity_until() == .Some(until)
+}
+
+test "missing or invalid unusual DM activity expiry leaves the member intact" {
+    let plain = std.json.decode<Member>("{}")?
+    assert plain.unusual_dm_activity_until().is_none()
+    assert !std.json.encode(plain).contains("unusual_dm_activity_until")
+    let data = r#"{"id":"1","channel_id":"2","member":{"nick":"Ali","unusual_dm_activity_until":VALUE,"roles":["7"]},"content":"hi"}"#
+    for value in [
+        "null", "\"\"", "\"not-a-time\"", "\"2026-02-30T00:00:00Z\"",
+        "1760434215", "true", r#"{"until":"2026-10-14T09:30:15Z"}"#, r#"["2026-10-14T09:30:15Z"]"#,
+    ] {
+        let message = std.json.decode<Message>(data.replace("VALUE", value))?
+        assert message.content == "hi" && message.author_name() == "Ali"
+        let .Some(member) = message.member else { assert false; return }
+        assert member.unusual_dm_activity_until().is_none() && member.roles[0].value == 7
+    }
+    assert (try std.json.decode<Member>(r#"{"roles":true,"unusual_dm_activity_until":false}"#)).is_err()
+}
