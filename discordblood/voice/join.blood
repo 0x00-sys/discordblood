@@ -50,7 +50,7 @@ priv fn expire_voice_joins(mut q: GatewayRequests, now: u64) {
         true
     }
     q.voice_deadline = next
-    q.pending.retain { item => !(item.kind is .Voice(_)) || q.joins.contains(item.guild) }
+    q.pending.retain { item => !(item.kind is .VoiceJoin(_)) || q.joins.contains(item.guild) }
 }
 
 /// Both updates must arrive within 11 seconds of queueing. A fresh READY clears sent joins on that shard.
@@ -70,7 +70,7 @@ pub fn Bot.request_voice_join(b: Bot, r: VoiceJoinRequest) needs { std.sys.Clock
         q.voice_deadline = std.num.min(q.voice_deadline, deadline)
         q.voice_generation = q.voice_generation.wrapping_add(1)
         q.joins.insert(r.guild_id, VoiceJoin { channel_id: r.channel_id, deadline })
-        q.pending.push(GatewayQuery { guild: r.guild_id, kind: .Voice(q.voice_generation), frame: frame.clone() })
+        q.pending.push(GatewayQuery { guild: r.guild_id, kind: .VoiceJoin(q.voice_generation), frame: frame.clone() })
         .None
     }
     if problem is .Some(reason) { fail Error { reason: reason.clone() } }

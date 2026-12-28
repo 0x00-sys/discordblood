@@ -1,0 +1,26 @@
+namespace discordblood
+
+/// Queues a disconnect and cancels the guild's join. Close any VoiceGateway you opened separately.
+pub fn Bot.request_voice_leave(b: Bot, guild: Id) needs { std.sys.Clock } fails { Error } {
+    if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
+    if guild.value == 0 { fail Error { reason: "expected a guild" } }
+    let accepted = b.requests.with { mut q =>
+        expire_voice_joins(mut q, std.sys.Clock.now())
+        let queued = false
+        q.pending.retain { item =>
+            if item.guild != guild { return true }
+            if item.kind is .VoiceLeave(_) { queued = true }
+            !(item.kind is .VoiceJoin(_))
+        }
+        if !queued && q.pending.len() >= b.options.queue { return false }
+        let _ = q.joins.remove(guild)
+        // Even a queued join may already be in the shard's hands.
+        if !queued {
+            q.voice_generation = q.voice_generation.wrapping_add(1)
+            let frame = "{\"op\":4,\"d\":{\"guild_id\":\"$guild\",\"channel_id\":null,\"self_mute\":true,\"self_deaf\":true}}"
+            q.pending.push(GatewayQuery { guild, kind: .VoiceLeave(q.voice_generation), frame })
+        }
+        true
+    }
+    if !accepted { fail Error { reason: "voice leave queue full" } }
+}
