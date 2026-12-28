@@ -44,7 +44,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Webhook messages
 - [x] Emojis
 - [x] Stickers
-- [ ] Soundboard
+- [x] Soundboard
 - [x] Scheduled events
 - [ ] Stages
 - [ ] Auto moderation
