@@ -1,0 +1,22 @@
+namespace commands
+
+test "created replies privately only to the registered command in the test server" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(.empty()) } {
+        let bot = discordblood.Bot.new("test", discordblood.Options { intents: 0 })
+        defer bot.close()
+        http.ClientStubCtrl.on_post("/api/v10/interactions/1/fake/callback", 204, "")
+        let guild = discordblood.Id { value: 3 }
+        let id = discordblood.Id { value: 4 }
+        let event = discordblood.Event { shard: 0, name: "INTERACTION_CREATE", json: r#"{
+            "id":"1","application_id":"2","guild_id":"3","type":2,"token":"fake",
+            "data":{"id":"4","type":1,"name":"created","options":[{"type":6,"name":"user","value":"4194304000"}]}
+        }"# }
+        answer(bot, event, id, id)
+        answer(bot, event, guild, guild)
+        assert http.ClientStubCtrl.request_count() == 0
+        answer(bot, event, guild, id)
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1
+        assert requests[0].body is .Json { data } && data.contains("<t:1420070401:D>") && data.contains(r#""flags":64"#)
+    }
+}

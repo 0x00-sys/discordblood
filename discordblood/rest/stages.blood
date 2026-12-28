@@ -1,0 +1,57 @@
+namespace discordblood
+
+/// Discord has deprecated public stages.
+pub const STAGE_PRIVACY_PUBLIC: u64 = 1
+pub const STAGE_PRIVACY_GUILD_ONLY: u64 = 2
+
+@derive(std.Json)
+pub struct StageInstance {
+    pub id: Id,
+    pub guild_id: Id,
+    pub channel_id: Id,
+    pub topic: str,
+    pub privacy_level: u64,
+    pub discoverable_disabled: bool = false,
+    pub guild_scheduled_event_id: Option<Id> = .None,
+}
+
+@derive(std.Json)
+pub struct StageInstanceCreate {
+    pub channel_id: Id,
+    pub topic: str,
+    @std.Json(omit_empty) pub privacy_level: Option<u64> = .None,
+    /// Notifies @everyone if the bot has permission.
+    @std.Json(omit_empty) pub send_start_notification: Option<bool> = .None,
+    @std.Json(omit_empty) pub guild_scheduled_event_id: Option<Id> = .None,
+}
+
+@derive(std.Json)
+pub struct StageInstanceEdit {
+    @std.Json(omit_empty) pub topic: Option<str> = .None,
+    @std.Json(omit_empty) pub privacy_level: Option<u64> = .None,
+}
+
+priv fn check_stage_topic(topic: str) fails { Error } {
+    if topic.is_empty() || topic.char_count() > 120 { fail Error { reason: "a stage topic needs 1 to 120 characters" } }
+}
+
+pub fn Bot.create_stage_instance(b: Bot, data: StageInstanceCreate) -> StageInstance needs { Io } fails { Error } {
+    check_stage_topic(data.topic)?
+    b.request(.Post, "/stage-instances", "POST /stage-instances", std.json.encode(data))?.decode<StageInstance>()?
+}
+
+pub fn Bot.stage_instance(b: Bot, channel: Id) -> StageInstance needs { Io } fails { Error } {
+    let path = "/stage-instances/$channel"
+    b.request(.Get, path, "GET $path", "")?.decode<StageInstance>()?
+}
+
+pub fn Bot.edit_stage_instance(b: Bot, channel: Id, edit: StageInstanceEdit) -> StageInstance needs { Io } fails { Error } {
+    if edit.topic is .Some(topic) { check_stage_topic(topic)? }
+    let path = "/stage-instances/$channel"
+    b.request(.Patch, path, "PATCH $path", std.json.encode(edit))?.decode<StageInstance>()?
+}
+
+pub fn Bot.delete_stage_instance(b: Bot, channel: Id) needs { Io } fails { Error } {
+    let path = "/stage-instances/$channel"
+    let _ = b.request(.Delete, path, "DELETE $path", "")?
+}

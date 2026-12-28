@@ -1,0 +1,38 @@
+namespace commands
+
+pub fn main() -> u8 { provide { http.Client.Host } { run() } }
+
+fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
+    let token = std.sys.Env.var("DISCORD_TOKEN") ?? ""
+    if token.is_empty() { std.sys.Stdio.eprintln("Set DISCORD_TOKEN."); return 1 }
+    let bot = discordblood.Bot.new(token, discordblood.Options { intents: 0 })
+    defer bot.close()
+    try {
+        let guild = discordblood.Id.parse(std.sys.Env.var("DISCORD_GUILD_ID") ?? "")?
+        let app = bot.current_application()?
+        let saved = bot.register_command(app.id, .Some(guild), discordblood.Command {
+            name: "created", description: "Show when a Discord account was created",
+            options: [discordblood.CommandOption {
+                kind: discordblood.OPTION_USER, name: "user", description: "Account to check", required: .Some(true),
+            }],
+        })?
+        bot.run { event => answer(bot, event, guild, saved.id) }?
+        0
+    } catch { e => { std.sys.Stdio.eprintln(e.reason); 1 } }
+}
+
+fn answer(bot: discordblood.Bot, event: discordblood.Event, guild: discordblood.Id, id: discordblood.Id)
+    needs { discordblood.Io, std.sys.Stdio } {
+    try {
+        let .Some(i) = event.interaction_create()? else { return }
+        if i.guild_id != .Some(guild) || i.kind != 2 { return }
+        let .Some(command) = i.command else { return }
+        if command.id != id { return }
+        let .Some(option) = command.option("user") else { return }
+        let .User(user) = option.value()? else { return }
+        bot.respond(i, discordblood.MessageSend {
+            content: "Account created on <t:${user.created_at_ms() / 1000}:D>.",
+            flags: .Some(discordblood.MESSAGE_EPHEMERAL),
+        })?
+    } catch { e => std.sys.Stdio.eprintln(e.reason) }
+}

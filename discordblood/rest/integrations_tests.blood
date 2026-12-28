@@ -1,0 +1,74 @@
+namespace discordblood
+
+test "guild integrations keep external account IDs, optional fields and unknown kinds" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/integrations", 200, r#"[
+            {"id":"20","name":"Live","type":"twitch","enabled":true,"syncing":false,"role_id":"30",
+             "enable_emoticons":true,"expire_behavior":0,"expire_grace_period":7,"user":{"id":"40"},
+             "account":{"id":"external-id","name":"Sam"},"synced_at":"2026-01-01T00:00:00Z",
+             "subscriber_count":0,"revoked":false},
+            {"id":"21","name":"Helper","type":"discord","enabled":true,"account":{"id":"50","name":"Helper"},
+             "application":{"id":"50","name":"Helper","icon":null,"description":"Support","bot":{"id":"51","bot":true}},
+             "scopes":["bot","future.scope"]},
+            {"id":"22","name":"New","type":"future","enabled":false,"account":{"id":"abc","name":"New"},
+             "expire_behavior":99,"extra":true}
+        ]"#)
+        let items = b.integrations(Id { value: 10 })?
+        assert items.len() == 3
+        let live = items[0]
+        assert live.id.value == 20 && live.name == "Live" && live.kind == "twitch" && live.enabled
+        assert live.account.id == "external-id" && live.account.name == "Sam"
+        assert live.syncing == .Some(false) && live.role_id == .Some(Id { value: 30 })
+        assert live.enable_emoticons == .Some(true) && live.user is .Some(user) && user.id.value == 40
+        assert live.expire_behavior == .Some(INTEGRATION_EXPIRE_REMOVE_ROLE) && live.expire_grace_period == .Some(7)
+        assert live.synced_at == .Some("2026-01-01T00:00:00Z") && live.subscriber_count == .Some(0)
+        assert live.revoked == .Some(false) && live.application.is_none() && live.scopes.is_none()
+        let app = items[1]
+        assert app.user.is_none() && app.syncing.is_none() && app.subscriber_count.is_none()
+        assert app.application is .Some(a) && a.id.value == 50 && a.icon.is_none() && a.description == "Support" &&
+            a.bot is .Some(bot) && bot.id.value == 51 && bot.bot
+        assert app.scopes is .Some(scopes) && scopes == ["bot", "future.scope"]
+        assert items[2].kind == "future" && !items[2].enabled && items[2].expire_behavior == .Some(99)
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1 && seen[0].body.is_empty() && seen[0].headers.get("authorization") == .Some("Bot test")
+        assert b.limits.with { mut l => l.buckets.contains("GET /guilds/10/integrations") }
+    }
+}
+
+test "integration deletion shares a route within each guild and accepts empty replies" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        http.ClientStubCtrl.on_delete("/api/v10/guilds/10/integrations/20", 204, "")
+        http.ClientStubCtrl.on_delete("/api/v10/guilds/10/integrations/21", 404, r#"{"code":10005,"message":"private"}"#)
+        http.ClientStubCtrl.on_delete("/api/v10/guilds/11/integrations/22", 204, "")
+        b.delete_integration(guild, Id { value: 20 })?
+        assert (try b.delete_integration(guild, Id { value: 21 })) is .Err(Error { reason: "Discord returned HTTP 404 (code 10005)" })
+        b.delete_integration(Id { value: 11 }, Id { value: 22 })?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3
+        for request in seen {
+            assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bot test")
+        }
+        assert b.limits.with { mut l =>
+            l.buckets.len() == 2 && l.buckets.contains("DELETE /guilds/10/integrations/:integration") &&
+                l.buckets.contains("DELETE /guilds/11/integrations/:integration")
+        }
+    }
+}
+
+test "integration lists distinguish empty results from private error responses" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/integrations", 200, "[]")
+        http.ClientStubCtrl.on_get("/api/v10/guilds/11/integrations", 200, r#"[{"id":"private"}]"#)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/12/integrations", 403, r#"{"code":50013,"message":"private"}"#)
+        assert b.integrations(Id { value: 10 })?.is_empty()
+        assert (try b.integrations(Id { value: 11 })) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.integrations(Id { value: 12 })) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+    }
+}

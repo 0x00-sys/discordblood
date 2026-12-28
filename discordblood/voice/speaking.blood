@@ -1,0 +1,63 @@
+namespace discordblood
+
+pub const SPEAKING_MICROPHONE: u32 = 1 << 0
+pub const SPEAKING_SOUNDSHARE: u32 = 1 << 1
+pub const SPEAKING_PRIORITY: u32 = 1 << 2
+
+@derive(Copy)
+priv enum SpeakingState { Idle, Announced, Streaming { silence_left: u8 } }
+
+/// One outbound stream. Start fresh on each Voice Gateway connection.
+@derive(Copy)
+pub struct VoiceSpeakingSender {
+    ssrc: u32,
+    priv flags: u32 = SPEAKING_MICROPHONE,
+    state: SpeakingState = .Idle,
+    pending: SpeakingState = .Idle,
+}
+
+@derive(Eq, Show)
+pub enum VoiceSpeakingStep {
+    Nothing,
+    Send(str),
+    Audio,
+    Silence([u8; 3]),
+}
+
+pub fn VoiceSpeakingSender.new(ssrc: u32) -> VoiceSpeakingSender {
+    VoiceSpeakingSender { ssrc }
+}
+
+/// Combine SPEAKING_* flags with |. Zero is reserved for stopping.
+pub fn VoiceSpeakingSender.with_flags(ssrc: u32, flags: u32) -> VoiceSpeakingSender fails { Error } {
+    let allowed = SPEAKING_MICROPHONE | SPEAKING_SOUNDSHARE | SPEAKING_PRIORITY
+    if flags == 0 || (flags & ~allowed) != 0 { fail Error { reason: "invalid voice speaking flags" } }
+    VoiceSpeakingSender { ssrc, flags }
+}
+
+/// Send gateway updates immediately. Only Audio consumes queued input. Pace Audio and Silence on the same secure transport.
+pub fn VoiceSpeakingSender.next(mut s: VoiceSpeakingSender, audio_ready: bool) -> VoiceSpeakingStep {
+    if s.state is .Idle {
+        if !audio_ready {
+            s.pending = .Idle
+            return .Nothing
+        }
+        s.pending = .Announced
+        return .Send("{\"op\":5,\"d\":{\"speaking\":${s.flags},\"delay\":0,\"ssrc\":${s.ssrc}}}")
+    }
+    if audio_ready && !(s.state is .Streaming { silence_left: 0 }) {
+        s.pending = .Streaming { silence_left: 5 }
+        return .Audio
+    }
+    if s.state is .Streaming { silence_left } && silence_left > 0 {
+        s.pending = .Streaming { silence_left: silence_left - 1 }
+        return .Silence([0xf8, 0xff, 0xfe])
+    }
+    s.pending = .Idle
+    .Send("{\"op\":5,\"d\":{\"speaking\":0,\"delay\":0,\"ssrc\":${s.ssrc}}}")
+}
+
+/// Call only after the most recent step succeeds. Retry a failed write with next.
+pub fn VoiceSpeakingSender.sent(mut s: VoiceSpeakingSender) {
+    s.state = s.pending
+}

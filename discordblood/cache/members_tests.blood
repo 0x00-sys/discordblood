@@ -1,0 +1,81 @@
+namespace discordblood
+
+test "evicting a user never rolls back the name on surviving memberships" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 3 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    cache_event(b, Event { shard: 0, name: "GUILD_MEMBERS_CHUNK", json: r#"{"guild_id":"3","members":[{"user":{"id":"7","username":"old"},"nick":"One","roles":["5"]}],"chunk_index":0,"chunk_count":1}"# })
+    let .Some(before) = b.cached_member(guild, user) else { assert false; return }
+    cache_event(b, Event { shard: 1, name: "GUILD_MEMBERS_CHUNK", json: r#"{"guild_id":"4","members":[{"user":{"id":"7","username":"new"},"nick":"Two"}],"chunk_index":0,"chunk_count":1}"# })
+    assert b.cached_member(guild, user) is .Some(m) && m.user is .Some(u) && u.username == "new"
+    remember(b, 10)
+    assert b.cached_user(user).is_none()
+    let .Some(after) = b.cached_member(guild, user) else { assert false; return }
+    assert after.user is .Some(u) && u.username == "new"
+    assert after.nick == .Some("One") && after.roles == [Id { value: 5 }]
+    assert before.user is .Some(u) && u.username == "old"
+    assert b.cache.with({ mut c => c.entries.len() }) == 3
+    remember(b, 11)
+    assert b.cached_member(Id { value: 4 }, user) is .Some(m) && m.nick == .Some("Two")
+    remember(b, 12)
+    assert b.cache.with({ mut c => c.member_users.is_empty() })
+}
+
+test "guild members share users but keep separate roles and nicknames across guilds" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let other = Id { value: 4 }
+    let user = Id { value: 7 }
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"3","member_count":1,"members":[{"user":{"id":"7","username":"old"},"nick":"One","pending":true,"roles":["5"]}]}"# })
+    let .Some(before) = b.cached_member(guild, user) else { assert false; return }
+    assert before.guild_id == .Some(guild) && before.pending && before.display_name() == "One"
+    cache_event(b, Event { shard: 1, name: "GUILD_MEMBERS_CHUNK", json: r#"{"guild_id":"4","chunk_index":0,"chunk_count":1,"members":[{"user":{"id":"7","username":"new"},"nick":"Two","roles":[]}]}"# })
+    assert b.cached_user(user) is .Some(u) && u.username == "new"
+    assert b.cached_member(other, user) is .Some(m) && m.guild_id == .Some(other) && m.display_name() == "Two"
+    cache_event(b, Event { shard: 0, name: "GUILD_MEMBER_UPDATE", json: r#"{"guild_id":"3","user":{"id":"7","username":"new"},"nick":null,"roles":[]}"# })
+    let .Some(after) = b.cached_member(guild, user) else { assert false; return }
+    assert after.pending && after.nick.is_none() && after.roles.is_empty() && after.display_name() == "new"
+    assert before.roles.len() == 1 && before.display_name() == "One"
+    cache_event(b, Event { shard: 0, name: "GUILD_MEMBER_REMOVE", json: r#"{"guild_id":"3","user":{"id":"7"}}"# })
+    assert b.cached_member(guild, user).is_none() && b.cached_member(other, user).is_some()
+    assert b.cached_guild(guild) is .Some(g) && g.member_count == .Some(0)
+}
+
+test "duplicate joins refresh the member without double counting" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })
+    defer b.close()
+    remember_guild(b)
+    let event = Event { shard: 0, name: "GUILD_MEMBER_ADD", json: r#"{"guild_id":"3","user":{"id":"7"},"pending":true}"# }
+    cache_event(b, event)
+    cache_event(b, event)
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    assert b.cached_guild(guild) is .Some(g) && g.member_count == .Some(6)
+    cache_event(b, Event { shard: 0, name: "GUILD_MEMBER_UPDATE", json: r#"{"guild_id":"3","user":{"id":"7"},"pending":false}"# })
+    assert b.cached_member(guild, user) is .Some(m) && !m.pending
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"3"}"# })
+    assert b.cached_member(guild, user).is_none()
+    assert b.cached_user(user).is_some()
+}
+
+test "member chunks obey the global limit and ready clears only its own shard" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    cache_event(b, Event { shard: 0, name: "GUILD_MEMBERS_CHUNK", json: r#"{"guild_id":"3","members":[{"user":{"id":"6"}},{"user":{"id":"7","username":"Pat"}}],"chunk_count":1,"chunk_index":0}"# })
+    assert b.cached_member(guild, Id { value: 6 }).is_none()
+    assert b.cached_user(user).is_some() && b.cached_member(guild, user).is_some()
+    cache_event(b, Event { shard: 1, name: "READY", json: r#"{"user":{"id":"9","username":"bot"}}"# })
+    assert b.cached_user(user).is_none()
+    assert b.cached_member(guild, user) is .Some(m) && m.display_name() == "Pat"
+    let bot = Id { value: 9 }
+    assert b.cached_user(bot) is .Some(u) && u.username == "bot"
+    cache_event(b, Event { shard: 1, name: "USER_UPDATE", json: r#"{"id":"9","username":"renamed"}"# })
+    cache_event(b, Event { shard: 0, name: "READY", json: r#"{"user":{"id":"9","username":"renamed"}}"# })
+    assert b.cached_user(bot) is .Some(u) && u.username == "renamed"
+    assert b.cached_member(guild, user).is_none()
+    assert b.cache.with({ mut c => c.entries.len() }) == 1
+}

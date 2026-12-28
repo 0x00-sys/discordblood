@@ -1,0 +1,9 @@
+namespace discordblood
+
+pub fn Bot.user(b: Bot, user: Id) -> User needs { Io } fails { Error } {
+    b.request(.Get, "/users/$user", "GET /users/:user", "")?.decode<User>()?
+}
+
+pub fn Bot.current_user(b: Bot) -> User needs { Io } fails { Error } {
+    b.request(.Get, "/users/@me", "GET /users/:user", "")?.decode<User>()?
+}
