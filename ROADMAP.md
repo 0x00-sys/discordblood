@@ -239,6 +239,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Optional message cache, off by default, with a size limit and partial updates
 - [x] Servers, channels, threads and roles within the same cache limit
 - [x] Users, members and member chunks within the same cache limit
+- [x] Keep the latest user details on surviving memberships after eviction
 
 ## Voice
 
