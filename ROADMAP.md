@@ -220,7 +220,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Discover the Gateway URL without a bot token
 - [x] Send raw request bodies with an explicit content type
 - [x] Expose HTTP status, Discord code and retry delay as typed error fields
-- [ ] Cancel individual requests during rate limit waits, retries and HTTP calls
+- [x] Cancel individual requests during rate limit waits, retries and HTTP calls
 - [x] Set response size limits per request and report oversized replies separately
 - [x] Set retry limits per request and allow callers to opt out of 429 retries
 - [x] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
