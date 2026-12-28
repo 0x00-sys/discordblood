@@ -1,0 +1,56 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct UserRoleConnection {
+    pub platform_name: Option<str> = .None,
+    pub platform_username: Option<str> = .None,
+    pub metadata: Option<Map<str, str>> = .None,
+}
+
+@derive(std.Json)
+pub struct UserRoleConnectionEdit {
+    @std.Json(omit_empty) pub platform_name: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub platform_username: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub metadata: std.FieldPatch<Map<str, str>> = .Unchanged,
+}
+
+priv fn user_role_connection_request(
+    b: Bot, app: Id, token: std.Redacted<str>, method: http.Method, json: str = "",
+) -> Reply needs { Io } fails { Error } {
+    let path = "/users/@me/applications/$app/role-connection"
+    let route = "${http.method_name(method)} /users/@me/applications/:app/role-connection"
+    bearer_request(b, token, method, path, route, json)?
+}
+
+/// Pass the user's OAuth2 access token with the role_connections.write scope, without the Bearer prefix.
+pub fn Bot.current_user_role_connection(
+    b: Bot, app: Id, token: std.Redacted<str>,
+) -> UserRoleConnection needs { Io } fails { Error } {
+    user_role_connection_request(b, app, token, .Get)?.decode<UserRoleConnection>()?
+}
+
+pub fn Bot.edit_current_user_role_connection(
+    b: Bot, app: Id, token: std.Redacted<str>, edit: UserRoleConnectionEdit,
+) -> UserRoleConnection needs { Io } fails { Error } {
+    if edit.platform_name is .Set(name) && name.char_count() > 50 {
+        fail Error { reason: "a platform name allows at most 50 characters" }
+    }
+    if edit.platform_username is .Set(user) && user.char_count() > 100 {
+        fail Error { reason: "a platform username allows at most 100 characters" }
+    }
+    if edit.metadata is .Set(fields) {
+        if fields.len() > 5 { fail Error { reason: "a role connection allows at most 5 metadata fields" } }
+        for value in fields.values_view() {
+            if value.is_empty() || value.char_count() > 100 {
+                fail Error { reason: "a role connection metadata value needs 1 to 100 characters" }
+            }
+        }
+    }
+    user_role_connection_request(b, app, token, .Put, std.json.encode(edit))?.decode<UserRoleConnection>()?
+}
+
+pub fn Bot.delete_current_user_role_connection(
+    b: Bot, app: Id, token: std.Redacted<str>,
+) needs { Io } fails { Error } {
+    let _ = user_role_connection_request(b, app, token, .Delete)?
+}

@@ -1,0 +1,51 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct ApplicationIdentity {
+    pub user_id: Id,
+    pub provider_type: str,
+    @std.Json(omit_empty) pub provider_id: str = "",
+    pub provider_issued_user_id: str,
+}
+
+@derive(std.Json)
+priv struct ApplicationIdentities { identities: Vec<ApplicationIdentity> }
+
+@derive(std.Json)
+priv struct IdentityDelete { @std.Json(omit_empty) provider_id: str }
+
+pub fn Bot.user_application_identities(b: Bot, user: Id, app: Id) -> Vec<ApplicationIdentity> needs { Io } fails { Error } {
+    let path = "/users/$user/application-identities/$app"
+    let reply = b.request(.Get, path, "GET /users/:user/application-identities/:app", "")?
+    reply.decode<ApplicationIdentities>()?.identities
+}
+
+priv fn external_identity_path(provider_type: str, provider_issued_user_id: str) -> str {
+    let path = ""
+    std.url.encode_component(mut path, provider_type)
+    path.push("/")
+    std.url.encode_component(mut path, provider_issued_user_id)
+    path
+}
+
+pub fn Bot.application_identities(
+    b: Bot, app: Id, provider_type: str, provider_issued_user_id: str, provider_id: str = "",
+) -> Vec<ApplicationIdentity> needs { Io } fails { Error } {
+    let external = external_identity_path(provider_type, provider_issued_user_id)
+    let path = "/applications/$app/application-identities/$external"
+    if !provider_id.is_empty() {
+        path.push("?provider_id=")
+        std.url.encode_component(mut path, provider_id)
+    }
+    let reply = b.request(.Get, path, "GET /applications/:app/application-identities/:provider/:external", "")?
+    reply.decode<ApplicationIdentities>()?.identities
+}
+
+/// Deleting an identity also deletes its profile data.
+pub fn Bot.delete_application_identity(b: Bot, app: Id, identity: ApplicationIdentity) needs { Io } fails { Error } {
+    let external = external_identity_path(identity.provider_type, identity.provider_issued_user_id)
+    let path = "/users/${identity.user_id}/application-identities/$app/$external/delete"
+    let body = IdentityDelete { provider_id: identity.provider_id.clone() }
+    let route = "POST /users/:user/application-identities/:app/:provider/:external/delete"
+    let _ = b.request(.Post, path, route, std.json.encode(body))?
+}
