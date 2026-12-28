@@ -13,13 +13,43 @@ test "reaction paths escape the emoji once and distinguish self, user, one emoji
         http.ClientStubCtrl.on_delete("$path/hello%3A3", 204, "")
         http.ClientStubCtrl.on_delete(path, 204, "")
         b.add_reaction(channel, message, "hello:3")?
-        b.remove_reaction(channel, message, "hello:3", .None)?
-        b.remove_reaction(channel, message, "hello:3", .Some(Id { value: 4 }))?
-        b.clear_emoji_reactions(channel, message, "hello:3")?
+        b.remove_reaction(channel, message, "hello%3A3", .None)?
+        b.remove_reaction(channel, message, "hello%3a3", .Some(Id { value: 4 }))?
+        b.clear_emoji_reactions(channel, message, "%68ello:%33")?
         b.clear_reactions(channel, message)?
         assert http.ClientStubCtrl.request_count() == 5
         assert b.limits.with({ mut l => l.buckets.len() == 4 })
-        assert reaction_path(channel, message, "#\u{fe0f}\u{20e3}").ends_with("/%23%EF%B8%8F%E2%83%A3")
+    }
+}
+
+test "raw, percent-encoded and mixed reactions send the same emoji segment" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 1 }
+        let base = "/api/v10/channels/1/messages/1/reactions"
+        http.ClientStubCtrl.on(.Put, .Target { target: "$base/%23%EF%B8%8F%E2%83%A3/@me" }, 204, "")
+        for emoji in ["#\u{fe0f}\u{20e3}", "%23%EF%B8%8F%E2%83%A3", "%23\u{fe0f}%e2%83%a3"] {
+            b.add_reaction(id, id, emoji)?
+        }
+        http.ClientStubCtrl.on(.Put, .Target { target: "$base/%F0%9F%91%8D/@me" }, 204, "")
+        for emoji in ["\u{1f44d}", "%f0%9f%91%8d"] { b.add_reaction(id, id, emoji)? }
+        assert http.ClientStubCtrl.request_count() == 5
+    }
+}
+
+test "invalid reaction emoji never reach the HTTP client" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 1 }
+        for emoji in [
+            "", "..", "a/b", "%", "%2", "%zz", "%FF", "hello%3A3%", "%25", "hello%253A3", "%252F",
+            "%2e", ".%2E", "%2e%2e", "..%2fchannels%2f9", "a%2Fb", "%5c", "%3F", "%00", "%0A", "%EF%BC%8F",
+        ] {
+            assert (try b.clear_emoji_reactions(id, id, emoji)) is .Err(Error { reason: "invalid Discord API path" })
+        }
+        assert http.ClientStubCtrl.request_count() == 0
     }
 }
 
@@ -31,12 +61,11 @@ test "normal and burst reaction pages share the channel bucket" {
         let base = "/api/v10/channels/1/messages"
         http.ClientStubCtrl.on(.Get, .Target { target: "$base/1/reactions/wave%3A2?type=0&limit=25" }, 200, "[]")
         http.ClientStubCtrl.on(.Get, .Target { target: "$base/2/reactions/hi%3A3?type=1&limit=100&after=1" }, 200, r#"[{"id":"9"}]"#)
-        assert b.reaction_users(id, id, "wave:2", ReactionPage {})?.is_empty()
+        assert b.reaction_users(id, id, "wave%3A2", ReactionPage {})?.is_empty()
         let page = ReactionPage { burst: true, limit: 100, after: .Some(id) }
         assert b.reaction_users(id, Id { value: 2 }, "hi:3", page)?[0].id.value == 9
         assert b.limits.with({ mut l => l.buckets.len() == 1 })
         for limit in [0u64, 101] { assert (try b.reaction_users(id, id, "hi:3", ReactionPage { limit })).is_err() }
-        for emoji in ["", "..", "a/b"] { assert (try b.clear_emoji_reactions(id, id, emoji)).is_err() }
         assert http.ClientStubCtrl.request_count() == 2
     }
 }

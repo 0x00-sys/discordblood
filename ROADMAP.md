@@ -169,7 +169,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Add and remove invite target users individually and in bulk
 - [ ] Create invites with a CSV target list and reject conflicting inline IDs
 - [ ] Download or replace an invite's target list and check import status
-- [ ] Accept raw and percent-encoded reaction emoji without double encoding
+- [x] Accept raw and percent-encoded reaction emoji without double encoding
 - [ ] Set bot-wide allowed mentions and preserve explicit message overrides
 - [ ] Keep or remove attachments on edits without uploading a file
 - [ ] Send and edit webhook messages with files
