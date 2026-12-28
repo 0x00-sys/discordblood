@@ -1,0 +1,91 @@
+namespace discordblood
+
+pub fn Bot.cached_scheduled_event(b: Bot, id: Id) -> Option<ScheduledEvent> {
+    cached<ScheduledEvent>(b, .ScheduledEvent(id))
+}
+
+priv fn scheduled_guild_shard(c: Cache, guild: Id) -> Option<u64> {
+    if guild_cache_shard(c, guild) is .Some(shard) { return .Some(shard) }
+    if !c.guild_sizes.contains(guild) { return .None }
+    let owner: Option<u64> = .None
+    c.entries.for_each { key, item =>
+        if key is .ScheduledEvent(_) && item.guild == .Some(guild) { owner = .Some(item.shard) }
+    }
+    owner
+}
+
+priv fn valid_event_channel(c: Cache, event: ScheduledEvent, shard: Option<u64>) -> bool {
+    let .Some(id) = event.channel_id else { return true }
+    if id.value == 0 { return false }
+    let .Some(ch) = c.entries.get_view(.Channel(id)) else { return true }
+    ch.guild == .Some(event.guild_id) && (shard ?? ch.shard) == ch.shard
+}
+
+priv fn prepare_scheduled_events(c: Cache, e: Event, guild: Id, mut events: Vec<ScheduledEvent>) -> bool fails { std.json.Bad } {
+    let ids = Set.new<Id>()
+    let updating = e.name == "GUILD_UPDATE"
+    for event in mut events {
+        if guild.value == 0 || event.guild_id != guild || event.id.value == 0 || !ids.insert(event.id) { return false }
+        if !valid_event_channel(c, event, if updating { .Some(e.shard) } else { .None }) { return false }
+        if c.entries.get_view(.ScheduledEvent(event.id)) is .Some(old) {
+            if old.guild != .Some(guild) || (updating && old.shard != e.shard) { return false }
+            if updating && event.user_count.is_none() {
+                event.user_count = std.json.decode<ScheduledEvent>(old.json)?.user_count
+            }
+        }
+    }
+    true
+}
+
+priv fn cache_scheduled(mut c: Cache, shard: u64, event: ScheduledEvent) {
+    cache_put(mut c, .ScheduledEvent(event.id), Record {
+        shard, guild: .Some(event.guild_id), channel: .None, json: std.json.encode(event),
+    })
+}
+
+@derive(Copy, std.Json)
+priv struct ScheduledChange {
+    id: Id,
+    guild_id: Id,
+    user_count: std.FieldPatch<u64> = .Unchanged,
+}
+
+priv fn cache_scheduled_event(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let change = std.json.decode<ScheduledChange>(e.json)?
+    if change.id.value == 0 || change.guild_id.value == 0 || change.user_count is .Clear { return }
+    let key = CacheKey.ScheduledEvent(change.id)
+    let event = if c.entries.get_view(key) is .Some(old) {
+        if old.shard != e.shard || old.guild != .Some(change.guild_id) { return }
+        if e.name == "GUILD_SCHEDULED_EVENT_DELETE" { cache_remove(mut c, key); return }
+        if e.name == "GUILD_SCHEDULED_EVENT_UPDATE" { std.json.decode<ScheduledEvent>(merge_fields(old.json, e.json)?)? }
+        else { std.json.decode<ScheduledEvent>(e.json)? }
+    } else {
+        if e.name == "GUILD_SCHEDULED_EVENT_DELETE" || scheduled_guild_shard(c, change.guild_id) != .Some(e.shard) { return }
+        std.json.decode<ScheduledEvent>(e.json)?
+    }
+    if valid_event_channel(c, event, .Some(e.shard)) { cache_scheduled(mut c, e.shard, event) }
+}
+
+@derive(Copy, std.Json)
+priv struct ScheduledAttendance {
+    guild_scheduled_event_id: Id,
+    guild_id: Id,
+    user_id: Id,
+}
+
+priv fn cache_attendance(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let change = std.json.decode<ScheduledAttendance>(e.json)?
+    if change.user_id.value == 0 { return }
+    let .Some(old) = c.entries.get_view(.ScheduledEvent(change.guild_scheduled_event_id)) else { return }
+    if old.shard != e.shard || old.guild != .Some(change.guild_id) { return }
+    let event = std.json.decode<ScheduledEvent>(old.json)?
+    let count = event.user_count ?? 0
+    if e.name == "GUILD_SCHEDULED_EVENT_USER_ADD" {
+        if count == std.u64.MAX { return }
+        event.user_count = .Some(count + 1)
+    } else {
+        if count == 0 { return }
+        event.user_count = .Some(count - 1)
+    }
+    cache_scheduled(mut c, e.shard, event)
+}

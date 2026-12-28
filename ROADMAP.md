@@ -53,7 +53,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Refresh cached emoji and sticker lists from server events
 - [ ] Track soundboard changes and full list replacements
 - [x] Track stage instances from server creation through deletion
-- [ ] Track scheduled events and preserve attendance counts across partial updates
+- [x] Track scheduled events and preserve attendance counts across partial updates
 - [x] Decode typing events with the channel and user
 - [x] Decode ban and unban events
 - [x] Decode invite creation and deletion
