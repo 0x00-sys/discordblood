@@ -1,0 +1,109 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct MemberAdd {
+    @std.Json(omit_empty) pub nick: Option<str> = .None,
+    @std.Json(omit_empty) pub roles: Option<Vec<Id>> = .None,
+    @std.Json(omit_empty) pub mute: Option<bool> = .None,
+    @std.Json(omit_empty) pub deaf: Option<bool> = .None,
+}
+
+@derive(std.Json)
+priv struct MemberJoin {
+    access_token: str,
+    @std.Json(flatten: true) data: MemberAdd,
+}
+
+@derive(std.Json)
+pub struct MemberEdit {
+    @std.Json(omit_empty) pub nick: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub roles: std.FieldPatch<Vec<Id>> = .Unchanged,
+    @std.Json(omit_empty) pub mute: std.FieldPatch<bool> = .Unchanged,
+    @std.Json(omit_empty) pub deaf: std.FieldPatch<bool> = .Unchanged,
+    /// .Clear disconnects the member from voice.
+    @std.Json(omit_empty) pub channel_id: std.FieldPatch<Id> = .Unchanged,
+    /// ISO 8601 timestamp. .Clear removes the timeout.
+    @std.Json(omit_empty) pub communication_disabled_until: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub flags: std.FieldPatch<u64> = .Unchanged,
+}
+
+@derive(std.Json)
+pub struct CurrentMemberEdit {
+    @std.Json(omit_empty) pub nick: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub banner: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub avatar: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub bio: std.FieldPatch<str> = .Unchanged,
+}
+
+pub fn Bot.member(b: Bot, guild: Id, user: Id) -> Member needs { Io } fails { Error } {
+    let path = "/guilds/$guild/members"
+    b.request(.Get, "$path/$user", "GET $path/:user", "")?.decode_member(guild)?
+}
+
+/// Requires the Guild Members intent. A limit of 0 uses Discord's default of 1.
+pub fn Bot.members(b: Bot, guild: Id, after: Option<Id>, limit: u64) -> Vec<Member> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/members"
+    let query = if after is .Some(id) { "?after=$id" } else { "" }
+    member_limit(mut query, limit)?
+    b.request(.Get, "$path$query", "GET $path", "")?.decode_members(guild)?
+}
+
+/// Matches the start of a username or nickname. A limit of 0 uses Discord's default of 1.
+pub fn Bot.search_members(b: Bot, guild: Id, query: str, limit: u64) -> Vec<Member> needs { Io } fails { Error } {
+    if query.is_empty() { fail Error { reason: "empty member search" } }
+    let path = "/guilds/$guild/members/search"
+    let params = "?query="
+    std.url.encode_component(mut params, query)
+    member_limit(mut params, limit)?
+    b.request(.Get, "$path$params", "GET $path", "")?.decode_members(guild)?
+}
+
+/// Use the user's OAuth2 token with the guilds.join scope. Returns .None if the user was already a member.
+pub fn Bot.add_member(b: Bot, guild: Id, user: Id, access_token: std.Redacted<str>, data: MemberAdd) -> Option<Member> needs { Io } fails { Error } {
+    if !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
+    if access_token.expose().is_empty() { fail Error { reason: "missing OAuth2 access token" } }
+    let path = "/guilds/$guild/members"
+    let body = MemberJoin { access_token: access_token.expose().to_owned(), data: data.clone() }
+    let reply = b.request(.Put, "$path/$user", "PUT $path/:user", std.json.encode(body))?
+    if reply.status == 204 { return .None }
+    .Some(reply.decode_member(guild)?)
+}
+
+pub fn Bot.edit_member(b: Bot, guild: Id, user: Id, data: MemberEdit) -> Member needs { Io } fails { Error } {
+    let path = "/guilds/$guild/members"
+    b.request(.Patch, "$path/$user", "PATCH $path/:user", std.json.encode(data))?.decode_member(guild)?
+}
+
+pub fn Bot.edit_current_member(b: Bot, guild: Id, data: CurrentMemberEdit) -> Member needs { Io } fails { Error } {
+    let path = "/guilds/$guild/members/@me"
+    b.request(.Patch, path, "PATCH $path", std.json.encode(data))?.decode_member(guild)?
+}
+
+pub fn Bot.kick_member(b: Bot, guild: Id, user: Id) needs { Io } fails { Error } {
+    let path = "/guilds/$guild/members"
+    let _ = b.request(.Delete, "$path/$user", "DELETE $path/:user", "")?
+}
+
+priv fn member_limit(mut query: str, limit: u64) fails { Error } {
+    if limit > 1000 { fail Error { reason: "member limit exceeds 1000" } }
+    if limit == 0 { return }
+    query.push(if query.is_empty() { "?" } else { "&" })
+    query.push("limit=$limit")
+}
+
+priv fn Member.set_guild(mut member: Member, guild: Id) fails { Error } {
+    if member.user.is_none() { fail Error { reason: "missing user in Discord member response" } }
+    member.guild_id = .Some(guild)
+}
+
+priv fn Reply.decode_member(reply: Reply, guild: Id) -> Member fails { Error } {
+    let member = reply.decode<Member>()?
+    member.set_guild(guild)?
+    member
+}
+
+priv fn Reply.decode_members(reply: Reply, guild: Id) -> Vec<Member> fails { Error } {
+    let members = reply.decode<Vec<Member>>()?
+    for member in mut members { member.set_guild(guild)? }
+    members
+}
