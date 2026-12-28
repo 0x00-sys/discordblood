@@ -2,6 +2,27 @@ namespace discordblood
 
 priv bundle RestTestHost = { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup }
 
+test "REST errors distinguish missing codes, zero, rate limits and local failures" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/zero", 401, r#"{"code":0,"message":"secret"}"#)
+        http.ClientStubCtrl.on_post("/api/v10/text", 403, "secret")
+        http.ClientStubCtrl.on_post("/api/v10/limited", 429, r#"{"code":20028,"retry_after":0.000125,"message":"secret"}"#)
+        let .Err(zero) = try b.request(.Post, "/zero", "", "") else { assert false; return }
+        assert zero.status == .Some(401) && zero.code == .Some(0) && zero.retry_after.is_none()
+        let .Err(text) = try b.request(.Post, "/text", "", "") else { assert false; return }
+        assert text.status == .Some(403) && text.code.is_none() && text.retry_after.is_none()
+        let .Err(limit) = try b.request(.Post, "/limited", "", "") else { assert false; return }
+        assert limit.status == .Some(429) && limit.code == .Some(20028) && limit.retry_after == .Some(125000)
+        assert std.text.show(limit) == "Discord returned HTTP 429 (code 20028)"
+        let .Err(local) = try b.request(.Post, "/..", "", "") else { assert false; return }
+        assert local.status.is_none() && local.code.is_none() && local.retry_after.is_none()
+        let .Err(bad) = try Reply { status: 201, body: "secret" }.decode<User>() else { assert false; return }
+        assert bad.status == .Some(201) && bad.code.is_none()
+    }
+}
+
 test "gateway discovery reads the full session limit" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("test", Options { intents: 0 })

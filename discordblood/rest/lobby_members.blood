@@ -1,0 +1,38 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct LobbyMemberEdit {
+    @std.Json(omit_empty) pub metadata: std.FieldPatch<Map<str, str>> = .Unchanged,
+    @std.Json(omit_empty) pub flags: Option<u64> = .None,
+    @std.Json(omit_empty) pub additional_name: std.FieldPatch<str> = .Unchanged,
+}
+
+@derive(std.Json)
+pub struct LobbyMemberUpdate {
+    pub id: Id,
+    @std.Json(omit_empty) pub metadata: std.FieldPatch<Map<str, str>> = .Unchanged,
+    @std.Json(omit_empty) pub flags: Option<u64> = .None,
+    @std.Json(omit_empty) pub additional_name: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub remove_member: Option<bool> = .None,
+}
+
+/// Updates the supplied fields if the user already belongs to the lobby.
+pub fn Bot.add_lobby_member(b: Bot, lobby: Id, user: Id, data: LobbyMemberEdit = LobbyMemberEdit {}) -> LobbyMember needs { Io } fails { Error } {
+    check_lobby_member(data.metadata, data.additional_name)?
+    let path = "/lobbies/$lobby/members/$user"
+    b.request(.Put, path, "PUT /lobbies/:lobby/members/:user", std.json.encode(data))?.decode<LobbyMember>()?
+}
+
+/// Discord omits removed members and users it skipped from the result.
+pub fn Bot.bulk_update_lobby_members(b: Bot, lobby: Id, updates: Vec<LobbyMemberUpdate>) -> Vec<LobbyMember> needs { Io } fails { Error } {
+    if updates.is_empty() || updates.len() > 25 { fail Error { reason: "a bulk lobby update needs 1 to 25 members" } }
+    for update in updates {
+        check_lobby_member(update.metadata, update.additional_name)?
+    }
+    let path = "/lobbies/$lobby/members/bulk"
+    b.request(.Post, path, "POST /lobbies/:lobby/members/bulk", std.json.encode(updates))?.decode<Vec<LobbyMember>>()?
+}
+
+pub fn Bot.remove_lobby_member(b: Bot, lobby: Id, user: Id) needs { Io } fails { Error } {
+    let _ = b.request(.Delete, "/lobbies/$lobby/members/$user", "DELETE /lobbies/:lobby/members/:user", "")?
+}
