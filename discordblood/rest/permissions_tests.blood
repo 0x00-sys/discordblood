@@ -1,0 +1,42 @@
+namespace discordblood
+
+test "guild permissions preserve decimal bits and share routes across targets" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let url = "https://discord.com/api/v10/guilds/10/permissions"
+        http.ClientStubCtrl.on(.Get, .Url { url: "$url/member/20" }, 200, r#"{"permissions":"0"}"#)
+        http.ClientStubCtrl.on(.Get, .Url { url: "$url/member/21" }, 200, r#"{"permissions":"18446744073709551617"}"#)
+        http.ClientStubCtrl.on(.Get, .Url { url: "$url/role/20" }, 200, r#"{"permissions":"9007199254740993"}"#)
+        http.ClientStubCtrl.on(.Get, .Url { url: "$url/role/21" }, 200, r#"{"permissions":"1024"}"#)
+        assert b.guild_member_permissions(guild, Id { value: 20 })? == "0"
+        assert b.guild_member_permissions(guild, Id { value: 21 })? == "18446744073709551617"
+        assert b.guild_role_permissions(guild, Id { value: 20 })? == "9007199254740993"
+        assert b.guild_role_permissions(guild, Id { value: 21 })? == "1024"
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 4
+        for request in seen {
+            assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bot test")
+        }
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 2 && routes.contains("GET /guilds/10/permissions/member/:target")
+        assert routes.contains("GET /guilds/10/permissions/role/:target")
+    }
+}
+
+test "guild permissions reject malformed replies and propagate HTTP errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let bodies = ["null", "{}", r#"{"permissions":null}"#, r#"{"permissions":8}"#,
+            r#"{"permissions":""}"#, r#"{"permissions":"-1"}"#, r#"{"permissions":"1e3"}"#]
+        for i in 0..bodies.len() {
+            http.ClientStubCtrl.on_get("/api/v10/guilds/10/permissions/member/$i", 200, bodies[i])
+            assert (try b.guild_member_permissions(guild, Id { value: i })).is_err()
+        }
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/permissions/role/20", 403, r#"{"code":50013}"#)
+        assert (try b.guild_role_permissions(guild, Id { value: 20 })) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+    }
+}

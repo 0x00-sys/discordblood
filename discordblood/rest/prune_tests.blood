@@ -1,0 +1,75 @@
+namespace discordblood
+
+test "prune previews use a GET with days and optional comma-separated role IDs" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let path = "/api/v10/guilds/10/prune"
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?days=1" }, 200, r#"{"pruned":0}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?days=30&include_roles=20,18446744073709551615" }, 200,
+            r#"{"pruned":12}"#)
+        assert b.preview_prune(guild, Prune { days: 1 })? == 0
+        let prune = Prune { days: 30, include_roles: [Id { value: 20 }, Id { value: std.u64.MAX }] }
+        assert b.preview_prune(guild, prune)? == 12
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && seen[0].body == .Empty && seen[1].body == .Empty
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes == ["GET /guilds/10/prune"]
+    }
+}
+
+test "starting a prune sends role IDs as strings and distinguishes zero from a skipped count" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on(.Post, .Target { target: "/api/v10/guilds/10/prune" }, 200, r#"{"pruned":0}"#)
+        http.ClientStubCtrl.on(.Post, .Target { target: "/api/v10/guilds/11/prune" }, 200, r#"{"pruned":null}"#)
+        http.ClientStubCtrl.on_post("/api/v10/guilds/12/prune", 200, r#"{"pruned":12}"#)
+        assert b.start_prune(Id { value: 10 }, Prune { days: 1 })? == .Some(0)
+        let prune = Prune { days: 30, include_roles: [Id { value: 20 }, Id { value: std.u64.MAX }] }
+        assert b.start_prune(Id { value: 11 }, prune, false)?.is_none()
+        assert b.start_prune(Id { value: 12 }, Prune { days: 7 })? == .Some(12)
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3
+        assert seen[0].body == .Json { data: r#"{"days":1,"compute_prune_count":true}"# }
+        assert seen[1].body == .Json { data: r#"{"days":30,"include_roles":["20","18446744073709551615"],"compute_prune_count":false}"# }
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        for id in 10..=12 { assert routes.contains("POST /guilds/$id/prune") }
+    }
+}
+
+test "prune days outside 1 to 30 fail before HTTP" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let invalid: Vec<u64> = [0, 31, std.u64.MAX]
+        for days in invalid {
+            assert (try b.preview_prune(guild, Prune { days })).is_err()
+            assert (try b.start_prune(guild, Prune { days })).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "prune replies require a count field and only a started prune accepts null" {
+    for body in ["{}", "null", r#"{"pruned":-1}"#, r#"{"pruned":"secret"}"#] {
+        let r = Reply { status: 200, body: body.clone() }
+        assert (try r.decode<PruneResult<u64>>()) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try r.decode<PruneResult<Option<u64>>>()) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+    }
+    let r = Reply { status: 200, body: r#"{"pruned":null}"# }
+    assert (try r.decode<PruneResult<u64>>()).is_err()
+}
+
+test "failed prune starts keep the response private and do not retry on server errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/guilds/10/prune", 500, r#"{"code":30040,"message":"secret"}"#)
+        let result = try b.start_prune(Id { value: 10 }, Prune { days: 7 })
+        assert result is .Err(Error { reason: "Discord returned HTTP 500 (code 30040)" })
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}

@@ -14,6 +14,7 @@ priv struct Cache {
     limit: u64,
     entries: std.OrderedMap<CacheKey, Record> = std.OrderedMap.new(),
     guild_sizes: Map<Id, u64> = Map.new(),
+    member_users: Map<Id, MemberUser> = Map.new(),
 }
 
 priv fn uncount(mut c: Cache, guild: Id) {
@@ -23,7 +24,9 @@ priv fn uncount(mut c: Cache, guild: Id) {
 }
 
 priv fn cache_remove(mut c: Cache, key: CacheKey) {
-    if c.entries.remove(key) is .Some(record) && record.guild is .Some(id) { uncount(mut c, id) }
+    let .Some(record) = c.entries.remove(key) else { return }
+    if record.guild is .Some(id) { uncount(mut c, id) }
+    if key is .Member { user, .. } { forget_member_user(mut c, user) }
 }
 
 priv fn cache_put(mut c: Cache, key: CacheKey, move record: Record) {

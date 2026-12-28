@@ -1,0 +1,35 @@
+namespace discordblood
+
+test "user reads share a route across IDs and the bot's own profile" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/users/9007199254740993", 200,
+            r#"{"id":"9007199254740993","username":"casey","global_name":"Casey","avatar":null}"#)
+        http.ClientStubCtrl.on_get("/api/v10/users/21", 200, r#"{"id":"21"}"#)
+        http.ClientStubCtrl.on_get("/api/v10/users/@me", 200, r#"{"id":"30","username":"helper","bot":true}"#)
+        let id = Id { value: 9007199254740993 }
+        let user = b.user(id)?
+        assert user.id == id && user.display_name() == "Casey" && user.avatar.is_none()
+        assert b.user(Id { value: 21 })?.id.value == 21
+        let me = b.current_user()?
+        assert me.id.value == 30 && me.username == "helper" && me.bot
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3
+        for request in seen {
+            assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bot test")
+        }
+        assert b.limits.with { mut l => l.buckets.len() == 1 && l.buckets.contains("GET /users/:user") }
+    }
+}
+
+test "user reads propagate Discord errors and reject profiles without an ID" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/users/40", 404, r#"{"code":10013,"message":"Unknown User"}"#)
+        http.ClientStubCtrl.on_get("/api/v10/users/@me", 200, r#"{"username":"helper"}"#)
+        assert (try b.user(Id { value: 40 })) is .Err(Error { reason: "Discord returned HTTP 404 (code 10013)" })
+        assert (try b.current_user()) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+    }
+}

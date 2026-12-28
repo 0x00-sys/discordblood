@@ -1,0 +1,321 @@
+namespace discordblood
+
+pub const MODAL_SHORT: u64 = 1
+pub const MODAL_PARAGRAPH: u64 = 2
+
+pub struct Modal {
+    pub custom_id: str,
+    pub title: str,
+    pub components: Vec<ModalComponent>,
+}
+
+pub enum ModalComponent {
+    Label(ModalLabel),
+    TextDisplay(ModalTextDisplay),
+}
+
+pub struct ModalLabel {
+    pub id: Option<u64> = .None,
+    pub label: str,
+    pub description: str = "",
+    pub component: ModalInput,
+}
+
+@derive(std.Json)
+pub struct ModalTextDisplay {
+    @std.Json(rename: "type") pub kind: u64 = 10,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub content: str,
+}
+
+pub enum ModalInput {
+    Text(ModalTextInput),
+    Select { menu: SelectMenu, required: bool },
+    FileUpload(ModalFileUpload),
+    RadioGroup(ModalRadioGroup),
+    CheckboxGroup(ModalCheckboxGroup),
+    Checkbox(ModalCheckbox),
+    ColorPicker(ModalColorPicker),
+}
+
+@derive(std.Json)
+pub struct ModalTextInput {
+    @std.Json(rename: "type") pub kind: u64 = 4,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub custom_id: str,
+    pub style: u64 = MODAL_SHORT,
+    pub min_length: u64 = 0,
+    pub max_length: u64 = 4000,
+    pub required: bool = true,
+    @std.Json(omit_empty) pub value: str = "",
+    @std.Json(omit_empty) pub placeholder: str = "",
+}
+
+@derive(std.Json)
+pub struct ModalFileUpload {
+    @std.Json(rename: "type") pub kind: u64 = 19,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub custom_id: str,
+    pub min_values: u64 = 1,
+    pub max_values: u64 = 1,
+    pub required: bool = true,
+    @std.Json(omit_empty) pub file_types: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct ModalOption {
+    pub label: str,
+    pub value: str,
+    @std.Json(omit_empty) pub description: str = "",
+    pub default: bool = false,
+}
+
+@derive(std.Json)
+pub struct ModalRadioGroup {
+    @std.Json(rename: "type") pub kind: u64 = 21,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub custom_id: str,
+    pub options: Vec<ModalOption>,
+    pub required: bool = true,
+}
+
+@derive(std.Json)
+pub struct ModalCheckboxGroup {
+    @std.Json(rename: "type") pub kind: u64 = 22,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub custom_id: str,
+    pub options: Vec<ModalOption>,
+    pub min_values: u64 = 1,
+    @std.Json(omit_empty) pub max_values: Option<u64> = .None,
+    pub required: bool = true,
+}
+
+@derive(std.Json)
+pub struct ModalCheckbox {
+    @std.Json(rename: "type") pub kind: u64 = 23,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub custom_id: str,
+    pub default: bool = false,
+}
+
+@derive(std.Json)
+pub struct ModalColorPicker {
+    @std.Json(rename: "type") pub kind: u64 = 28,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub custom_id: str,
+    pub required: bool = true,
+    @std.Json(omit_empty) pub default: Option<u64> = .None,
+}
+
+@derive(std.Json)
+priv struct ModalLabelData {
+    @std.Json(rename: "type") kind: u64 = 18,
+    @std.Json(omit_empty) id: Option<u64>,
+    label: str,
+    @std.Json(omit_empty) description: str,
+    @std.Json(raw: true) component: str,
+}
+
+// Discord rejects the disabled field in modals even when it is false.
+@derive(std.Json)
+priv struct ModalSelectData {
+    @std.Json(rename: "type") kind: u64,
+    @std.Json(omit_empty) id: Option<u64>,
+    custom_id: str,
+    @std.Json(omit_empty) placeholder: str,
+    min_values: u64,
+    max_values: u64,
+    @std.Json(omit_empty) options: Vec<SelectOption>,
+    @std.Json(omit_empty) default_values: Vec<SelectDefault>,
+    @std.Json(omit_empty) channel_types: Vec<u64>,
+    required: bool,
+}
+
+pub fn Bot.open_modal(b: Bot, i: Interaction, modal: Modal) needs { Io } fails { Error } {
+    if i.kind != 2 && i.kind != 3 { fail Error { reason: "only commands and components can open a modal" } }
+    let _ = interaction_callback(b, i.id, i.token.expose(), 9, modal_data(modal)?)?
+}
+
+priv fn modal_data(modal: Modal) -> str fails { Error } {
+    if modal.custom_id.is_empty() || modal.custom_id.char_count() > 100 || modal.title.is_empty() || modal.title.char_count() > 45 {
+        fail Error { reason: "a modal needs a custom ID of 1 to 100 characters and a title of 1 to 45 characters" }
+    }
+    if modal.components.is_empty() || modal.components.len() > 5 {
+        fail Error { reason: "a modal needs 1 to 5 components" }
+    }
+    let ids = Set.new<u64>()
+    let custom = Set.new<str>()
+    let total: u64 = 0
+    let parts = Vec.new<str>()
+    for item in modal.components {
+        match item {
+            .TextDisplay(text) => {
+                check_component_id(mut ids, text.id)?
+                total += text.content.char_count()
+                if text.kind != 10 || text.content.is_empty() || total > 4000 {
+                    fail Error { reason: "modal text displays need content and allow 4000 characters in total" }
+                }
+                parts.push(std.json.encode(text))
+            },
+            .Label(field) => {
+                check_component_id(mut ids, field.id)?
+                if field.label.is_empty() || field.label.char_count() > 45 || field.description.char_count() > 100 {
+                    fail Error { reason: "invalid modal label or description" }
+                }
+                let component = modal_input(field.component, mut ids, mut custom)?
+                parts.push(std.json.encode(ModalLabelData {
+                    id: field.id, label: field.label.clone(), description: field.description.clone(), component,
+                }))
+            },
+        }
+    }
+    let components = std.text.join(parts, ",")
+    "{\"custom_id\":${std.json.encode(modal.custom_id)},\"title\":${std.json.encode(modal.title)},\"components\":[$components]}"
+}
+
+priv fn modal_input(input: ModalInput, mut ids: Set<u64>, mut custom: Set<str>) -> str fails { Error } {
+    let (id, name, json) = match input {
+        .Text(t) => {
+            if t.kind != 4 || (t.style != MODAL_SHORT && t.style != MODAL_PARAGRAPH) ||
+                t.max_length < 1 || t.max_length > 4000 || t.min_length > t.max_length ||
+                t.value.char_count() > t.max_length || t.placeholder.char_count() > 100 {
+                fail Error { reason: "invalid modal text input" }
+            }
+            (t.id, t.custom_id.clone(), std.json.encode(t))
+        },
+        .Select { menu, required } => {
+            check_select(menu)?
+            if menu.disabled || (required && menu.min_values == 0) {
+                fail Error { reason: "invalid modal select" }
+            }
+            let SelectMenu {
+                kind, id, custom_id, placeholder, min_values, max_values, options, default_values, channel_types, ..
+            } = menu.clone()
+            let data = ModalSelectData {
+                kind, id, custom_id, placeholder, min_values, max_values, options, default_values, channel_types, required,
+            }
+            (id, data.custom_id.clone(), std.json.encode(data))
+        },
+        .FileUpload(f) => {
+            if f.kind != 19 || f.file_types.len() > 10 { fail Error { reason: "invalid modal file upload" } }
+            check_modal_range(f.min_values, f.max_values, f.required)?
+            let types = Set.new<str>()
+            for filter in f.file_types {
+                let group = filter == "image" || filter == "audio" || filter == "video"
+                let extension = filter.starts_with(".") && filter.len() > 1 && filter.char_count() <= 16
+                if (!group && !extension) || !types.insert(filter.ascii_lower_str()) {
+                    fail Error { reason: "invalid or duplicate modal file type" }
+                }
+            }
+            (f.id, f.custom_id.clone(), std.json.encode(f))
+        },
+        .RadioGroup(r) => {
+            if r.kind != 21 || r.options.len() < 2 { fail Error { reason: "a radio group needs at least two options" } }
+            check_modal_options(r.options, 1)?
+            (r.id, r.custom_id.clone(), std.json.encode(r))
+        },
+        .CheckboxGroup(g) => {
+            if g.kind != 22 { fail Error { reason: "invalid checkbox group type" } }
+            let max = g.max_values ?? g.options.len()
+            check_modal_range(g.min_values, max, g.required)?
+            check_modal_options(g.options, max)?
+            (g.id, g.custom_id.clone(), std.json.encode(g))
+        },
+        .Checkbox(c) => {
+            if c.kind != 23 { fail Error { reason: "invalid checkbox type" } }
+            (c.id, c.custom_id.clone(), std.json.encode(c))
+        },
+        .ColorPicker(c) => {
+            if c.kind != 28 || (c.default ?? 0) > 16777215 { fail Error { reason: "invalid color picker" } }
+            (c.id, c.custom_id.clone(), std.json.encode(c))
+        },
+    }
+    check_component_id(mut ids, id)?
+    check_custom_id(mut custom, name)?
+    json
+}
+
+priv fn check_modal_range(min: u64, max: u64, required: bool) fails { Error } {
+    if (required && min == 0) || min > max || max == 0 || max > 10 {
+        fail Error { reason: "invalid modal selection range" }
+    }
+}
+
+priv fn check_modal_options(options: Vec<ModalOption>, max: u64) fails { Error } {
+    if options.len() < max || options.len() > 10 { fail Error { reason: "invalid modal option count" } }
+    let values = Set.new<str>()
+    let defaults: u64 = 0
+    for option in options {
+        if option.label.is_empty() || option.label.char_count() > 100 || option.value.is_empty() ||
+            option.value.char_count() > 100 || option.description.char_count() > 100 || !values.insert(option.value.clone()) {
+            fail Error { reason: "invalid or duplicate modal option" }
+        }
+        if option.default { defaults += 1 }
+    }
+    if defaults > max { fail Error { reason: "too many default modal options" } }
+}
+
+pub struct ModalField {
+    pub id: Option<u64>,
+    pub custom_id: str,
+    pub kind: u64,
+    pub value: ModalValue,
+}
+
+pub enum ModalValue {
+    Text(str),
+    Strings(Vec<str>),
+    Users(Vec<Id>),
+    Roles(Vec<Id>),
+    Mentionables(Vec<Id>),
+    Channels(Vec<Id>),
+    Files(Vec<Id>),
+    Radio(Option<str>),
+    Checkboxes(Vec<str>),
+    Checkbox(bool),
+    Color(Option<u64>),
+    Unknown(std.json.Value),
+}
+
+/// Returns the submitted inputs in order, skipping text displays.
+pub fn InteractionModal.fields(modal: InteractionModal) -> Vec<ModalField> fails { Error } {
+    let fields = Vec.new<ModalField>()
+    let items = std.json.Cursor.new(modal.components)
+    try {
+        while items.next_elem()? is .Some(item) {
+            match item.field("type")?.as_u64()? {
+                1 => {
+                    let row = item.field("components")?
+                    while row.next_elem()? is .Some(child) { fields.push(modal_field(child)?) }
+                },
+                10 => {},
+                18 => fields.push(modal_field(item.field("component")?)?),
+                _ => fields.push(modal_field(item)?),
+            }
+        }
+    } catch { _ => fail Error { reason: "unreadable modal submission" } }
+    fields
+}
+
+priv fn modal_field(item: std.json.Cursor) -> ModalField fails { std.json.Bad } {
+    let kind = item.field("type")?.as_u64()?
+    let value: ModalValue = match kind {
+        3 => .Strings(item.field("values")?.decode<Vec<str>>()?),
+        4 => .Text(item.field("value")?.as_str()?),
+        5 => .Users(item.field("values")?.decode<Vec<Id>>()?),
+        6 => .Roles(item.field("values")?.decode<Vec<Id>>()?),
+        7 => .Mentionables(item.field("values")?.decode<Vec<Id>>()?),
+        8 => .Channels(item.field("values")?.decode<Vec<Id>>()?),
+        19 => .Files(item.field("values")?.decode<Vec<Id>>()?),
+        21 => .Radio(item.field("value")?.decode<Option<str>>()?),
+        22 => .Checkboxes(item.field("values")?.decode<Vec<str>>()?),
+        23 => .Checkbox(item.field("value")?.as_bool()?),
+        28 => .Color(item.field("value")?.decode<Option<u64>>()?),
+        _ => return ModalField {
+            id: item.opt_u64("id") ?? .None,
+            custom_id: item.str_or("custom_id", "") ?? "",
+            kind, value: .Unknown(item.decode<std.json.Value>()?),
+        },
+    }
+    ModalField { id: item.opt_u64("id")?, custom_id: item.field("custom_id")?.as_str()?, kind, value }
+}

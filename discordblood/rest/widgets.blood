@@ -1,0 +1,58 @@
+namespace discordblood
+
+pub const WIDGET_SHIELD: str = "shield"
+pub const WIDGET_BANNER1: str = "banner1"
+pub const WIDGET_BANNER2: str = "banner2"
+pub const WIDGET_BANNER3: str = "banner3"
+pub const WIDGET_BANNER4: str = "banner4"
+
+@derive(std.Json)
+pub struct GuildWidget {
+    pub id: Id,
+    pub name: str,
+    pub instant_invite: Option<str>,
+    pub channels: Vec<GuildWidgetChannel>,
+    /// Discord includes at most 100 members, even when presence_count is higher.
+    pub members: Vec<GuildWidgetMember>,
+    pub presence_count: u64,
+}
+
+@derive(std.Json)
+pub struct GuildWidgetChannel {
+    pub id: Id,
+    pub name: str,
+    pub position: i64,
+}
+
+@derive(std.Json)
+pub struct GuildWidgetMember {
+    /// Discord anonymizes the ID, discriminator and avatar in public widgets.
+    pub id: str,
+    pub username: str,
+    pub discriminator: str,
+    pub avatar: Option<str>,
+    pub status: str,
+    pub avatar_url: str,
+    pub activity: Option<Activity> = .None,
+    pub deaf: Option<bool> = .None,
+    pub mute: Option<bool> = .None,
+    pub self_deaf: Option<bool> = .None,
+    pub self_mute: Option<bool> = .None,
+    pub suppress: Option<bool> = .None,
+    pub channel_id: Option<Id> = .None,
+}
+
+pub fn Bot.guild_widget(b: Bot, guild: Id) -> GuildWidget needs { Io } fails { Error } {
+    let path = "/guilds/$guild/widget.json"
+    b.request(.Get, path, "GET $path", "")?.decode<GuildWidget>()?
+}
+
+/// Pass an empty style for Discord's default image.
+pub fn Bot.guild_widget_image_url(b: Bot, guild: Id, style: str) -> str {
+    let url = "${b.options.api}/guilds/$guild/widget.png"
+    if !style.is_empty() {
+        url.push("?style=")
+        std.url.encode_component(mut url, style)
+    }
+    url
+}

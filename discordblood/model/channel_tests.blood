@@ -6,3 +6,42 @@ test "unknown channel and overwrite kinds are readable" {
     assert channel.name.is_none() && channel.permission_overwrites[0].kind == 3
     assert std.json.Cursor.new(std.json.encode(channel)).field("type")?.as_u64()? == 300
 }
+
+test "forum tags, reaction, sort order and layout survive a channel round trip" {
+    let forum = std.json.decode<Channel>(r#"{
+        "id":"2","type":15,
+        "available_tags":[
+            {"id":"18446744073709551615","name":"closed","moderated":true,"emoji_id":"8","emoji_name":null},
+            {"id":9,"name":"open","moderated":false,"emoji_id":null,"emoji_name":"\u2605"}
+        ],
+        "default_reaction_emoji":{"emoji_id":null,"emoji_name":"\u2764"},
+        "default_sort_order":0,"default_forum_layout":2
+    }"#)?
+    let channel = std.json.decode<Channel>(std.json.encode(forum))?
+    assert channel.available_tags.len() == 2 && channel.applied_tags.is_empty()
+    let closed = channel.available_tags[0]
+    assert closed.id == .Some(Id { value: std.u64.MAX }) && closed.name == "closed" && closed.moderated == .Some(true)
+    assert closed.emoji_id == .Some(Id { value: 8 }) && closed.emoji_name.is_none()
+    let open = channel.available_tags[1]
+    assert open.id == .Some(Id { value: 9 }) && open.moderated == .Some(false)
+    assert open.emoji_id.is_none() && open.emoji_name == .Some("\u{2605}")
+    assert channel.default_reaction_emoji is .Some(reaction) && reaction.emoji_id.is_none() && reaction.emoji_name == .Some("\u{2764}")
+    assert channel.default_sort_order == .Some(0) && channel.default_forum_layout == 2
+}
+
+test "forum defaults allow nulls and preserve unknown sort orders and layouts" {
+    let forum = std.json.decode<Channel>(r#"{"id":"2","type":15,"default_reaction_emoji":null,"default_sort_order":null}"#)?
+    assert forum.available_tags.is_empty() && forum.default_reaction_emoji.is_none()
+    assert forum.default_sort_order.is_none() && forum.default_forum_layout == 0
+    let future = std.json.decode<Channel>(r#"{"id":"3","type":15,"default_sort_order":99,"default_forum_layout":100}"#)?
+    assert future.default_sort_order == .Some(99) && future.default_forum_layout == 100
+}
+
+test "media channels read custom reactions and tags with null IDs" {
+    let media = std.json.decode<Channel>(r#"{
+        "id":"3","type":16,"available_tags":[{"id":null,"name":"open","moderated":false}],
+        "default_reaction_emoji":{"emoji_id":"7","emoji_name":null}
+    }"#)?
+    assert media.available_tags.len() == 1 && media.available_tags[0].id.is_none()
+    assert media.default_reaction_emoji is .Some(reaction) && reaction.emoji_id == .Some(Id { value: 7 }) && reaction.emoji_name.is_none()
+}
