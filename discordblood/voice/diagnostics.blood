@@ -1,0 +1,76 @@
+namespace discordblood
+
+priv const VOICE_REPORT_WINDOW: u64 = 10 * SECOND
+priv const VOICE_REPORT_LIMIT: u64 = 8
+
+@derive(Copy, Eq, Show)
+pub enum VoiceDropReason { UnknownSpeaker, DecryptionFailed }
+
+@derive(Copy, Eq, Show)
+pub struct VoiceDropReport {
+    pub ssrc: u32,
+    pub reason: VoiceDropReason,
+    pub packets: u64,
+}
+
+@derive(Copy)
+priv struct VoiceDrops {
+    packets: u64 = 0,
+    reported: Option<u64> = .None,
+}
+
+@derive(Copy)
+priv struct VoiceStreamDrops {
+    unknown: VoiceDrops = VoiceDrops {},
+    decrypt: VoiceDrops = VoiceDrops {},
+}
+
+pub struct VoiceDiagnostics {
+    priv streams: Map<u32, VoiceStreamDrops> = Map.new(),
+    priv reports: Vec<u64> = [],
+    priv oldest: u64 = 0,
+}
+
+pub fn VoiceDiagnostics.new() -> VoiceDiagnostics { VoiceDiagnostics {} }
+
+/// Reset on a fresh voice session. Keep the limits on resume.
+pub fn VoiceDiagnostics.reset(mut d: VoiceDiagnostics) { d = VoiceDiagnostics.new() }
+
+pub fn VoiceDiagnostics.decrypted(mut d: VoiceDiagnostics, ssrc: u32) {
+    let _ = d.streams.shift_remove(ssrc)
+}
+
+/// Pass monotonic nanoseconds. Counts cover drops since the last report or successful decryption.
+pub fn VoiceDiagnostics.dropped(mut d: VoiceDiagnostics, ssrc: u32, reason: VoiceDropReason, now: u64) -> Option<VoiceDropReport> {
+    let entry = d.streams.lookup(ssrc)
+    if entry.is_none() && d.streams.len() == 1024 {
+        let first = d.streams.keys_view()[0]
+        let _ = d.streams.shift_remove(first)
+    }
+    let stream = entry ?? VoiceStreamDrops {}
+    // Audio can beat the speaking event by a few packets.
+    let packets = match reason {
+        .UnknownSpeaker => d.record(mut stream.unknown, 50, now),
+        .DecryptionFailed => d.record(mut stream.decrypt, 1, now),
+    }
+    d.streams.insert(ssrc, stream)
+    if packets == 0 { return .None }
+    .Some(VoiceDropReport { ssrc, reason, packets })
+}
+
+priv fn VoiceDiagnostics.record(mut d: VoiceDiagnostics, mut drops: VoiceDrops, threshold: u64, now: u64) -> u64 {
+    drops.packets = drops.packets.saturating_add(1)
+    if drops.packets < threshold { return 0 }
+    if drops.reported is .Some(at) && now.saturating_sub(at) < VOICE_REPORT_WINDOW { return 0 }
+    // Rotating SSRCs can bypass the per-stream limit.
+    if d.reports.len() == VOICE_REPORT_LIMIT {
+        if now.saturating_sub(d.reports[d.oldest]) < VOICE_REPORT_WINDOW { return 0 }
+        d.reports[d.oldest] = now
+        d.oldest = (d.oldest + 1) % VOICE_REPORT_LIMIT
+    } else {
+        d.reports.push(now)
+    }
+    let packets = drops.packets
+    drops = VoiceDrops { reported: .Some(now) }
+    packets
+}
