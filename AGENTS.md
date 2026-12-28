@@ -69,6 +69,8 @@ Check public struct literals from an example package. A private field blocks con
 
 For cache changes, test disabled caching, selected types and eviction. Queue a later change before reading a previous value.
 
+For `cache/voice_states.blood`, test the same user in two servers. A null `channel_id` disconnects the user in one server. An omitted `channel_id` keeps the cached channel.
+
 New logic needs a test that would fail without it. Keep protocol logic free of I/O so its tests are instant.
 
 ## Code
