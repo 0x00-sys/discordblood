@@ -209,10 +209,11 @@ test "the delay doubles while connections drop early" {
     assert next_delay(500 * SECOND, 0) == 600 * SECOND && next_delay(600 * SECOND, 30 * SECOND) == 0
 }
 
-test "dispatches can delay an ACK by one interval but cannot replace it" {
+test "a paused reader can have dispatches queued ahead of an ACK" {
     let s = started()
     let _ = s.tick(0)
     let _ = get(mut s, "{\"op\":0,\"s\":2,\"t\":\"MESSAGE_CREATE\",\"d\":{}}", 500 * MS)
+    s.paused()
     assert s.tick(SECOND) == .Send("{\"op\":1,\"d\":2}")
     assert get(mut s, r#"{"op":0,"s":3,"t":"MESSAGE_CREATE","d":{}}"#, 1500 * MS) is .Dispatch { .. }
     assert s.tick(2 * SECOND - 1) == .Nothing
@@ -220,13 +221,25 @@ test "dispatches can delay an ACK by one interval but cannot replace it" {
     assert s.resume is .Some(r) && r.seq == 3
 }
 
+test "active dispatches cannot postpone a missed heartbeat" {
+    let s = started()
+    let _ = s.tick(0)
+    assert get(mut s, r#"{"op":0,"s":2,"t":"MESSAGE_CREATE","d":{}}"#, 500 * MS) is .Dispatch { .. }
+    assert get(mut s, r#"{"op":0,"s":3,"t":"MESSAGE_CREATE","d":{}}"#, SECOND - 1) is .Dispatch { .. }
+    assert s.tick(SECOND - 1) == .Nothing
+    assert s.tick(SECOND) == .Reconnect { reason: "missed heartbeat ACK" }
+    assert s.resume is .Some(r) && r.seq == 3
+}
+
 test "an ACK behind dispatches clears the deadline and records the original send time" {
     let s = started()
     let _ = s.tick(0)
     let _ = get(mut s, r#"{"op":0,"s":2,"t":"MESSAGE_CREATE","d":{}}"#, 500 * MS)
+    assert get(mut s, ACK, 900 * MS) == .Nothing
+    assert s.latency == .Some(900 * MS)
     assert s.tick(SECOND) is .Send(_)
     assert get(mut s, ACK, 1500 * MS) == .Nothing
-    assert s.latency == .Some(1500 * MS)
+    assert s.latency == .Some(500 * MS)
     assert s.tick(2 * SECOND) is .Send(_)
     assert s.tick(3 * SECOND) is .Reconnect { .. }
 }
@@ -234,13 +247,13 @@ test "an ACK behind dispatches clears the deadline and records the original send
 test "requested heartbeats cannot keep an unanswered heartbeat alive" {
     let s = started()
     let _ = s.tick(200 * MS)
-    for now in [1000 * MS, 1800 * MS] {
+    for now in [600 * MS, 1000 * MS] {
         assert get(mut s, r#"{"op":1}"#, now) == .Send(r#"{"op":1,"d":1}"#)
     }
-    let _ = get(mut s, r#"{"op":0,"s":2,"t":"MESSAGE_CREATE","d":{}}"#, 2 * SECOND)
-    assert s.wake_at() == 2200 * MS
-    assert s.tick(2200 * MS - 1) == .Nothing
-    assert s.tick(2200 * MS) == .Reconnect { reason: "missed heartbeat ACK" }
+    let _ = get(mut s, r#"{"op":0,"s":2,"t":"MESSAGE_CREATE","d":{}}"#, 1100 * MS)
+    assert s.wake_at() == 1200 * MS
+    assert s.tick(1200 * MS - 1) == .Nothing
+    assert s.tick(1200 * MS) == .Reconnect { reason: "missed heartbeat ACK" }
 }
 
 test "a paused reader keeps sending heartbeats and checks ACKs again after it resumes" {
