@@ -108,11 +108,15 @@ priv fn send_voice_sinks(mut conn: http.WsConn, sinks: VoiceSinks) needs { Io } 
     }
 }
 
-priv fn voice_heartbeat_step(mut conn: http.WsConn, mut recovery: VoiceRecoveryState, move step: VoiceHeartbeatStep)
+priv fn voice_write_deadline(h: VoiceHeartbeat, now: u64) -> u64 {
+    std.num.min(h.wake_at(), now.saturating_add(SECOND))
+}
+
+priv fn voice_heartbeat_step(mut conn: http.WsConn, mut recovery: VoiceRecoveryState, move step: VoiceHeartbeatStep, deadline: u64)
     needs { Io } fails { Error } {
     match move step {
         .Nothing => (),
-        .Send(text) => if !(conn.phase() is .Closed) && !say(mut conn, text) {
+        .Send(text) => if !(conn.phase() is .Closed) && (try conn.send_text(text, deadline)).is_err() {
             let _ = voice_closed(mut recovery, .None, std.sys.Clock.now())
             fail Error { reason: "could not send voice heartbeat" }
         },
@@ -131,7 +135,7 @@ pub fn VoiceGateway.next_message(mut g: VoiceGateway, deadline: u64) -> Option<h
         if !(conn.phase() is .Closed) {
             let step = g.heartbeat.tick(now)
             if step is .Reconnect { .. } { let _ = voice_closed(mut g.recovery, .None, now) }
-            voice_heartbeat_step(mut conn, mut g.recovery, move step)?
+            voice_heartbeat_step(mut conn, mut g.recovery, move step, voice_write_deadline(g.heartbeat, now))?
         }
         if now >= deadline { return .None }
         let until = std.num.min(deadline, g.heartbeat.wake_at())
@@ -145,11 +149,12 @@ pub fn VoiceGateway.next_message(mut g: VoiceGateway, deadline: u64) -> Option<h
                 fail Error { reason: "voice gateway read failed: ${socket_reason(err)}" }
             },
         }
+        let received = std.sys.Clock.now()
         let reply = match message {
-            .Text(text) => g.heartbeat.receive(text, std.sys.Clock.now()),
+            .Text(text) => g.heartbeat.receive(text, received),
             .Binary(bytes) => g.heartbeat.receive_binary(bytes),
         }
-        voice_heartbeat_step(mut conn, mut g.recovery, move reply)?
+        voice_heartbeat_step(mut conn, mut g.recovery, move reply, voice_write_deadline(g.heartbeat, received))?
         if !g.sinks_ready && message is .Text(text) {
             let op = try { std.json.Cursor.new(text).field("op")?.as_u64()? } catch {
                 std.json.Bad { .. } => fail Error { reason: "unreadable voice frame" }
@@ -163,18 +168,41 @@ pub fn VoiceGateway.next_message(mut g: VoiceGateway, deadline: u64) -> Option<h
     }
 }
 
-priv fn say_voice(mut g: VoiceGateway, text: str) -> bool needs { Io } {
+priv fn write_voice(mut g: VoiceGateway, on_failure: VoiceRecovery, write: (mut http.WsConn, u64) -> bool) -> bool needs { Io } {
+    if g.recovery.action.is_some() { return false }
     let .Some(conn) = g.conn.take() else { return false }
-    defer replace_voice_socket(mut g, .Some(move conn))
-    say(mut conn, text)
+    let now = std.sys.Clock.now()
+    if conn.phase() is .Closed {
+        defer conn.abort()
+        // A terminal close can follow a DAVE request in the same read.
+        while (try conn.next_event(now)) is .Ok(.Some(event)) {
+            if event is .Closed(.Clean(.Status { code, .. })) {
+                let _ = voice_closed(mut g.recovery, .Some(code), now)
+                if g.recovery.action != .Some(.Resume) { return false }
+                break
+            }
+        }
+        g.recovery.action = .Some(on_failure)
+        return false
+    }
+    let step = g.heartbeat.tick(now)
+    let deadline = voice_write_deadline(g.heartbeat, now)
+    if (try voice_heartbeat_step(mut conn, mut g.recovery, move step, deadline)).is_err() || !write(mut conn, deadline) {
+        conn.abort()
+        g.recovery.action = .Some(on_failure)
+        return false
+    }
+    replace_voice_socket(mut g, .Some(move conn))
+    true
+}
+
+priv fn say_voice(mut g: VoiceGateway, text: str, on_failure: VoiceRecovery = .Rejoin) -> bool needs { Io } {
+    write_voice(mut g, on_failure) { mut conn, deadline => (try conn.send_text(text, deadline)).is_ok() }
 }
 
 priv fn send_mls(mut g: VoiceGateway, frame: [u8]) needs { Io } fails { Error } {
-    let .Some(conn) = g.conn.take() else { fail voice_close_error(g.recovery) }
-    defer replace_voice_socket(mut g, .Some(move conn))
-    conn.send_binary(frame, std.sys.Clock.now() + 5 * SECOND) catch {
-        _ => fail Error { reason: "could not send DAVE MLS message" },
-    }
+    let sent = write_voice(mut g, .Rejoin) { mut conn, deadline => (try conn.send_binary(frame, deadline)).is_ok() }
+    if !sent { fail Error { reason: "could not send DAVE MLS message" } }
 }
 
 pub fn VoiceGateway.close(move g: VoiceGateway) needs { Io } {
