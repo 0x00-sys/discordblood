@@ -14,35 +14,36 @@ pub fn VoiceGateway.resume(mut g: VoiceGateway, endpoint: str, replay: http.WsMe
 }
 
 /// The same backend processes replay before each callback. Keep the UDP transport and continue with next_message.
-pub fn VoiceDaveGateway.resume<B: ?Discard + VoiceDaveBackend>(mut g: VoiceDaveGateway<B>, endpoint: str,
+pub fn VoiceDaveGateway.resume<B: ?Discard + std.Storable + VoiceDaveBackend>(mut g: VoiceDaveGateway<B>, endpoint: str,
     replay: http.WsMessage -> ()) needs { Io } fails { Error } {
     resume_dave_voice(mut g, endpoint, replay, { url => try dial_voice(url) })?
 }
 
 /// Use with next_with_participants so replay also updates the same speaker map and DAVE membership.
-pub fn VoiceDaveGateway.resume_with_participants<B: ?Discard + VoiceDaveBackend + VoiceDaveParticipants>(
+pub fn VoiceDaveGateway.resume_with_participants<B: ?Discard + std.Storable + VoiceDaveBackend + VoiceDaveParticipants>(
     mut g: VoiceDaveGateway<B>, endpoint: str, mut speakers: VoiceSpeakers,
     replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> ()) needs { Io } fails { Error } {
     resume_voice_participants(mut g, endpoint, mut speakers, replay, { url => try dial_voice(url) })?
 }
 
-priv fn resume_voice_participants<B: ?Discard + VoiceDaveBackend + VoiceDaveParticipants>(
+priv fn resume_voice_participants<B: ?Discard + std.Storable + VoiceDaveBackend + VoiceDaveParticipants>(
     mut g: VoiceDaveGateway<B>, endpoint: str, mut speakers: VoiceSpeakers,
     replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> (), dial: str -> Result<http.WsConn, Error>,
     reconnect: Option<view VoiceReconnect> = .None) needs { Io } fails { Error } {
-    resume_participant_stream(mut g, endpoint, mut speakers, replay, dial, reconnect, { wake => .Some(wake) })?
+    resume_participant_stream(mut g, endpoint, mut speakers, replay, dial, reconnect,
+        { mut backend, action => drive_voice(mut backend, action) }, { wake => .Some(wake) })?
 }
 
-priv fn resume_participant_stream<B: ?Discard + VoiceDaveBackend + VoiceDaveParticipants>(
+priv fn resume_participant_stream<B: ?Discard + std.Storable>(
     mut g: VoiceDaveGateway<B>, endpoint: str, mut speakers: VoiceSpeakers,
     replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> (), dial: str -> Result<http.WsConn, Error>,
-    reconnect: Option<view VoiceReconnect>, before_read: u64 -> Option<u64>)
+    reconnect: Option<view VoiceReconnect>, drive: |mut B, VoiceDaveAction| -> VoiceDaveResult from {}, before_read: u64 -> Option<u64>)
     needs { Io } fails { Error } {
     if g.failed { fail Error { reason: "DAVE session failed" } }
     let deadline = begin_voice_resume(mut g.gateway, endpoint, dial, reconnect)?
     errdefer fail_voice_resume(mut g.gateway, reconnect)
     replay_voice(deadline, reconnect, { wake =>
-        let result = try read_voice_participants(mut g, mut speakers, wake, reconnect, before_read)
+        let result = try read_voice_participants(mut g, mut speakers, wake, reconnect, drive, before_read)
         (g.gateway.heartbeat.resuming, move result)
     }, { item => replay(item.0, item.1) })?
 }
@@ -57,7 +58,7 @@ priv fn resume_voice(mut g: VoiceGateway, endpoint: str, replay: http.WsMessage 
     }, replay)?
 }
 
-priv fn resume_dave_voice<B: ?Discard + VoiceDaveBackend>(mut g: VoiceDaveGateway<B>, endpoint: str,
+priv fn resume_dave_voice<B: ?Discard + std.Storable + VoiceDaveBackend>(mut g: VoiceDaveGateway<B>, endpoint: str,
     replay: http.WsMessage -> (), dial: str -> Result<http.WsConn, Error>,
     reconnect: Option<view VoiceReconnect> = .None) needs { Io } fails { Error } {
     if g.failed { fail Error { reason: "DAVE session failed" } }

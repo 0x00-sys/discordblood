@@ -97,8 +97,14 @@ priv fn voice_nonce(mode: str, counter: u32) -> std.bytes.Bytes {
 }
 
 /// Borrows the queued media after any DAVE transform. A failed seal requires a fresh session.
-pub fn VoiceTransportSession.seal<B: ?Discard + VoiceTransportBackend>(
+pub fn VoiceTransportSession.seal<B: ?Discard + std.Storable + VoiceTransportBackend>(
     mut s: VoiceTransportSession<B>, sequence: u16, timestamp: u32, media: [u8]) -> Option<Vec<u8>> {
+    s.seal_with(sequence, timestamp, media, { mut b, nonce, header, data => b.seal(nonce, header, data) })
+}
+
+pub fn VoiceTransportSession.seal_with<B: ?Discard + std.Storable + VoiceTransportBackend>(
+    mut s: VoiceTransportSession<B>, sequence: u16, timestamp: u32, media: [u8],
+    transform: |mut B, [u8], [u8], [u8]| -> Option<Vec<u8>> from {}) -> Option<Vec<u8>> {
     if !s.ready() || media.is_empty() { return .None }
     let packet = std.bytes.Bytes.with_capacity(12 + media.len() + RTP_TAG_BYTES + 4)
     packet.push_u16_be(0x8078)
@@ -107,7 +113,7 @@ pub fn VoiceTransportSession.seal<B: ?Discard + VoiceTransportBackend>(
     packet.push_u32_be(s.ssrc)
     let nonce = voice_nonce(s.signal.mode, s.counter.to_u32())
     s.counter += 1
-    if s.backend.seal(nonce, packet, media) is .Some(ciphertext) && ciphertext.len() == media.len() + RTP_TAG_BYTES {
+    if transform(mut s.backend, nonce, packet, media) is .Some(ciphertext) && ciphertext.len() == media.len() + RTP_TAG_BYTES {
         packet.push_bytes(ciphertext)
         packet.push_bytes(nonce.view_of()[..4])
         return .Some(std.bytes.Bytes.into_vec(move packet))
@@ -117,11 +123,17 @@ pub fn VoiceTransportSession.seal<B: ?Discard + VoiceTransportBackend>(
 }
 
 /// Returns authenticated media with RTP extensions and padding removed. DAVE may still apply.
-pub fn VoiceTransportSession.open<B: ?Discard + VoiceTransportBackend>(
+pub fn VoiceTransportSession.open<B: ?Discard + std.Storable + VoiceTransportBackend>(
     mut s: VoiceTransportSession<B>, packet: VoiceRtpPacket) -> Option<Vec<u8>> {
+    s.open_with(packet, { mut b, nonce, header, data => b.open(nonce, header, data) })
+}
+
+pub fn VoiceTransportSession.open_with<B: ?Discard + std.Storable + VoiceTransportBackend>(
+    mut s: VoiceTransportSession<B>, packet: VoiceRtpPacket,
+    transform: |mut B, [u8], [u8], [u8]| -> Option<Vec<u8>> from {}) -> Option<Vec<u8>> {
     if !s.ready() { return .None }
     let nonce = voice_nonce(s.signal.mode, packet.nonce_counter)
-    let .Some(plain) = s.backend.open(nonce, packet.header, packet.ciphertext) else { return .None }
+    let .Some(plain) = transform(mut s.backend, nonce, packet.header, packet.ciphertext) else { return .None }
     let .Some(media) = packet.payload(plain) else { return .None }
     .Some(media.to_vec())
 }

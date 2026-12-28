@@ -60,12 +60,20 @@ pub fn VoiceDaveGateway.max_dave_version<B: ?Discard>(g: VoiceDaveGateway<B>) ->
 pub fn VoiceDaveGateway.dave_version<B: ?Discard>(g: VoiceDaveGateway<B>) -> Option<u16> { g.transitions.active }
 
 /// Returns the original message after DAVE processing. Close the session on DAVE failure.
-pub fn VoiceDaveGateway.next_message<B: ?Discard + VoiceDaveBackend>(mut g: VoiceDaveGateway<B>,
+pub fn VoiceDaveGateway.next_message<B: ?Discard + std.Storable + VoiceDaveBackend>(mut g: VoiceDaveGateway<B>,
     deadline: u64) -> Option<http.WsMessage> needs { Io } fails { Error } {
+    next_driven(mut g, deadline, { mut b, action => drive_mls(mut b, action) })?
+}
+
+priv fn next_driven<B: ?Discard + std.Storable>(mut g: VoiceDaveGateway<B>, deadline: u64,
+    drive: |mut B, VoiceDaveAction| -> VoiceDaveResult from {}) -> Option<http.WsMessage> needs { Io } fails { Error } {
     if g.failed { fail Error { reason: "DAVE session failed" } }
     let .Some(message) = g.gateway.next_message(deadline)? else { return .None }
     errdefer { g.failed = true }
-    let response = receive_mls(mut g.backend, g.version, mut g.transitions, message)?
+    let transitions = g.transitions
+    let version = g.version
+    let response = process_mls({ action => drive(mut g.backend, action) }, version, mut transitions, message)?
+    g.transitions = transitions
     match move response {
         .Some(.Binary(bytes)) => send_mls(mut g.gateway, bytes)?,
         .Some(.Ready(id)) => if !say_voice(mut g.gateway, "{\"op\":23,\"d\":{\"transition_id\":$id}}") {
@@ -75,7 +83,7 @@ pub fn VoiceDaveGateway.next_message<B: ?Discard + VoiceDaveBackend>(mut g: Voic
             if !say_voice(mut g.gateway, "{\"op\":31,\"d\":{\"transition_id\":$id}}") {
                 fail Error { reason: "could not report invalid DAVE commit or welcome" }
             }
-            let package_bytes = mls_key_package(mut g.backend, g.transitions.prepared)?
+            let package_bytes = mls_key_package({ action => drive(mut g.backend, action) }, transitions.prepared)?
             send_mls(mut g.gateway, package_bytes)?
         },
         .None => (),

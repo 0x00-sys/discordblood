@@ -1,0 +1,53 @@
+namespace discordblood
+
+/// Blood 0.0.25 permits native services in scoped callbacks but not in trait methods.
+@derive(Copy)
+pub enum VoiceDaveAction {
+    KeyPackage(u16),
+    Message(VoiceDaveMessage),
+    Local(u32),
+    Join(Id),
+    Leave(Id),
+}
+
+pub enum VoiceDaveResult { Accepted, Ignored, Reply(Vec<u8>), Failed }
+
+priv fn accepted(ok: bool) -> VoiceDaveResult { if ok { .Accepted } else { .Failed } }
+
+priv fn drive_mls<B: ?Discard + VoiceDaveBackend>(mut b: B, action: VoiceDaveAction) -> VoiceDaveResult {
+    if action is .KeyPackage(version) {
+        let .Some(bytes) = b.key_package(version) else { return .Failed }
+        return .Reply(move bytes)
+    }
+    let .Message(message) = action else { return .Failed }
+    match message {
+        .ExternalSender(data) => accepted(b.external_sender(data)),
+        .Proposals(data) => match b.proposals(data) {
+            .Nothing => .Accepted,
+            .CommitWelcome(bytes) => .Reply(move bytes),
+            .Failed => .Failed,
+        },
+        .AnnounceCommit { transition_id, commit } => accepted(b.announce_commit(transition_id, commit)),
+        .Welcome { transition_id, welcome } => accepted(b.welcome(transition_id, welcome)),
+        .PrepareEpoch { epoch, protocol_version } => accepted(b.prepare_epoch(epoch, protocol_version)),
+        .PrepareTransition { transition_id, protocol_version } => accepted(b.prepare_transition(transition_id, protocol_version)),
+        .ExecuteTransition { transition_id } => accepted(b.execute_transition(transition_id)),
+    }
+}
+
+priv fn drive_participant<B: ?Discard + VoiceDaveParticipants>(mut b: B, action: VoiceDaveAction) -> VoiceDaveResult {
+    match action {
+        .Local(ssrc) => b.set_local_ssrc(ssrc),
+        .Join(user) => b.add_user(user),
+        .Leave(user) => b.remove_user(user),
+        _ => return .Failed,
+    }
+    .Accepted
+}
+
+priv fn drive_voice<B: ?Discard + VoiceDaveBackend + VoiceDaveParticipants>(mut b: B, action: VoiceDaveAction) -> VoiceDaveResult {
+    match action {
+        .KeyPackage(_) | .Message(_) => drive_mls(mut b, action),
+        _ => drive_participant(mut b, action),
+    }
+}

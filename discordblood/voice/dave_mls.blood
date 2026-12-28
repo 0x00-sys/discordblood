@@ -15,8 +15,8 @@ priv fn mls_reply(opcode: u8, payload: [u8]) -> Vec<u8> fails { Error } {
     std.bytes.Bytes.into_vec(move frame)
 }
 
-priv fn mls_key_package<B: ?Discard + VoiceDaveBackend>(mut backend: B, version: u16) -> Vec<u8> fails { Error } {
-    let .Some(package_bytes) = VoiceDaveBackend.key_package(mut backend, version) else {
+priv fn mls_key_package(run: |VoiceDaveAction| -> VoiceDaveResult from {}, version: u16) -> Vec<u8> fails { Error } {
+    let .Reply(package_bytes) = run(.KeyPackage(version)) else {
         fail Error { reason: "DAVE key package failed" }
     }
     mls_reply(26, package_bytes)?
@@ -34,7 +34,7 @@ priv fn mls_version(text: str) -> u16 fails { Error } {
     d.dave_protocol_version
 }
 
-priv fn receive_mls<B: ?Discard + VoiceDaveBackend>(mut backend: B, maximum: u16, mut t: DaveTransitions,
+priv fn process_mls(run: |VoiceDaveAction| -> VoiceDaveResult from {}, maximum: u16, mut t: DaveTransitions,
     message: http.WsMessage) -> Option<DaveReply> fails { Error } {
     match message {
         .Text(text) => {
@@ -49,38 +49,33 @@ priv fn receive_mls<B: ?Discard + VoiceDaveBackend>(mut backend: B, maximum: u16
                     return .None
                 }
                 check_dave_version(version, maximum)?
-                let reply = mls_key_package(mut backend, version)?
+                let reply = mls_key_package(run, version)?
                 t.active = .Some(version)
                 t.prepared = version
                 return .Some(.Binary(move reply))
             }
             if op < 21 || op > 31 { return .None }
             let .Some(frame) = VoiceDaveFrame.parse_text(text)? else { return .None }
-            dave_control(mut t, mut backend, maximum, frame.message)?
+            dave_control(mut t, run, maximum, frame.message)?
         },
         .Binary(bytes) => {
             let .Some(frame) = VoiceDaveFrame.parse_binary(bytes)? else { return .None }
-            let version = t.prepared
-            let accepted = match frame.message {
-                .ExternalSender(sender) => VoiceDaveBackend.external_sender(mut backend, sender),
-                .Proposals(data) => match VoiceDaveBackend.proposals(mut backend, data) {
-                    .CommitWelcome(payload) => return .Some(.Binary(mls_reply(28, payload)?)),
-                    .Nothing => true,
-                    .Failed => false,
-                },
-                .AnnounceCommit { transition_id, commit } => {
-                    check_dave_version(version, maximum)?
-                    let valid = VoiceDaveBackend.announce_commit(mut backend, transition_id, commit)
-                    return mls_transition(mut t, mut backend, transition_id, valid)?
-                },
-                .Welcome { transition_id, welcome } => {
-                    check_dave_version(version, maximum)?
-                    let valid = VoiceDaveBackend.welcome(mut backend, transition_id, welcome)
-                    return mls_transition(mut t, mut backend, transition_id, valid)?
-                },
-                _ => false,
+            let transition: Option<u16> = match frame.message {
+                .AnnounceCommit { transition_id, .. } => .Some(transition_id),
+                .Welcome { transition_id, .. } => .Some(transition_id),
+                _ => .None,
             }
-            if !accepted { fail Error { reason: "DAVE backend rejected MLS message" } }
+            if transition.is_some() { check_dave_version(t.prepared, maximum)? }
+            let result = run(.Message(frame.message))
+            if transition is .Some(id) {
+                if result is .Ignored { return .None }
+                return mls_transition(mut t, run, id, result is .Accepted)?
+            }
+            match move result {
+                .Accepted => (),
+                .Reply(payload) if frame.message is .Proposals(_) => return .Some(.Binary(mls_reply(28, payload)?)),
+                _ => fail Error { reason: "DAVE backend rejected MLS message" },
+            }
             .None
         },
     }

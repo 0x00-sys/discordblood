@@ -71,6 +71,8 @@ After changing HTTP layers used by workers, build `ping.main` with `http.Client.
 
 Check installation instructions in a separate project using the Git dependency. Blood checks permissions on downloaded packages differently from workspace members.
 
+For voice driver changes, cover join, replay, participant changes and both media directions with `sh blood.sh test discordblood/voice`.
+
 For cache changes, test disabled caching, selected types and eviction. Queue a later change before reading a previous value.
 
 For `cache/voice_states.blood`, test the same user in two servers. A null `channel_id` disconnects the user in one server. An omitted `channel_id` keeps the cached channel.

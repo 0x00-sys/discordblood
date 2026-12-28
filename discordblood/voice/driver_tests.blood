@@ -1,0 +1,21 @@
+namespace discordblood
+
+priv fn receive_mls<B: ?Discard + std.Storable + VoiceDaveBackend>(mut backend: B, maximum: u16, mut t: DaveTransitions,
+    message: http.WsMessage) -> Option<DaveReply> fails { Error } {
+    process_mls({ action => drive_mls(mut backend, action) }, maximum, mut t, message)?
+}
+
+priv fn receive_dave_participants<B: ?Discard + std.Storable + VoiceDaveParticipants>(
+    mut s: VoiceSpeakers, local: Id, mut backend: B, text: str) -> Option<VoiceSpeakingUpdate> fails { Error } {
+    process_participants(mut s, local, text) { action => drive_participant(mut backend, action) }?
+}
+
+test "DAVE ignores an in-flight commit during reset without sending ready or requesting another key" {
+    let t = DaveTransitions { prepared: 1 }
+    let frame = http.WsMessage.Binary([0, 1, 29, 0, 4, 1])
+    let reply = process_mls({ action =>
+        assert action is .Message(.AnnounceCommit { .. })
+        .Ignored
+    }, 1, mut t, frame)?
+    assert reply.is_none() && t.pending.is_none() && t.active.is_none()
+}

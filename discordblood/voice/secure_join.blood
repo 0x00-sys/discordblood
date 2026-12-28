@@ -43,17 +43,34 @@ priv fn current_voice_attempt(b: Bot, c: VoiceCredentials) -> bool {
 }
 
 /// Call on either update instead of take_voice_credentials. None means no matching pair. The deadline is in monotonic nanoseconds.
-pub fn Bot.complete_voice_join<D: ?Discard + VoiceDaveBackend + VoiceDaveParticipants + VoiceDaveEncryptor,
+pub fn Bot.complete_voice_join<D: ?Discard + std.Storable + VoiceDaveBackend + VoiceDaveParticipants + VoiceDaveEncryptor,
     B: ?Discard + VoiceTransportBackend>(b: Bot, r: VoiceJoinRequest, deadline: u64,
     create_dave: (Id, Id) -> Option<D>, create_transport: () -> B, on_speaking: VoiceSpeakingUpdate -> (),
     sinks: VoiceSinks = VoiceSinks {}) -> Option<VoiceConnection<D, B>> needs { Io } fails { Error } {
     open_voice_join(b, r, deadline, create_dave, create_transport, on_speaking, sinks) { url => try dial_voice(url) }?
 }
 
-priv fn open_voice_join<D: ?Discard + VoiceDaveBackend + VoiceDaveParticipants + VoiceDaveEncryptor,
+pub fn Bot.join_with_driver<D: ?Discard + std.Storable + VoiceDaveBackend + VoiceDaveEncryptor,
+    B: ?Discard + VoiceTransportBackend>(b: Bot, r: VoiceJoinRequest, deadline: u64,
+    create_dave: (Id, Id) -> Option<D>, create_transport: () -> B, on_speaking: VoiceSpeakingUpdate -> (),
+    sinks: VoiceSinks,
+    drive: |mut D, VoiceDaveAction| -> VoiceDaveResult from {}) -> Option<VoiceConnection<D, B>> needs { Io } fails { Error } {
+    driven_join(b, r, deadline, create_dave, create_transport, on_speaking, sinks, drive, { url => try dial_voice(url) })?
+}
+
+priv fn open_voice_join<D: ?Discard + std.Storable + VoiceDaveBackend + VoiceDaveParticipants + VoiceDaveEncryptor,
     B: ?Discard + VoiceTransportBackend>(b: Bot, r: VoiceJoinRequest, deadline: u64,
     create_dave: (Id, Id) -> Option<D>, create_transport: () -> B, on_speaking: VoiceSpeakingUpdate -> (),
     sinks: VoiceSinks, dial: str -> Result<http.WsConn, Error>) -> Option<VoiceConnection<D, B>> needs { Io } fails { Error } {
+    driven_join(b, r, deadline, create_dave, create_transport, on_speaking, sinks,
+        { mut backend, action => drive_voice(mut backend, action) }, dial)?
+}
+
+priv fn driven_join<D: ?Discard + std.Storable + VoiceDaveBackend + VoiceDaveEncryptor,
+    B: ?Discard + VoiceTransportBackend>(b: Bot, r: VoiceJoinRequest, deadline: u64,
+    create_dave: (Id, Id) -> Option<D>, create_transport: () -> B, on_speaking: VoiceSpeakingUpdate -> (),
+    sinks: VoiceSinks, drive: |mut D, VoiceDaveAction| -> VoiceDaveResult from {},
+    dial: str -> Result<http.WsConn, Error>) -> Option<VoiceConnection<D, B>> needs { Io } fails { Error } {
     if std.tasks.scope_cancelled() || b.quit.is_set() { fail Error { reason: "voice join cancelled" } }
     if std.sys.Clock.now() >= deadline { fail Error { reason: "voice join timed out" } }
     let .Some(c) = take_voice_attempt(b, r) else { return .None }
@@ -65,7 +82,7 @@ priv fn open_voice_join<D: ?Discard + VoiceDaveBackend + VoiceDaveParticipants +
     let speakers = VoiceSpeakers.new()
     let (server, ssrc) = loop {
         check_voice_attempt(b, c, deadline)?
-        if voice_join_step(mut g, mut transport, mut speakers, deadline, on_speaking, b, c)? is .Discover { server, ssrc } {
+        if voice_join_step(mut g, mut transport, mut speakers, deadline, on_speaking, b, c, drive)? is .Discover { server, ssrc } {
             break (server, ssrc)
         }
     }
@@ -85,7 +102,7 @@ priv fn open_voice_join<D: ?Discard + VoiceDaveBackend + VoiceDaveParticipants +
         if ready {
             return .Some(VoiceConnection { generation: id.generation, gateway: move g, transport, socket, speakers, ssrc, endpoint: move c.endpoint })
         }
-        let _ = voice_join_step(mut g, mut transport, mut speakers, deadline, on_speaking, b, c)?
+        let _ = voice_join_step(mut g, mut transport, mut speakers, deadline, on_speaking, b, c, drive)?
     }
 }
 
@@ -94,12 +111,13 @@ priv fn check_voice_attempt(b: Bot, c: VoiceCredentials, deadline: u64) needs { 
     if std.sys.Clock.now() >= deadline { fail Error { reason: "voice join timed out" } }
 }
 
-priv fn voice_join_step<D: ?Discard + VoiceDaveBackend + VoiceDaveParticipants, B: ?Discard + VoiceTransportBackend>(
+priv fn voice_join_step<D: ?Discard + std.Storable, B: ?Discard + VoiceTransportBackend>(
     mut g: VoiceDaveGateway<D>, mut transport: VoiceTransportSession<B>, mut speakers: VoiceSpeakers, deadline: u64,
-    on_speaking: VoiceSpeakingUpdate -> (), b: Bot, c: VoiceCredentials) -> VoiceTransportStep needs { Io } fails { Error } {
+    on_speaking: VoiceSpeakingUpdate -> (), b: Bot, c: VoiceCredentials,
+    drive: |mut D, VoiceDaveAction| -> VoiceDaveResult from {}) -> VoiceTransportStep needs { Io } fails { Error } {
     // A backend can become ready or a join can be cancelled without a gateway message.
     let wake = std.num.min(deadline, std.sys.Clock.now().saturating_add(SECOND))
-    let .Some((message, update)) = g.next_with_participants(mut speakers, wake)? else { return .Nothing }
+    let .Some((message, update)) = g.next_driven_event(mut speakers, wake, drive)? else { return .Nothing }
     check_voice_attempt(b, c, deadline)?
     if update is .Some(event) { on_speaking(event) }
     let .Text(text) = message else { return .Nothing }
