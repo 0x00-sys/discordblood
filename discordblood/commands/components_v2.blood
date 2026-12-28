@@ -163,6 +163,9 @@ impl std.Json for MessageComponent {
                 let row: RowKinds = std.Json.from_json_at(bytes, mut probe, depth)?
                 for child in row.components {
                     if child.kind == 25 { return .OverflowRow(std.Json.from_json_at(bytes, mut at, depth)?) }
+                    if child.kind != 2 && !is_select(child.kind) {
+                        return .Unknown(std.Json.from_json_at(bytes, mut at, depth)?)
+                    }
                 }
                 .Row(std.Json.from_json_at(bytes, mut at, depth)?)
             },
