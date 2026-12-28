@@ -1,0 +1,66 @@
+namespace discordblood
+
+@derive(Copy)
+priv struct DaveTransitions {
+    active: Option<u16> = .None,
+    prepared: u16 = 0,
+    pending: Option<u16> = .None,
+}
+
+priv fn prepare_dave_transition<B: ?Discard + VoiceDaveBackend>(mut t: DaveTransitions, mut backend: B,
+    id: u16, version: u16) -> Option<http.WsMessage> fails { Error } {
+    if !VoiceDaveBackend.prepare_transition(mut backend, id, version) {
+        fail Error { reason: "DAVE transition preparation failed" }
+    }
+    t.prepared = version
+    t.pending = .Some(id)
+    if id == 0 {
+        execute_dave_transition(mut t, mut backend, id)?
+        return .None
+    }
+    .Some(.Text("{\"op\":23,\"d\":{\"transition_id\":$id}}"))
+}
+
+priv fn execute_dave_transition<B: ?Discard + VoiceDaveBackend>(mut t: DaveTransitions, mut backend: B,
+    id: u16) fails { Error } {
+    if t.pending != .Some(id) { return }
+    if !VoiceDaveBackend.execute_transition(mut backend, id) {
+        fail Error { reason: "DAVE transition execution failed" }
+    }
+    t.active = .Some(t.prepared)
+    t.pending = .None
+}
+
+priv fn dave_control<B: ?Discard + VoiceDaveBackend>(mut t: DaveTransitions, mut backend: B,
+    maximum: u16, message: VoiceDaveMessage) -> Option<http.WsMessage> fails { Error } {
+    if message is .ExecuteTransition { transition_id } {
+        execute_dave_transition(mut t, mut backend, transition_id)?
+        return .None
+    }
+    if t.active.is_none() { fail Error { reason: "missing voice session description" } }
+    match message {
+        .PrepareTransition { transition_id, protocol_version } => {
+            check_dave_version(protocol_version, maximum)?
+            prepare_dave_transition(mut t, mut backend, transition_id, protocol_version)?
+        },
+        .PrepareEpoch { epoch, protocol_version } => {
+            check_dave_version(protocol_version, maximum)?
+            let response = if epoch == 1 {
+                mls_key_package(mut backend, protocol_version)?
+            } else {
+                if !VoiceDaveBackend.prepare_epoch(mut backend, epoch, protocol_version) {
+                    fail Error { reason: "DAVE epoch preparation failed" }
+                }
+                .None
+            }
+            t.pending = .None
+            t.prepared = protocol_version
+            response
+        },
+        _ => fail Error { reason: "unexpected DAVE control" },
+    }
+}
+
+priv fn check_dave_version(version: u16, maximum: u16) fails { Error } {
+    if version == 0 || version > maximum { fail Error { reason: "unsupported DAVE version" } }
+}

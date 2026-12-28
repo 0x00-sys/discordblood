@@ -1,0 +1,61 @@
+namespace discordblood
+
+test "a slow Identify holds only its token and bucket until the write ends" {
+    provide { std.sys.Clock.Test } {
+        let limiter = IdentifyLimiter.new()
+        defer limiter.close()
+        let options = Options { intents: 0, shards: 4 }
+        let first = limiter.bot("one", options)
+        defer first.close()
+        let second = limiter.bot("one", options)
+        defer second.close()
+        let other = limiter.bot("two", options)
+        defer other.close()
+        let result = try_identify(first, 1, 2) {
+            std.sys.Clock.Test.advance(std.time.nanos(6 * SECOND))
+            assert try_identify(second, 3, 2, { => false }) is .Wait(at) && at > 6 * SECOND
+            assert try_identify(second, 2, 2, { => true }) == .Sent(6 * SECOND)
+            assert try_identify(other, 1, 2, { => true }) == .Sent(6 * SECOND)
+            true
+        }
+        assert result == .Sent(6 * SECOND)
+        std.sys.Clock.Test.advance(std.time.nanos(5250 * MS - 1))
+        assert try_identify(second, 3, 2, { => false }) == .Wait(11250 * MS)
+        std.sys.Clock.Test.advance(std.time.nanos(1))
+        assert try_identify(second, 3, 2, { => true }) == .Sent(11250 * MS)
+        assert limiter.buckets.with_mutex({ buckets => buckets.len() }) == 1
+    }
+}
+
+test "a failed Identify keeps its cooldown after the bot closes and concurrency changes" {
+    provide { std.sys.Clock.Test } {
+        let limiter = IdentifyLimiter.new()
+        defer limiter.close()
+        let options = Options { intents: 0, shards: 4 }
+        let first = limiter.bot("one", options)
+        let result = try_identify(first, 1, 1) {
+            std.sys.Clock.Test.advance(std.time.nanos(2 * SECOND))
+            false
+        }
+        first.close()
+        assert result is .Failed
+        let next = limiter.bot("one", options)
+        defer next.close()
+        assert try_identify(next, 3, 2, { => false }) == .Wait(7250 * MS)
+        std.sys.Clock.Test.advance(std.time.nanos(5250 * MS))
+        assert try_identify(next, 3, 2, { => true }) == .Sent(7250 * MS)
+    }
+}
+
+test "shards of a standalone bot recheck the bucket when several wake together" {
+    provide { std.sys.Clock.Test } {
+        let bot = Bot.new("one", Options { intents: 0, shards: 3 })
+        defer bot.close()
+        assert try_identify(bot, 0, 1, { => true }) == .Sent(0)
+        assert try_identify(bot, 1, 1, { => false }) == .Wait(5250 * MS)
+        assert try_identify(bot, 2, 1, { => false }) == .Wait(5250 * MS)
+        std.sys.Clock.Test.advance(std.time.nanos(5250 * MS))
+        assert try_identify(bot, 2, 1, { => true }) == .Sent(5250 * MS)
+        assert try_identify(bot, 1, 1, { => false }) == .Wait(10500 * MS)
+    }
+}

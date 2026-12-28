@@ -34,15 +34,18 @@ priv struct VoiceServerUpdate { guild_id: Id, endpoint: Option<str>, token: str 
 priv struct VoiceServer { endpoint: str, token: std.Redacted<str> }
 
 @derive(Copy)
-priv enum VoiceJoinPhase { Pending, Active, ServerChanged, Closing }
+priv enum VoiceChange { Idle, Ready, Closing }
 
 priv struct VoiceJoin {
     channel_id: Id,
     deadline: u64,
     generation: u64,
-    phase: VoiceJoinPhase = .Pending,
+    pending: bool = true,
+    change: VoiceChange = .Idle,
     sequence: Option<u64> = .None,
     sent: bool = false,
+    moving: bool = false,
+    issued: Option<VoiceServer> = .None,
     state: Option<VoiceState> = .None,
     server: Option<VoiceServer> = .None,
 }
@@ -51,7 +54,7 @@ priv fn expire_voice_joins(mut q: GatewayRequests, now: u64) {
     if now < q.voice_deadline { return }
     let next = std.u64.MAX
     q.joins.retain { _, join =>
-        if !(join.phase is .Pending) { return true }
+        if !join.pending { return true }
         if join.deadline <= now { return join.state.is_some() && join.server.is_some() }
         next = std.num.min(next, join.deadline)
         true
@@ -70,42 +73,53 @@ pub fn Bot.request_voice_join(b: Bot, r: VoiceJoinRequest) needs { std.sys.Clock
     let problem: Option<str> = b.requests.with { mut q =>
         let now = std.sys.Clock.now()
         expire_voice_joins(mut q, now)
-        if q.joins.get_view(r.guild_id) is .Some(join) && join.phase is .Pending {
+        if q.joins.get_view(r.guild_id) is .Some(join) && join.pending {
             return .Some("voice join already pending")
         }
         if q.pending.len() >= b.options.queue { return .Some("voice join queue full") }
         if q.joins.len() >= b.options.queue {
             let pending: u64 = 0
-            q.joins.for_each { _, join => if join.phase is .Pending { pending += 1 } }
+            q.joins.for_each { _, join => if join.pending { pending += 1 } }
             if pending >= b.options.queue { return .Some("voice join queue full") }
         }
         let deadline = now.saturating_add(11 * SECOND)
         q.voice_deadline = std.num.min(q.voice_deadline, deadline)
         q.voice_generation = q.voice_generation.wrapping_add(1)
-        q.joins.insert(r.guild_id, VoiceJoin { channel_id: r.channel_id, deadline, generation: q.voice_generation })
+        let join = VoiceJoin { channel_id: r.channel_id, deadline, generation: q.voice_generation }
+        if q.joins.get_view(r.guild_id) is .Some(old) && (old.moving || old.channel_id != r.channel_id) {
+            join.moving = true
+            join.issued = old.issued.clone()
+            join.sequence = old.sequence
+        }
+        q.joins.insert(r.guild_id, move join)
         q.pending.push(GatewayQuery { guild: r.guild_id, kind: .VoiceJoin(q.voice_generation), frame: frame.clone() })
         .None
     }
     if problem is .Some(reason) { fail Error { reason: reason.clone() } }
 }
 
-priv fn voice_credentials(join: VoiceJoin) -> Option<VoiceCredentials> {
+priv fn voice_credentials(mut join: VoiceJoin) -> Option<VoiceCredentials> {
     let .Some(state) = join.state else { return .None }
-    let .Some(server) = join.server else { return .None }
+    let .Some(server) = std.mem.replace(mut join.server, .None) else { return .None }
+    join.issued = .Some(server.clone())
+    join.pending = false
+    join.change = .Idle
+    join.moving = false
     .Some(VoiceCredentials {
         guild_id: state.guild_id, channel_id: join.channel_id, user_id: state.user_id,
-        session_id: state.session_id.clone(), endpoint: server.endpoint.clone(), token: server.token.clone(),
+        session_id: state.session_id.clone(), endpoint: move server.endpoint, token: move server.token,
     })
 }
 
-/// Check on either voice update until credentials arrive. Then use apply_voice_server_update.
+/// Check on either update for a join. Use apply_voice_move to replace an open gateway.
 pub fn Bot.take_voice_credentials(b: Bot, guild: Id) -> Option<VoiceCredentials> {
     b.requests.with { mut q =>
-        let .Some(join) = q.joins.get_view(guild) else { return .None }
-        if !(join.phase is .Pending) { return .None }
-        let .Some(result) = voice_credentials(join) else { return .None }
-        let _ = q.joins.modify(guild) { mut item => item.phase = .Active }
-        .Some(move result)
+        let result: Option<VoiceCredentials> = .None
+        let _ = q.joins.modify(guild) { mut join =>
+            if !join.pending || join.change is .Closing { return }
+            result = voice_credentials(mut join)
+        }
+        result
     }
 }
 
@@ -126,8 +140,11 @@ priv fn update_voice(mut q: GatewayRequests, e: Event, shards: u64) {
     if e.name == "READY" {
         let _ = q.voice_users.remove(e.shard)
         for guild in q.joins.keys() {
-            if (guild.value >> 22) % shards == e.shard && q.joins.get_view(guild) is .Some(join) && join.sent {
+            if (guild.value >> 22) % shards != e.shard { continue }
+            if q.joins.get_view(guild) is .Some(join) && join.sent {
                 let _ = q.joins.remove(guild)
+            } else {
+                let _ = q.joins.modify(guild) { mut join => join.sequence = .None }
             }
         }
         let .Ok(ready) = try std.json.decode<VoiceReady>(e.json) else { return }
@@ -142,13 +159,15 @@ priv fn update_voice(mut q: GatewayRequests, e: Event, shards: u64) {
         let left = false
         let _ = q.joins.modify(state.guild_id) { mut join =>
             if !accept_voice_update(mut join, e) { return }
-            if state.channel_id == .Some(join.channel_id) && !state.session_id.is_empty() {
-                join.state = .Some(state.clone())
-            } else if !(join.phase is .Pending) {
+            if !join.pending && state.channel_id.is_none() {
                 left = true
-            } else {
+            } else if state.channel_id is .Some(channel) && channel.value != 0 && !state.session_id.is_empty() &&
+                (!join.pending || channel == join.channel_id) {
+                update_voice_channel(mut join, state, channel)
+            } else if join.pending {
                 join.state = .None
                 join.server = .None
+                if join.change is .Ready { join.change = .Idle }
                 next = std.num.min(next, join.deadline)
             }
         }
@@ -159,16 +178,14 @@ priv fn update_voice(mut q: GatewayRequests, e: Event, shards: u64) {
         if server.endpoint.is_none() && (try std.json.Cursor.new(e.json).field("endpoint")).is_err() { return }
         let _ = q.joins.modify(server.guild_id) { mut join =>
             if !accept_voice_update(mut join, e) { return }
-            if !(join.phase is .Pending) {
+            if !join.pending || join.moving {
                 update_voice_server(mut join, server)
-                return
-            }
-            if server.endpoint is .Some(host) && !host.is_empty() && !server.token.is_empty() {
+            } else if server.endpoint is .Some(host) && !host.is_empty() && !server.token.is_empty() {
                 join.server = .Some(VoiceServer { endpoint: host.clone(), token: std.Redacted.new(server.token.clone()) })
             } else {
                 join.server = .None
-                next = std.num.min(next, join.deadline)
             }
+            if join.pending && join.server.is_none() { next = std.num.min(next, join.deadline) }
         }
     }
     q.voice_deadline = next

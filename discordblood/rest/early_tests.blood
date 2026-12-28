@@ -1,0 +1,47 @@
+namespace discordblood
+
+test "global 429 headers apply while the body is still open" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        for header in ["x-ratelimit-global", "x-ratelimit-scope"] {
+            let headers = http.ClientHeaders.new()
+            headers.set("retry-after", "60") ?? ()
+            headers.set(header, if header == "x-ratelimit-global" { "TRUE" } else { "Global" }) ?? ()
+            http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Exact { path: "/a" }, 429, move headers, [65]))
+            assert b.limits.with({ mut l => l.take("a", 0) }) == .Go
+            provide { RateLimitCall(b.limits, "a", "") } {
+                let head = http.Call.open(http.ClientRequest.new(.Get, "https://discord.com/a"))?
+                let (_, _, handle) = http.OpenedResponse.into_parts(move head)
+                defer http.Call.close_body_quiet(move handle)
+                assert http.ClientStubCtrl.open_body_count() == 1
+                let now = std.sys.Clock.now()
+                assert b.limits.with({ mut l => l.take("b", now) }) is .Wait(_)
+                assert b.limits.with({ mut l => l.take("a", now) }) == .Busy
+            }
+            b.limits.with { mut l => l = Limits.new() }
+            http.ClientStubCtrl.clear_routes()
+        }
+    }
+}
+
+test "a shared 429 pauses other credentials before the body is read" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let headers = http.ClientHeaders.new()
+        headers.set("retry-after", "30") ?? ()
+        headers.set("x-ratelimit-scope", "shared") ?? ()
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Exact { path: "/a" }, 429, move headers, []))
+        assert b.limits.with({ mut l => take_scoped(mut l, "a", 0, "x") }) == .Go
+        provide { RateLimitCall(b.limits, "a", "x") } {
+            let head = http.Call.open(http.ClientRequest.new(.Get, "https://discord.com/a"))?
+            let (_, _, handle) = http.OpenedResponse.into_parts(move head)
+            defer http.Call.close_body_quiet(move handle)
+            let now = std.sys.Clock.now()
+            assert b.limits.with({ mut l => take_scoped(mut l, "a", now, "y") }) is .Wait(_)
+            assert b.limits.with({ mut l => take_scoped(mut l, "a", now, "x") }) == .Busy
+            assert b.limits.with({ mut l => take_scoped(mut l, "b", now, "x") }) == .Go
+        }
+    }
+}

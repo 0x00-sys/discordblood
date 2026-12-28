@@ -24,7 +24,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Cancel gateway connection setup when the bot stops
 - [x] Set the initial presence in Identify
 - [x] Set the large server threshold in Identify
-- [ ] Pace Identify writes per token and bucket from the end of each write
+- [x] Pace Identify writes per token and bucket from the end of each write
 - [x] Time out silent connections waiting for READY or RESUMED, allowing long replays
 - [x] Reject dispatches before READY on a fresh login but allow replay on resume
 - [x] Reconnect after one missed heartbeat ACK even when dispatches continue while reads are active
@@ -33,7 +33,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Report shard connections and disconnects to handlers, including terminal close codes
 - [x] Expose the sequence number of each dispatch
 - [x] Register and remove handlers during dispatch
-- [ ] Keep one-shot handlers safe under concurrent dispatch
+- [x] Keep one-shot handlers safe under concurrent dispatch
 - [x] Decode RATE_LIMITED with the opcode, retry delay and request metadata
 - [x] Request channel info and decode CHANNEL_INFO
 - [x] Request soundboard sounds and decode SOUNDBOARD_SOUNDS
@@ -42,14 +42,14 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 - [ ] Choose which record types use the shared cache
 - [ ] Give handlers the previous cached message on edit or deletion
-- [ ] Update last message IDs for messages and new forum or media posts
+- [x] Update last message IDs for messages and new forum or media posts
 - [x] Update or clear the last pin time on CHANNEL_PINS_UPDATE
 - [x] Sync active threads for the parents named in THREAD_LIST_SYNC or the whole server
 - [x] Evict archived threads and children of deleted channels
 - [x] Track thread membership changes, including removal of the bot
 - [x] Cache presences from server events and member chunks without clearing omitted user fields
-- [ ] Track normal and burst reactions, including removals by emoji and duplicate bot events
-- [ ] Apply poll votes to known answers when results are cached
+- [x] Track normal and burst reactions, including removals by emoji and duplicate bot events
+- [x] Apply poll votes to known answers when results are cached
 - [x] Refresh cached emoji and sticker lists from server events
 - [ ] Track soundboard changes and full list replacements
 - [ ] Track stage instances from server creation through deletion
@@ -80,7 +80,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Read forum tags, layout and default reactions from channels
 - [x] Decode rich presence activities with timestamps, assets and application IDs
 - [x] Build avatar URLs with server, user and default avatar fallbacks
-- [ ] Resolve mentions in message text without revealing hidden channels
+- [x] Resolve mentions in message text without revealing hidden channels
 - [x] Use the highest colored role, preferring the older role on ties
 - [x] Calculate member and message author permissions from one consistent cache snapshot
 - [x] Distinguish the bot's denied access from unknown permissions for others in hidden channels
@@ -226,8 +226,8 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
 - [x] Stop retrying 429s without a positive delay. Pause the affected scope for non-JSON replies
 - [x] Separate OAuth2 route and global limits by access token while respecting shared resource limits
-- [ ] Honor absolute rate limit resets using the server date to account for clock skew
-- [ ] Apply 429 headers, including global scope, before reading a slow or oversized body
+- [x] Honor absolute rate limit resets using the server date to account for clock skew
+- [x] Apply 429 headers, including global scope, before reading a slow or oversized body
 - [ ] Track separate rate limits for webhook execution and message edits by webhook ID
 - [ ] Share unauthenticated global limits across bots without blocking authenticated requests
 - [ ] Give interaction followups and edits short-lived limits per token without storing raw tokens
@@ -261,16 +261,16 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`
 - [ ] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
 - [x] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE
-- [ ] Handle DAVE transitions when people join or leave
+- [x] Handle DAVE transitions when people join or leave
 - [ ] Rejoin the group after an invalid MLS commit or welcome
 - [ ] Complete the join only when the requested channel has a secure voice connection
 - [ ] Resume voice and process missed messages while keeping the UDP connection and DAVE session
 - [ ] Start a fresh join if the session has expired
-- [ ] Move channels with a fresh session even if the server address stays the same
+- [x] Move channels with a fresh session even if the server address stays the same
 - [x] Request a channel leave and cancel pending joins
 - [ ] Cancel voice reconnects when leaving the channel
 - [x] Signal speaking before audio and send five frames of silence before stopping
-- [ ] Encrypt and send Opus frames when DAVE is ready, paced by frame duration
+- [x] Encrypt and send Opus frames when DAVE is ready, paced by frame duration
 - [x] Match each audio stream to its speaker and forget it when they leave
 - [x] Receive and decrypt Opus frames for each speaker
 
@@ -288,16 +288,16 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [ ] Cancel in-flight handshakes and UDP discovery on close
 - [ ] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
 - [ ] Apply the voice message size limit during resume and back off after repeated oversized messages
-- [ ] Send UDP keepalives and recover from write failures only if the socket is still current
+- [x] Send UDP keepalives and recover from write failures only if the socket is still current
 - [ ] Replace a pending WebSocket resume with one fresh join on UDP failure
 - [ ] Ignore stale events, retries and teardown from a previous connection or join
 - [ ] Restore active voice connections after a shard reconnect with the latest channel, mute and deaf settings
 - [x] Create a DAVE backend per fresh session and advertise its supported version in Identify
-- [ ] Tell DAVE the local SSRC and report each remote participant joining or leaving once
+- [x] Tell DAVE the local SSRC and report each remote participant joining or leaving once
 - [x] Reject malformed DAVE messages before calling the backend
 - [ ] Stop media before closing DAVE and reject callbacks from a closed session
 - [ ] Hold the current Opus frame during DAVE transitions and expose readiness to callers
-- [ ] Route marked frames from peers that switch to DAVE before the local transition
+- [x] Route marked frames from peers that switch to DAVE before the local transition
 - [x] Require a working transport backend before accepting the negotiated mode or consuming queued audio
 - [x] Keep bounded Opus queues across reconnects and release them on leave
 - [ ] Skip the receive queue and reader when deafened

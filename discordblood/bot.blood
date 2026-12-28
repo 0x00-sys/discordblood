@@ -50,8 +50,7 @@ pub struct Bot {
     token: std.Redacted<str>,
     events: Vec<std.sync.Channel<Event>>,
     limits: std.sync.Mutex<Limits>,
-    /// When each login bucket may log in again.
-    logins: std.sync.Mutex<Map<u64, u64>>,
+    logins: IdentifyLimiter,
     presence: std.sync.Mutex<GatewayPresence>,
     presence_version: std.sync.Atomic<u64>,
     requests: std.sync.Mutex<GatewayRequests>,
@@ -60,7 +59,15 @@ pub struct Bot {
     quit: std.sync.WaitFlag,
 }
 
+/// For multiple bots using one token, call [[IdentifyLimiter.bot]] on a shared limiter.
 pub fn Bot.new(token: str, options: Options) -> Bot requires options.workers > 0 && options.queue > 0 {
+    let limiter = IdentifyLimiter.new()
+    defer limiter.close()
+    limiter.bot(token, options)
+}
+
+pub fn IdentifyLimiter.bot(limiter: IdentifyLimiter, token: str, options: Options) -> Bot
+    requires options.workers > 0 && options.queue > 0 {
     let count = if options.ordered { std.num.min(options.queue, options.workers) } else { 1 }
     let events: Vec<std.sync.Channel<Event>> = Vec.new_linear()
     for i in 0..count {
@@ -69,7 +76,7 @@ pub fn Bot.new(token: str, options: Options) -> Bot requires options.workers > 0
     }
     Bot {
         options: options.clone(), selected: try selected_shards(options), token: std.Redacted.new(token.clone()), events,
-        limits: std.sync.Mutex.new(Limits.new()), logins: std.sync.Mutex.new(Map.new()),
+        limits: std.sync.Mutex.new(Limits.new()), logins: IdentifyLimiter { buckets: limiter.buckets.share() },
         presence: std.sync.Mutex.new(GatewayPresence { shards: std.num.max(options.shards, 1) }),
         presence_version: std.sync.Atomic.new(0),
         requests: std.sync.Mutex.new(GatewayRequests {}),
@@ -82,7 +89,7 @@ pub fn Bot.close(move b: Bot) {
     let Bot { options: _, selected: _, token: _, events, limits, logins, presence, presence_version, requests, cache, fatal, quit } = move b
     std.Vec.drain_with(move events) { move q => std.sync.Channel.release(move q) }
     let _ = std.sync.Mutex.into_inner(move limits)
-    let _ = std.sync.Mutex.into_inner(move logins)
+    logins.close()
     let _ = std.sync.Mutex.into_inner(move presence)
     let _ = std.sync.Atomic.into_inner(move presence_version)
     let _ = std.sync.Mutex.into_inner(move requests)

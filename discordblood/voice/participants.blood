@@ -1,0 +1,60 @@
+namespace discordblood
+
+pub trait VoiceDaveParticipants {
+    fn set_local_ssrc(mut backend: Self, ssrc: u32)
+    fn add_user(mut backend: Self, user: Id)
+    fn remove_user(mut backend: Self, user: Id)
+}
+
+@derive(std.Json)
+priv struct VoiceClientsConnect { user_ids: Vec<Id> }
+
+/// Use instead of next_message and receive_event. Reset speakers only on a fresh session.
+pub fn VoiceDaveGateway.next_with_participants<B: ?Discard + VoiceDaveBackend + VoiceDaveParticipants>(
+    mut g: VoiceDaveGateway<B>, mut speakers: VoiceSpeakers, deadline: u64)
+    -> Option<(http.WsMessage, Option<VoiceSpeakingUpdate>)> needs { Io } fails { Error } {
+    let .Some(message) = g.next_message(deadline)? else { return .None }
+    errdefer { g.failed = true }
+    let update: Option<VoiceSpeakingUpdate> = match message {
+        .Text(text) => receive_dave_participants(mut speakers, g.gateway.recovery.user, mut g.backend, text)?,
+        .Binary(_) => .None,
+    }
+    .Some((move message, update))
+}
+
+priv fn receive_dave_participants<B: ?Discard + VoiceDaveParticipants>(
+    mut s: VoiceSpeakers, local: Id, mut backend: B, text: str) -> Option<VoiceSpeakingUpdate> fails { Error } {
+    let frame = speaker_frame(text)?
+    match frame.op {
+        2 => {
+            if s.local_ssrc != 0 { fail Error { reason: "duplicate voice ready" } }
+            let .Ok(ready) = try std.json.decode<VoiceTransportReady>(frame.d) else {
+                fail Error { reason: "unreadable voice ready" }
+            }
+            if ready.ssrc == 0 || ready.port == 0 ||
+                (!ready.modes.contains(VOICE_XCHACHA) && !ready.modes.contains(VOICE_AES)) ||
+                (try std.sys.SocketAddr.parse_ip(ready.ip, ready.port)).is_err() {
+                fail Error { reason: "invalid voice ready" }
+            }
+            s.local_ssrc = ready.ssrc
+            backend.set_local_ssrc(ready.ssrc)
+        },
+        11 => {
+            let .Ok(joined) = try std.json.decode<VoiceClientsConnect>(frame.d) else {
+                fail Error { reason: "unreadable voice clients connect" }
+            }
+            if joined.user_ids.is_empty() || joined.user_ids.contains(Id { value: 0 }) {
+                fail Error { reason: "invalid voice users" }
+            }
+            for user in joined.user_ids {
+                if user != local && s.participants.insert(user) { backend.add_user(user) }
+            }
+        },
+        _ => {
+            let (update, left) = update_voice_streams(mut s, frame)?
+            if left is .Some(user) && s.participants.remove(user) { backend.remove_user(user) }
+            return update
+        },
+    }
+    .None
+}
