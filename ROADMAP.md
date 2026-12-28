@@ -24,15 +24,31 @@ One item is about one pull request. Split an item if it gets large. The order ca
 
 ## REST
 
-- [ ] Messages: embeds, edit, delete, reactions, pins, polls
+- [ ] Send and edit messages with embeds
+- [ ] Message history, deletion and pins
+- [ ] Reactions
+- [ ] Polls
 - [ ] File uploads
-- [ ] Channels and threads
-- [ ] Servers, members, bans and roles
-- [ ] Invites and webhooks
-- [ ] Emojis, stickers and soundboard
-- [ ] Scheduled events and stages
-- [ ] Auto moderation and audit log
-- [ ] Application, entitlements and subscriptions
+- [ ] Channels
+- [ ] Threads
+- [ ] Thread members
+- [ ] Servers
+- [ ] Members
+- [ ] Bans
+- [ ] Roles
+- [ ] Invites
+- [ ] Manage webhooks
+- [ ] Webhook messages
+- [ ] Emojis
+- [ ] Stickers
+- [ ] Soundboard
+- [ ] Scheduled events
+- [ ] Stages
+- [ ] Auto moderation
+- [ ] Audit log
+- [ ] Application
+- [ ] Entitlements
+- [ ] Subscriptions
 
 ## Gateway
 
