@@ -8,6 +8,10 @@ priv struct TestDave {
     proposals_seen: Vec<Vec<u8>> = [],
     commits: Vec<(u16, Vec<u8>)> = [],
     welcomes: Vec<(u16, Vec<u8>)> = [],
+    epochs: Vec<(u64, u16)> = [],
+    prepared: Vec<(u16, u16)> = [],
+    executed: Vec<u16> = [],
+    reject_execute: bool = false,
     reject: bool = false,
     empty: bool = false,
 }
@@ -42,6 +46,21 @@ impl VoiceDaveBackend for TestDave {
     fn welcome(mut backend: Self, transition_id: u16, welcome: [u8]) -> bool {
         backend.welcomes.push((transition_id, welcome.to_vec()))
         !backend.reject
+    }
+
+    fn prepare_epoch(mut backend: Self, epoch: u64, protocol_version: u16) -> bool {
+        backend.epochs.push((epoch, protocol_version))
+        !backend.reject
+    }
+
+    fn prepare_transition(mut backend: Self, transition_id: u16, protocol_version: u16) -> bool {
+        backend.prepared.push((transition_id, protocol_version))
+        !backend.reject
+    }
+
+    fn execute_transition(mut backend: Self, transition_id: u16) -> bool {
+        backend.executed.push(transition_id)
+        !backend.reject_execute
     }
 
     fn close(move backend: Self) {
