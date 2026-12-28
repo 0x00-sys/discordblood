@@ -168,7 +168,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Fetch voice states and edit stage suppression and requests to speak
 - [x] Read back channel video quality, forum defaults and thread message totals
 - [x] Add and remove invite target users individually and in bulk
-- [ ] Create invites with a CSV target list and reject conflicting inline IDs
+- [x] Create invites with a CSV target list and reject conflicting inline IDs
 - [x] Download or replace an invite's target list and check import status
 - [x] Accept raw and percent-encoded reaction emoji without double encoding
 - [ ] Set bot-wide allowed mentions and preserve explicit message overrides

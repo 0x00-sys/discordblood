@@ -86,7 +86,7 @@ pub fn Bot.channel_invites(b: Bot, channel: Id) -> Vec<Invite> needs { Io } fail
     b.request(.Get, path, "GET $path", "")?.decode<Vec<Invite>>()?
 }
 
-pub fn Bot.create_invite(b: Bot, channel: Id, data: InviteCreate) -> Invite needs { Io } fails { Error } {
+priv fn check_invite_create(data: InviteCreate) fails { Error } {
     if data.max_age is .Some(age) && age > 604800 { fail Error { reason: "invite duration exceeds 7 days" } }
     if data.max_uses is .Some(uses) && uses > 100 { fail Error { reason: "invite limit exceeds 100 uses" } }
     if data.target_user_ids is .Some(ids) && ids.len() > 1000 { fail Error { reason: "invite exceeds 1000 target users" } }
@@ -99,8 +99,34 @@ pub fn Bot.create_invite(b: Bot, channel: Id, data: InviteCreate) -> Invite need
         .Some(_) => false,
     }
     if !valid { fail Error { reason: "invalid invite target" } }
+}
+
+pub fn Bot.create_invite(b: Bot, channel: Id, data: InviteCreate) -> Invite needs { Io } fails { Error } {
+    check_invite_create(data)?
     let path = "/channels/$channel/invites"
     b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<Invite>()?
+}
+
+/// Pass one user ID per line and omit target_user_ids. Discord processes the CSV asynchronously.
+pub fn Bot.create_invite_with_csv(b: Bot, channel: Id, data: InviteCreate, csv: str) -> Invite needs { Io } fails { Error } {
+    if data.target_user_ids.is_some() { fail Error { reason: "cannot combine target_user_ids with a CSV" } }
+    if csv.trim_view().is_empty() { fail Error { reason: "empty invite target CSV" } }
+    check_invite_create(data)?
+    let bytes = std.sys.Random.bytes(24) catch { _ => fail Error { reason: "cannot create upload boundary" } }
+    let boundary = std.enc.hex_str(bytes)
+    let start = "--$boundary\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n"
+    let file = "\r\n--$boundary\r\nContent-Disposition: form-data; name=\"target_users_file\"; filename=\"users.csv\"\r\nContent-Type: text/csv\r\n\r\n"
+    let end = "\r\n--$boundary--\r\n"
+    let json = std.json.encode(data)
+    let body = std.bytes.Bytes.with_capacity(start.len() + json.len() + file.len() + csv.len() + end.len())
+    body.push_str(start)
+    body.push_str(json)
+    body.push_str(file)
+    body.push_str(csv)
+    body.push_str(end)
+    let path = "/channels/$channel/invites"
+    let mime = "multipart/form-data; boundary=$boundary"
+    b.request_raw(.Post, path, "POST $path", mime, std.bytes.Bytes.into_vec(move body))?.decode<Invite>()?
 }
 
 pub fn Bot.invite(b: Bot, code: str, query: InviteQuery) -> Invite needs { Io } fails { Error } {
