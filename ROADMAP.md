@@ -71,7 +71,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 Discord requires XChaCha20-Poly1305 support for voice packets and end-to-end encryption (DAVE) for audio.
 Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 
-- [ ] Request a join and wait for both voice state and voice server updates, in either order
+- [x] Request a join and wait for both voice state and voice server updates, in either order
 - [ ] Time out a pending join without cancelling a newer one
 - [ ] Connect to Voice Gateway v8 and advertise the supported DAVE version
 - [x] Send heartbeats with the last sequence number and detect missed replies

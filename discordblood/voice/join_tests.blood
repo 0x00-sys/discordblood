@@ -1,0 +1,167 @@
+namespace discordblood
+
+priv fn voice_request() -> VoiceJoinRequest {
+    VoiceJoinRequest { guild_id: Id { value: 4194304 }, channel_id: Id { value: 7 }, self_mute: true }
+}
+
+priv fn voice_dispatch(b: Bot, name: str, json: str, shard: u64 = 1) {
+    voice_event(b, Event { shard, name: name.clone(), json: json.clone() }, 2)
+}
+
+priv fn voice_state(b: Bot) {
+    voice_dispatch(b, "VOICE_STATE_UPDATE", r#"{"guild_id":"4194304","channel_id":"7","user_id":"9","session_id":"abc"}"#)
+}
+
+priv fn voice_server(b: Bot) {
+    voice_dispatch(b, "VOICE_SERVER_UPDATE", r#"{"guild_id":"4194304","endpoint":"voice.invalid:2048","token":"fake"}"#)
+}
+
+priv fn start_voice_join(b: Bot) fails { Error } {
+    voice_dispatch(b, "READY", r#"{"user":{"id":"9"}}"#)
+    b.request_voice_join(voice_request())?
+    b.requests.with { mut q =>
+        let .Some(item) = next_query(q, Session.new(1, 2, 0), 0) else { assert false; return }
+        query_sent(mut q, item, 0)
+    }
+}
+
+test "voice join collects both updates in either order exactly once" {
+    for server_first in [false, true] {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let r = voice_request()
+        start_voice_join(b)?
+        if server_first { voice_server(b) } else { voice_state(b) }
+        assert b.take_voice_credentials(r.guild_id).is_none()
+        if server_first { voice_state(b) } else { voice_server(b) }
+        let .Some(c) = b.take_voice_credentials(r.guild_id) else { assert false; return }
+        assert c.guild_id == r.guild_id && c.channel_id == r.channel_id && c.user_id.value == 9
+        assert c.session_id == "abc" && c.endpoint == "voice.invalid:2048"
+        assert c.token.expose() == "fake" && std.text.show(c.token) == "<REDACTED>"
+        voice_server(b)
+        voice_state(b)
+        assert b.take_voice_credentials(r.guild_id).is_none()
+        b.request_voice_join(r)?
+    }
+}
+
+test "voice join shares the shard queue and ignores events before a successful write" {
+    let b = Bot.new("test", Options { intents: INTENTS_ALL, queue: 1 })
+    defer b.close()
+    let r = voice_request()
+    let members = MemberRequest { guild_id: r.guild_id, filter: .All }
+    b.request_members(members)?
+    assert (try b.request_voice_join(r)).is_err()
+    let s = Session.new(1, 2, 0)
+    b.requests.with { mut q =>
+        let .Some(item) = next_query(q, s, 0) else { assert false; return }
+        query_sent(mut q, item, 0)
+    }
+    b.request_voice_join(r)?
+    voice_dispatch(b, "READY", r#"{"user":{"id":"9"}}"#)
+    assert (try b.request_members(members)).is_err()
+    b.requests.with { mut q =>
+        assert next_query(q, Session.new(0, 2, 0), 1).is_none()
+        let .Some(item) = next_query(q, s, 1) else { assert false; return }
+        assert item.frame == r#"{"op":4,"d":{"guild_id":"4194304","channel_id":"7","self_mute":true,"self_deaf":false}}"#
+    }
+    voice_server(b)
+    voice_state(b)
+    b.requests.with { mut q =>
+        let .Some(item) = next_query(q, s, 2) else { assert false; return }
+        query_sent(mut q, item, 2)
+        assert next_query(q, s, 3).is_none()
+    }
+    assert b.take_voice_credentials(r.guild_id).is_none()
+    assert (try b.request_voice_join(r)).is_err()
+    assert (try b.request_voice_join(VoiceJoinRequest { guild_id: Id { value: 10 }, ..r })).is_err()
+    voice_state(b)
+    assert b.take_voice_credentials(r.guild_id).is_none()
+    voice_server(b)
+    assert b.take_voice_credentials(r.guild_id).is_some()
+    b.stop()
+    assert (try b.request_voice_join(r)).is_err()
+}
+
+test "voice join requires the bot in the requested guild and channel" {
+    let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+    defer b.close()
+    let guild = voice_request().guild_id
+    start_voice_join(b)?
+    voice_server(b)
+    for json in [
+        r#"{"guild_id":"4194304","channel_id":"7","user_id":"8","session_id":"other"}"#,
+        r#"{"guild_id":"4194305","channel_id":"7","user_id":"9","session_id":"other"}"#,
+        r#"{"guild_id":"4194304","channel_id":"8","user_id":"9","session_id":"other"}"#,
+        r#"{"guild_id":"4194304","channel_id":null,"user_id":"9","session_id":"other"}"#,
+        r#"{"guild_id":"4194304","channel_id":"7","user_id":"9","session_id":""}"#,
+        "null", "{}",
+    ] {
+        voice_dispatch(b, "VOICE_STATE_UPDATE", json)
+        assert b.take_voice_credentials(guild).is_none()
+    }
+    voice_state(b)
+    voice_dispatch(b, "VOICE_STATE_UPDATE", r#"{"guild_id":"4194304","channel_id":null,"user_id":"9","session_id":"abc"}"#)
+    assert b.take_voice_credentials(guild).is_none()
+    voice_state(b)
+    assert b.take_voice_credentials(guild).is_none()
+    voice_server(b)
+    assert b.take_voice_credentials(guild).is_some()
+}
+
+test "voice join discards unavailable servers and waits for replacement credentials" {
+    let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+    defer b.close()
+    let guild = voice_request().guild_id
+    start_voice_join(b)?
+    voice_server(b)
+    voice_dispatch(b, "VOICE_SERVER_UPDATE", r#"{"guild_id":"4194304","endpoint":null,"token":"old"}"#)
+    voice_state(b)
+    assert b.take_voice_credentials(guild).is_none()
+    voice_server(b)
+    voice_dispatch(b, "VOICE_SERVER_UPDATE", r#"{"guild_id":"4194304","endpoint":null}"#)
+    assert b.take_voice_credentials(guild).is_none()
+    voice_dispatch(b, "VOICE_SERVER_UPDATE", r#"{"guild_id":"4194304","endpoint":"x","token":"wrong shard"}"#, 0)
+    for json in [
+        r#"{"guild_id":"4194305","endpoint":"x","token":"wrong guild"}"#,
+        r#"{"guild_id":"4194304","endpoint":"","token":"empty endpoint"}"#,
+        r#"{"guild_id":"4194304","endpoint":"x","token":""}"#,
+        "null", "{}",
+    ] {
+        voice_dispatch(b, "VOICE_SERVER_UPDATE", json)
+        assert b.take_voice_credentials(guild).is_none()
+    }
+    voice_server(b)
+    voice_dispatch(b, "VOICE_SERVER_UPDATE", r#"{"guild_id":"4194304","endpoint":"new.invalid","token":"new"}"#)
+    let .Some(c) = b.take_voice_credentials(guild) else { assert false; return }
+    assert c.endpoint == "new.invalid" && c.token.expose() == "new"
+}
+
+test "voice join survives a resume but cannot mix fresh gateway sessions" {
+    let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+    defer b.close()
+    let guild = voice_request().guild_id
+    start_voice_join(b)?
+    voice_state(b)
+    voice_dispatch(b, "READY", r#"{"user":{"id":"9"}}"#, 0)
+    voice_dispatch(b, "RESUMED", "{}")
+    voice_server(b)
+    assert b.take_voice_credentials(guild).is_some()
+    start_voice_join(b)?
+    voice_server(b)
+    voice_dispatch(b, "READY", r#"{"user":{"id":"9"}}"#)
+    voice_state(b)
+    assert b.take_voice_credentials(guild).is_none()
+    b.request_voice_join(voice_request())?
+}
+
+test "voice join rejects missing intent and invalid IDs" {
+    let disabled = Bot.new("test", Options { intents: 0 })
+    defer disabled.close()
+    let r = voice_request()
+    assert (try disabled.request_voice_join(r)).is_err()
+    let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+    defer b.close()
+    assert (try b.request_voice_join(VoiceJoinRequest { guild_id: Id { value: 0 }, ..r })).is_err()
+    assert (try b.request_voice_join(VoiceJoinRequest { channel_id: Id { value: 0 }, ..r })).is_err()
+}
