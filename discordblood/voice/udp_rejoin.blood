@@ -16,6 +16,7 @@ pub fn VoiceConnection.request_udp_rejoin<D: ?Discard, B: ?Discard + VoiceTransp
         fail Error { reason: "voice rejoin cancelled" }
     }
     c.gateway.gateway.recovery.action = .Some(.Rejoin)
+    if c.gateway.recovery() != .Some(.Rejoin) { return false }
     let queued = c.gateway.request_rejoin(b)?
     if !queued { c.gateway.gateway.recovery.action = .Some(.Stop) }
     queued
