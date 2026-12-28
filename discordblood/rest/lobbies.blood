@@ -1,0 +1,80 @@
+namespace discordblood
+
+pub const LOBBY_MEMBER_CAN_LINK_LOBBY: u64 = 1
+
+@derive(std.Json)
+pub struct Lobby {
+    pub id: Id,
+    pub application_id: Id,
+    pub metadata: Option<Map<str, str>>,
+    pub members: Vec<LobbyMember>,
+    pub linked_channel: Option<Channel> = .None,
+}
+
+@derive(std.Json)
+pub struct LobbyMember {
+    pub id: Id,
+    pub metadata: Option<Map<str, str>> = .None,
+    pub flags: u64 = 0,
+    pub additional_name: Option<str> = .None,
+}
+
+/// An edit replaces the entire member list if supplied. Omit it to keep everyone.
+@derive(std.Json)
+pub struct LobbyParams {
+    @std.Json(omit_empty) pub metadata: std.FieldPatch<Map<str, str>> = .Unchanged,
+    @std.Json(omit_empty) pub members: Option<Vec<LobbyMemberParams>> = .None,
+    @std.Json(omit_empty) pub idle_timeout_seconds: Option<u64> = .None,
+}
+
+@derive(std.Json)
+pub struct LobbyMemberParams {
+    pub id: Id,
+    @std.Json(omit_empty) pub metadata: std.FieldPatch<Map<str, str>> = .Unchanged,
+    @std.Json(omit_empty) pub flags: Option<u64> = .None,
+    @std.Json(omit_empty) pub additional_name: std.FieldPatch<str> = .Unchanged,
+}
+
+pub fn Bot.create_lobby(b: Bot, data: LobbyParams) -> Lobby needs { Io } fails { Error } {
+    data.check()?
+    b.request(.Post, "/lobbies", "POST /lobbies", std.json.encode(data))?.decode<Lobby>()?
+}
+
+pub fn Bot.lobby(b: Bot, lobby: Id) -> Lobby needs { Io } fails { Error } {
+    b.request(.Get, "/lobbies/$lobby", "GET /lobbies/:lobby", "")?.decode<Lobby>()?
+}
+
+pub fn Bot.edit_lobby(b: Bot, lobby: Id, edit: LobbyParams) -> Lobby needs { Io } fails { Error } {
+    edit.check()?
+    b.request(.Patch, "/lobbies/$lobby", "PATCH /lobbies/:lobby", std.json.encode(edit))?.decode<Lobby>()?
+}
+
+pub fn Bot.delete_lobby(b: Bot, lobby: Id) needs { Io } fails { Error } {
+    let _ = b.request(.Delete, "/lobbies/$lobby", "DELETE /lobbies/:lobby", "")?
+}
+
+priv fn LobbyParams.check(data: LobbyParams) fails { Error } {
+    if data.idle_timeout_seconds is .Some(seconds) && (seconds < 5 || seconds > 604800) {
+        fail Error { reason: "a lobby idle timeout must be 5 to 604800 seconds" }
+    }
+    check_lobby_metadata(data.metadata)?
+    if data.members is .Some(members) {
+        if members.len() > 25 { fail Error { reason: "a lobby request allows at most 25 members" } }
+        for member in members {
+            check_lobby_metadata(member.metadata)?
+            if member.additional_name is .Set(name) && (name.is_empty() || name.char_count() > 80) {
+                fail Error { reason: "a lobby member's additional name needs 1 to 80 characters" }
+            }
+        }
+    }
+}
+
+priv fn check_lobby_metadata(metadata: std.FieldPatch<Map<str, str>>) fails { Error } {
+    if metadata is .Set(fields) {
+        let total: u64 = 0
+        for i in 0..fields.len() {
+            total += fields.keys_view()[i].char_count() + fields.values_view()[i].char_count()
+            if total > 1000 { fail Error { reason: "lobby metadata exceeds 1000 characters" } }
+        }
+    }
+}
