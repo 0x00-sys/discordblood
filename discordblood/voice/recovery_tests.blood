@@ -1,0 +1,133 @@
+namespace discordblood
+
+priv fn voice_recovery() -> VoiceRecoveryState {
+    VoiceRecoveryState { guild: Id { value: 123 }, user: Id { value: 456 }, token: std.Redacted.new("old") }
+}
+
+priv fn move_state_event() -> Event {
+    Event { shard: 0, name: "VOICE_STATE_UPDATE",
+        json: r#"{"guild_id":"123","channel_id":"789","user_id":"456","session_id":"new"}"# }
+}
+
+priv fn move_server_event() -> Event {
+    Event { shard: 0, name: "VOICE_SERVER_UPDATE",
+        json: r#"{"guild_id":"123","endpoint":"voice.discord.media","token":"fresh"}"# }
+}
+
+test "voice close stops on DAVE required, rate limit, termination and unknown codes" {
+    let codes: Vec<u16> = [4017, 4021, 4022, 4004, 1000, 4999]
+    for code in codes {
+        let r = voice_recovery()
+        let err = voice_closed(mut r, .Some(code), 0)
+        assert err.code == .Some(code.to_u32())
+        assert voice_decision(r, 0) == .Some(.Stop)
+        assert voice_move_update(mut r, move_state_event(), 1).is_none()
+        assert voice_move_update(mut r, move_server_event(), 2).is_none()
+        assert voice_decision(r, 2) == .Some(.Stop)
+    }
+}
+
+test "voice close distinguishes lost transport from expired sessions" {
+    let codes: Vec<Option<u16>> = [.None, .Some(1001), .Some(1011), .Some(1012), .Some(1013), .Some(4015)]
+    for code in codes {
+        let r = voice_recovery()
+        let _ = voice_closed(mut r, code, 1)
+        assert voice_decision(r, 2) == .Some(.Resume)
+    }
+    let expired: Vec<u16> = [4006, 4009]
+    for code in expired {
+        let r = voice_recovery()
+        let _ = voice_closed(mut r, .Some(code), 1)
+        assert voice_decision(r, 2) == .Some(.Rejoin)
+    }
+}
+
+test "4014 accepts both move updates once in either order before the deadline" {
+    for server_first in [true, false] {
+        let r = voice_recovery()
+        let first = if server_first { move_server_event() } else { move_state_event() }
+        let last = if server_first { move_state_event() } else { move_server_event() }
+        assert voice_move_update(mut r, first, 0).is_none()
+        let _ = voice_closed(mut r, .Some(4014), SECOND)
+        assert voice_decision(r, SECOND) == .Some(.WaitForMove { deadline: 6 * SECOND })
+        assert voice_move_update(mut r, first, SECOND).is_none()
+        let .Some(c) = voice_move_update(mut r, last, 6 * SECOND - 1) else { assert false; return }
+        assert c.token.expose() == "fresh" && std.text.show(c.token) == "<REDACTED>"
+        assert c.session_id == "new" && c.channel_id.value == 789
+        assert voice_decision(r, 6 * SECOND - 1) == .Some(.Stop)
+        assert voice_move_update(mut r, first, 6 * SECOND - 1).is_none()
+        assert voice_move_update(mut r, last, 6 * SECOND - 1).is_none()
+    }
+}
+
+test "4014 stops on timeout or a disconnect and cannot revive the old session" {
+    for leave in [false, true] {
+        let r = voice_recovery()
+        let _ = voice_closed(mut r, .Some(4014), 0)
+        assert voice_move_update(mut r, move_server_event(), 1).is_none()
+        let now = if leave { 2 } else { 5 * SECOND }
+        if leave {
+            let event = move_state_event()
+            event.json = r#"{"guild_id":"123","channel_id":null,"user_id":"456"}"#
+            assert voice_move_update(mut r, event, now).is_none()
+        }
+        assert voice_decision(r, now) == .Some(.Stop)
+        assert voice_move_update(mut r, move_state_event(), now).is_none()
+    }
+}
+
+test "4014 needs a fresh token and a valid Discord endpoint for the same guild" {
+    let r = voice_recovery()
+    let _ = voice_closed(mut r, .Some(4014), 0)
+    assert voice_move_update(mut r, move_state_event(), 1).is_none()
+    let event = move_server_event()
+    event.shard = 1
+    assert voice_move_update(mut r, event, 1).is_none()
+    event.shard = 0
+    for json in [
+        "{",
+        r#"{"guild_id":"321","endpoint":"voice.discord.media","token":"fresh"}"#,
+        r#"{"guild_id":"123","endpoint":"voice.discord.media","token":"old"}"#,
+        r#"{"guild_id":"123","endpoint":"voice.discord.media","token":""}"#,
+        r#"{"guild_id":"123","endpoint":"wrong.example","token":"fresh"}"#,
+        r#"{"guild_id":"123","endpoint":null,"token":"fresh"}"#,
+    ] {
+        event.json = json.clone()
+        assert voice_move_update(mut r, event, 2).is_none()
+    }
+    assert voice_move_update(mut r, move_server_event(), 3).is_some()
+}
+
+test "4014 cannot mix updates across a shard's fresh login" {
+    let r = voice_recovery()
+    let _ = voice_closed(mut r, .Some(4014), 0)
+    assert voice_move_update(mut r, move_state_event(), 1).is_none()
+    let ready = Event { shard: 1, name: "READY", json: "{}" }
+    assert voice_move_update(mut r, ready, 2).is_none()
+    assert voice_decision(r, 2) is .Some(.WaitForMove { .. })
+    ready.shard = 0
+    assert voice_move_update(mut r, ready, 3).is_none()
+    assert voice_decision(r, 3) == .Some(.Stop)
+    assert voice_move_update(mut r, move_server_event(), 4).is_none()
+}
+
+test "4014 ignores unrelated voice states and forgets an unavailable server" {
+    let r = voice_recovery()
+    let _ = voice_closed(mut r, .Some(4014), 0)
+    assert voice_move_update(mut r, move_server_event(), 1).is_none()
+    let event = move_state_event()
+    for json in [
+        r#"{"guild_id":"321","channel_id":"789","user_id":"456","session_id":"new"}"#,
+        r#"{"guild_id":"123","channel_id":"789","user_id":"654","session_id":"new"}"#,
+        r#"{"guild_id":"123","channel_id":"0","user_id":"456","session_id":"new"}"#,
+        r#"{"guild_id":"123","channel_id":"789","user_id":"456","session_id":""}"#,
+    ] {
+        event.json = json.clone()
+        assert voice_move_update(mut r, event, 2).is_none()
+    }
+    let unavailable = move_server_event()
+    unavailable.json = r#"{"guild_id":"123","endpoint":null}"#
+    assert voice_move_update(mut r, unavailable, 3).is_none()
+    assert voice_move_update(mut r, move_state_event(), 4).is_none()
+    assert voice_move_update(mut r, move_server_event(), 5).is_some()
+}

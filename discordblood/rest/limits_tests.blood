@@ -23,6 +23,43 @@ test "a global limit stops every route, and the longest wait wins" {
     assert l.take("c", 5 * SECOND) == .Go
 }
 
+test "OAuth2 users do not share in-flight requests, route resets or global limits with one another or the bot" {
+    let l = Limits.new()
+    let route = "Bearer GET /users/@me"
+    assert take_scoped(mut l, route, 0, "a") == .Go
+    assert take_scoped(mut l, route, 0, "a") == .Busy
+    assert take_scoped(mut l, route, 0, "b") == .Go
+    finish_scoped(mut l, route, 0, Answer { remaining: .Some(0), reset_after: .Some(12 * SECOND) }, "a")
+    finish_scoped(mut l, route, 0, Answer { retry_after: .Some(2 * SECOND) }, "b")
+    assert take_scoped(mut l, route, 0, "b") == .Wait(2 * SECOND)
+    assert take_scoped(mut l, route, 0, "a") == .Wait(12 * SECOND)
+    finish_scoped(mut l, "other", 0, Answer { global: true, retry_after: .Some(9 * SECOND) }, "a")
+    finish_scoped(mut l, "third", 0, Answer { global: true, retry_after: .Some(SECOND) }, "a")
+    assert l.take("bot", 0) == .Go
+    l.finish("bot", 0, Answer { global: true, retry_after: .Some(20 * SECOND) })
+    assert take_scoped(mut l, "other", 0, "a") == .Wait(9 * SECOND)
+    assert take_scoped(mut l, route, 2 * SECOND, "b") == .Go
+    finish_scoped(mut l, route, 2 * SECOND, Answer {}, "b")
+    assert l.take("other", 2 * SECOND) == .Wait(20 * SECOND)
+    assert l.take("bot", 60 * SECOND) == .Go
+    assert l.user_routes.is_empty() && l.user_globals.is_empty()
+}
+
+test "shared OAuth2 limits block other users of that resource only" {
+    let l = Limits.new()
+    let r = http.ClientResponse { status: 429, body: b"{}".to_vec() }
+    r.headers.set("x-ratelimit-scope", "Shared")?
+    r.headers.set("retry-after", "5")?
+    let (answer, _) = answer_of(r)
+    assert take_scoped(mut l, "a", 0, "x") == .Go
+    assert take_scoped(mut l, "a", 0, "y") == .Go
+    finish_scoped(mut l, "a", 0, answer, "x")
+    finish_scoped(mut l, "a", 0, Answer {}, "y")
+    assert take_scoped(mut l, "a", SECOND, "y") == .Wait(5 * SECOND)
+    assert take_scoped(mut l, "b", SECOND, "y") == .Go
+    assert take_scoped(mut l, "a", 5 * SECOND, "x") == .Go
+}
+
 test "a 429 waits even if requests are left" {
     let l = Limits.new()
     assert l.take("a", 0) == .Go

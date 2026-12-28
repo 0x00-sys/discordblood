@@ -1,0 +1,39 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct MessageReference {
+    @std.Json(rename: "type")
+    pub kind: u64 = 0,
+    pub message_id: Option<Id> = .None,
+    pub channel_id: Option<Id> = .None,
+    pub guild_id: Option<Id> = .None,
+    pub fail_if_not_exists: bool = true,
+}
+
+@derive(std.Json)
+pub struct MessageSnapshot {
+    pub message: ForwardedMessage,
+}
+
+@derive(std.Json)
+pub struct ForwardedMessage {
+    @std.Json(rename: "type") pub kind: u64 = 0,
+    pub content: str = "",
+    pub embeds: Vec<Embed> = [],
+    pub attachments: Vec<Attachment> = [],
+    pub timestamp: str = "",
+    pub edited_timestamp: Option<str> = .None,
+    pub flags: u64 = 0,
+    pub mentions: Vec<User> = [],
+    pub mention_roles: Vec<Id> = [],
+    pub stickers: Vec<Sticker> = [],
+    pub sticker_items: Vec<StickerItem> = [],
+    @std.Json(raw: true) pub components: str = "[]",
+}
+
+@derive(std.Json)
+pub struct StickerItem {
+    pub id: Id,
+    pub name: str,
+    pub format_type: u64,
+}

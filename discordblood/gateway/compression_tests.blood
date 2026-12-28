@@ -12,11 +12,11 @@ test "text and independently compressed gateway payloads can alternate" {
     assert get(mut s, HELLO, 0) == .Identify
     let bytes = std.compress.deflate.deflate_zlib(std.bytes.of_str(READY))
     let .Some(frame) = inflate_payload(bytes, READY.len()) else { assert false; return }
-    assert get(mut s, frame, 1) is .Dispatch { name: "READY", .. }
+    assert get(mut s, frame, 1) is .Dispatch { name: "READY", sequence: .Some(1), .. }
     assert get(mut s, ACK, 2) == .Nothing
     let message = std.compress.deflate.deflate_zlib(b"{\"op\":0,\"s\":2,\"t\":\"NEW_EVENT\",\"d\":4}")
     let .Some(next) = inflate_payload(message, MAX_PAYLOAD) else { assert false; return }
-    assert get(mut s, next, 3) == .Dispatch { name: "NEW_EVENT", json: "4" }
+    assert get(mut s, next, 3) == .Dispatch { name: "NEW_EVENT", json: "4", sequence: .Some(2) }
 }
 
 test "compressed payloads reject excess output, invalid UTF-8, truncation and bad checksums" {
