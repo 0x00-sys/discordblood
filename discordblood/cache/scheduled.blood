@@ -40,20 +40,29 @@ priv struct ScheduledChange {
     user_count: std.FieldPatch<u64> = .Unchanged,
 }
 
-priv fn cache_scheduled_event(mut c: Cache, e: Event) fails { std.json.Bad } {
+priv fn cache_scheduled_event(mut c: Cache, mut e: Event) fails { std.json.Bad } {
     let change = std.json.decode<ScheduledChange>(e.json)?
     if change.id.value == 0 || change.guild_id.value == 0 || change.user_count is .Clear { return }
     let key = CacheKey.ScheduledEvent(change.id)
-    let event = if c.entries.get_view(key) is .Some(old) {
+    let previous = c.entries.get_view(key)
+    let event = if previous is .Some(old) {
         if old.shard != e.shard || old.guild != .Some(change.guild_id) { return }
-        if e.name == "GUILD_SCHEDULED_EVENT_DELETE" { cache_remove(mut c, key); return }
+        if e.name == "GUILD_SCHEDULED_EVENT_DELETE" {
+            e.previous = .Some(PreviousRecord { json: old.json.clone() })
+            cache_remove(mut c, key)
+            return
+        }
         if e.name == "GUILD_SCHEDULED_EVENT_UPDATE" { std.json.decode<ScheduledEvent>(merge_fields(old.json, e.json)?)? }
         else { std.json.decode<ScheduledEvent>(e.json)? }
     } else {
         if e.name == "GUILD_SCHEDULED_EVENT_DELETE" || !accepts_guild_event(c, change.guild_id, e.shard) { return }
         std.json.decode<ScheduledEvent>(e.json)?
     }
-    if valid_event_channel(c, event, .Some(e.shard)) { cache_scheduled(mut c, e.shard, event) }
+    if !valid_event_channel(c, event, .Some(e.shard)) { return }
+    if e.name == "GUILD_SCHEDULED_EVENT_UPDATE" && previous is .Some(old) {
+        e.previous = .Some(PreviousRecord { json: old.json.clone() })
+    }
+    cache_scheduled(mut c, e.shard, event)
 }
 
 @derive(Copy, std.Json)

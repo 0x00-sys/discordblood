@@ -6,6 +6,7 @@ priv enum CacheKey {
     Emojis(Id), Stickers(Id), StageInstance(Id), ScheduledEvent(Id), SoundboardSound(Id),
     Member { guild: Id, user: Id },
     Presence { guild: Id, user: Id },
+    VoiceState { guild: Id, user: Id },
     ThreadMember { thread: Id, user: Id },
 }
 
@@ -37,7 +38,8 @@ priv struct GuildSize {
 
 priv fn owns_guild(key: CacheKey) -> bool {
     match key {
-        .Guild(_) | .Emojis(_) | .Stickers(_) | .StageInstance(_) | .ScheduledEvent(_) | .SoundboardSound(_) => true,
+        .Guild(_) | .Emojis(_) | .Stickers(_) | .StageInstance(_) | .ScheduledEvent(_) |
+        .SoundboardSound(_) | .VoiceState { .. } => true,
         _ => false,
     }
 }
@@ -142,6 +144,7 @@ priv fn update_cache(mut c: Cache, mut e: Event) fails { std.json.Bad } {
             cache_members_and_presences(mut c, e, chunk.guild_id, chunk.members)?
         },
         "PRESENCE_UPDATE" if tracks(c, .Presence) => cache_presence(mut c, e.shard, .None, std.json.Cursor.new(e.json)),
+        "VOICE_STATE_UPDATE" if tracks(c, .VoiceState) => cache_voice_update(mut c, mut e)?,
         "GUILD_CREATE" | "GUILD_UPDATE" => {
             if c.types.is_none() { cache_guild(mut c, e)? }
             else {
@@ -152,12 +155,12 @@ priv fn update_cache(mut c: Cache, mut e: Event) fails { std.json.Bad } {
         "GUILD_EMOJIS_UPDATE" if tracks(c, .Emojis) => cache_expression_event(mut c, e)?,
         "GUILD_STICKERS_UPDATE" if tracks(c, .Stickers) => cache_expression_event(mut c, e)?,
         "GUILD_SOUNDBOARD_SOUND_CREATE" | "GUILD_SOUNDBOARD_SOUND_UPDATE" |
-        "GUILD_SOUNDBOARD_SOUND_DELETE" if tracks(c, .SoundboardSound) => cache_sound_event(mut c, e)?,
+        "GUILD_SOUNDBOARD_SOUND_DELETE" if tracks(c, .SoundboardSound) => cache_sound_event(mut c, mut e)?,
         "GUILD_SOUNDBOARD_SOUNDS_UPDATE" | "SOUNDBOARD_SOUNDS" if tracks(c, .SoundboardSound) => cache_sound_list(mut c, e)?,
         "STAGE_INSTANCE_CREATE" | "STAGE_INSTANCE_UPDATE" |
-        "STAGE_INSTANCE_DELETE" if tracks(c, .StageInstance) => cache_stage_event(mut c, e)?,
+        "STAGE_INSTANCE_DELETE" if tracks(c, .StageInstance) => cache_stage_event(mut c, mut e)?,
         "GUILD_SCHEDULED_EVENT_CREATE" | "GUILD_SCHEDULED_EVENT_UPDATE" |
-        "GUILD_SCHEDULED_EVENT_DELETE" if tracks(c, .ScheduledEvent) => cache_scheduled_event(mut c, e)?,
+        "GUILD_SCHEDULED_EVENT_DELETE" if tracks(c, .ScheduledEvent) => cache_scheduled_event(mut c, mut e)?,
         "GUILD_SCHEDULED_EVENT_USER_ADD" |
         "GUILD_SCHEDULED_EVENT_USER_REMOVE" if tracks(c, .ScheduledEvent) => cache_attendance(mut c, e)?,
         "THREAD_LIST_SYNC" if tracks(c, .ThreadMember) => sync_threads(mut c, e)?,
@@ -171,11 +174,7 @@ priv fn update_cache(mut c: Cache, mut e: Event) fails { std.json.Bad } {
             let selected = selected_fields(e) { key => key != "added_members" && key != "removed_member_ids" }?
             cache_thread_members(mut c, selected)?
         },
-        "GUILD_DELETE" => {
-            let g = std.json.decode<Removed>(e.json)?
-            if g.unavailable { mark_unavailable(mut c, g.id, e.shard)? }
-            else { forget(mut c) { _, item => item.guild == .Some(g.id) && item.shard == e.shard } }
-        },
+        "GUILD_DELETE" => cache_guild_delete(mut c, mut e)?,
         "CHANNEL_CREATE" | "CHANNEL_UPDATE" if tracks(c, .Channel) => cache_channel_event(mut c, mut e)?,
         "CHANNEL_PINS_UPDATE" if tracks_channels(c) => cache_pins(mut c, e)?,
         "THREAD_CREATE" if tracks_threads(c) || tracks(c, .Channel) => cache_thread_event(mut c, mut e)?,
@@ -188,14 +187,7 @@ priv fn update_cache(mut c: Cache, mut e: Event) fails { std.json.Bad } {
             }
             cache_thread_event(mut c, mut e)?
         },
-        "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" if tracks(c, .Role) => {
-            let change = std.json.decode<RoleChange>(e.json)?
-            cache_role(mut c, e.shard, change.guild_id, change.role)
-        },
-        "GUILD_ROLE_DELETE" if tracks(c, .Role) => {
-            let change = std.json.decode<RoleDelete>(e.json)?
-            cache_remove(mut c, .Role(change.role_id))
-        },
+        "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" | "GUILD_ROLE_DELETE" if tracks(c, .Role) => cache_role_event(mut c, mut e)?,
         "MESSAGE_CREATE" | "MESSAGE_UPDATE" if tracks(c, .Message) => cache_message(mut c, e)?,
         "MESSAGE_CREATE" if tracks_channels(c) => {
             let m = std.json.decode<MessageDelete>(e.json)?

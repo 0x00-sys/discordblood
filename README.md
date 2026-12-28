@@ -130,11 +130,17 @@ Caching is off by default. Set `Options.cache_limit` to a positive record count 
 
 Use `event.previous_message()` for the value just before an edit or deletion. For bulk deletions, iterate `event.previous_messages` in event order. Each cache hit has an `id` and a `decode()` method. On member updates and removals, `event.previous_member()` includes the old user details, nickname and roles. These methods return `None` on a cache miss.
 
+For updates and deletions, use `event.previous_stage_instance()`, `event.previous_scheduled_event()` or `event.previous_soundboard_sound()` to read the cached record from just before the change.
+
 The cache includes all [record types](discordblood/cache/types.blood) by default. Set `cache_types: .Some([.Channel, .Thread, .Message])` in `Options` to keep only channels, threads and messages. An empty list keeps nothing. Selecting `.Member` alone keeps each member's user details without a separate user record. Include `.Message` for previous messages on edits and deletes.
+
+Use `event.previous_guild()` for server metadata before `GUILD_DELETE`, including outages, and `event.previous_role()` for the role before an update or deletion. Use `event.previous_channel()` for the channel or thread before an update or deletion, including when a thread is archived.
 
 Use `bot.cached_guild(id)` for server metadata, `bot.cached_channel(id)` for a channel or thread and `bot.cached_role(id)` for a role. Collections inside a server count separately and are omitted from its snapshot. Use complete server data for permission checks.
 
 Use `bot.cached_user(id)` for a user from Ready, a user update or a member record. Use `bot.cached_member(guild, user)` for a server membership. Each takes one slot. Enable the Guild Members intent for membership updates. A cache miss tells you nothing about whether a user belongs to a server.
+
+Use `bot.cached_voice_state(guild, user)` for a user's voice state. Enable the Guild Voice States intent for updates. Each connected user takes one `.VoiceState` slot per server. The lookup returns `None` after a disconnect or eviction. In a voice state handler, `event.previous_voice_state()` returns the cached state before the change, even on disconnect.
 
 ## Voice
 
@@ -142,11 +148,15 @@ Voice signaling and recovery have been tested with local peers and test backends
 
 Enable the Guild Voice States intent. After `bot.request_voice_join`, call [`bot.complete_voice_join`](discordblood/voice/secure_join.blood) on both voice updates. It returns `None` until the matching state and server are available.
 
+Keep the `issuance` field on credentials from the bot. `VoiceSetup.connect` and DAVE setup use it to reject stale connections even when Discord reuses credentials. A standalone `VoiceGateway.connect` starts with raw credentials and cannot distinguish identical joins.
+
 For a send-only bot, omit the receive queue. Set `self_deaf: true` in the `VoiceJoinRequest` you pass to `bot.request_voice_join`. Use `discordblood.VoiceOpusQueues.new(true)` to create only the send queue. With these queues, `VoiceOpusReceiver.read` returns `.Closed` without reading a UDP packet.
 
 Your app must supply a DAVE implementation for key exchange and frame encryption. It must also supply a verified AEAD backend that supports XChaCha20-Poly1305 for RTP packets. `VoiceTransportSession` prefers `aead_aes256_gcm_rtpsize` when both the voice server and your backend support it. Otherwise it selects `aead_xchacha20_poly1305_rtpsize` if offered.
 
 Capture [`bot.voice_reconnect(guild)`](discordblood/voice/reconnect.blood) when the connection opens. Use that handle for retries so leaving or replacing the join cancels them. Check `recovery()` after a close. For `WaitForRetry`, check again at the monotonic deadline. Resume keeps the UDP transport. A fresh join needs new credentials and backends. Close the connection after leaving.
+
+Use `VoiceReconnect.resume_with_keepalive` to keep UDP active during replay. If `VoiceKeepalive.tick` returns `Rejoin`, call `connection.request_udp_rejoin` with the registered socket. Retry a full queue before closing the connection.
 
 See the [roadmap](ROADMAP.md) for what is still missing.
 

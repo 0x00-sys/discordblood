@@ -50,6 +50,7 @@ priv fn open_dave_gateway<B: ?Discard + VoiceDaveBackend>(c: VoiceCredentials, c
     let version = VoiceDaveBackend.max_protocol_version(backend)
     let conn = dial(url)?
     let gateway = identify_voice(move conn, c.guild_id, c.user_id, c.session_id, c.token, sinks, version)?
+    gateway.issuance = c.issuance
     VoiceDaveGateway { gateway, backend, version }
 }
 

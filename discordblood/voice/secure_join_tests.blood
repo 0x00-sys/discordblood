@@ -10,8 +10,8 @@ test "secure voice join claims a matching requested pair once and checks every i
         assert take_voice_attempt(b, r).is_none()
         move_server(b, 10)
         assert take_voice_attempt(b, VoiceJoinRequest { channel_id: Id { value: 8 }, ..r }).is_none()
-        let .Some((id, c)) = take_voice_attempt(b, r) else { assert false; return }
-        assert take_voice_attempt(b, r).is_none() && current_voice_attempt(b, id, c)
+        let .Some(c) = take_voice_attempt(b, r) else { assert false; return }
+        assert take_voice_attempt(b, r).is_none() && current_voice_attempt(b, c)
         for field in ["guild", "channel", "user", "session", "endpoint", "token"] {
             let other = c.clone()
             match field {
@@ -22,12 +22,12 @@ test "secure voice join claims a matching requested pair once and checks every i
                 "endpoint" => other.endpoint = "b.discord.media",
                 _ => other.token = std.Redacted.new("changed"),
             }
-            assert !current_voice_attempt(b, id, other)
+            assert !current_voice_attempt(b, other)
         }
         move_server(b, 11)
-        assert current_voice_attempt(b, id, c)
+        assert current_voice_attempt(b, c)
         move_state(b, 12, 7)
-        assert !current_voice_attempt(b, id, c)
+        assert !current_voice_attempt(b, c)
     }
 }
 
@@ -39,9 +39,9 @@ test "secure voice join rejects a replaced attempt even with identical credentia
         start_voice_join(b)?
         voice_state(b)
         move_server(b, 10)
-        let .Some((old, c)) = take_voice_attempt(b, r) else { assert false; return }
+        let .Some(c) = take_voice_attempt(b, r) else { assert false; return }
         b.request_voice_join(r)?
-        assert !current_voice_attempt(b, old, c)
+        assert !current_voice_attempt(b, c)
         b.requests.with { mut q =>
             let .Some(item) = next_query(q, Session.new(1, 2, 0), 0) else { assert false; return }
             query_sent(mut q, item, 0)
@@ -49,14 +49,15 @@ test "secure voice join rejects a replaced attempt even with identical credentia
         voice_event(b, Event { name: "VOICE_STATE_UPDATE", shard: 1, sequence: .Some(11),
             json: r#"{"guild_id":"4194304","channel_id":"7","user_id":"9","session_id":"abc"}"# }, 2)
         move_server(b, 12)
-        let .Some((fresh, next)) = take_voice_attempt(b, r) else { assert false; return }
-        assert !current_voice_attempt(b, old, c) && current_voice_attempt(b, fresh, c)
-        assert current_voice_attempt(b, fresh, next)
+        let .Some(next) = take_voice_attempt(b, r) else { assert false; return }
+        assert !current_voice_attempt(b, c) && c.issuance != next.issuance
+        assert current_voice_attempt(b, VoiceCredentials { issuance: next.issuance, ..c.clone() })
+        assert current_voice_attempt(b, next)
         server_dispatch(b, 13, r#"{"guild_id":"4194304","endpoint":null}"#)
-        assert !current_voice_attempt(b, fresh, next)
+        assert !current_voice_attempt(b, next)
         let .Some(id) = begin_voice_server_change(b, r.guild_id) else { assert false; return }
         assert finish_voice_server_change(b, r.guild_id, id).is_none()
-        assert !current_voice_attempt(b, fresh, next)
+        assert !current_voice_attempt(b, next)
     }
 }
 
@@ -178,7 +179,7 @@ test "a speaking message read for a superseded voice join cannot reach its callb
         start_voice_join(b)?
         voice_state(b)
         move_server(b, 10)
-        let .Some((generation, c)) = take_voice_attempt(b, voice_request()) else { assert false; return }
+        let .Some(c) = take_voice_attempt(b, voice_request()) else { assert false; return }
         let frames = std.bytes.Bytes.new()
         http.ws_encode_frame_into(mut frames, true, 1, r#"{"op":5,"d":{"user_id":"2","ssrc":7,"speaking":1}}"#, .None)
         let deadline = std.sys.Clock.now() + 5 * SECOND
@@ -194,7 +195,7 @@ test "a speaking message read for a superseded voice join cannot reach its callb
         let speakers = VoiceSpeakers.new()
         b.request_voice_join(voice_request())?
         let spoke = false
-        let step = try voice_join_step(mut gateway, mut transport, mut speakers, deadline, { _ => spoke = true }, b, generation, c)
+        let step = try voice_join_step(mut gateway, mut transport, mut speakers, deadline, { _ => spoke = true }, b, c)
         assert step is .Err(e) && e.reason == "voice join cancelled" && !spoke
     }
 }

@@ -1,0 +1,112 @@
+namespace discordblood
+
+test "queued stage changes keep the topic before each update and deletion" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+        defer b.close()
+        remember_stage(b)
+        let s = started()
+        let patch = r#"{"id":5,"guild_id":3,"topic":"Questions"}"#
+        assert queue_frame(b, mut s, "{\"op\":0,\"s\":2,\"t\":\"STAGE_INSTANCE_UPDATE\",\"d\":$patch}").is_none()
+        assert queue_frame(b, mut s, r#"{"op":0,"s":3,"t":"STAGE_INSTANCE_DELETE","d":{"id":5,"guild_id":3}}"#).is_none()
+        assert b.cached_stage_instance(Id { value: 5 }).is_none()
+        let q = b.events.view_linear()
+        let .Ok(edit) = q[0].try_recv() else { assert false; return }
+        let .Ok(delete) = q[0].try_recv() else { assert false; return }
+        assert edit.json == patch && edit.previous_stage_instance().get()?.topic == "Talk"
+        let last = delete.previous_stage_instance().get()?
+        assert last.topic == "Questions" && last.channel_id.value == 4 && last.discoverable_disabled
+        assert edit.previous_member().is_none() && edit.previous_scheduled_event().is_none()
+        edit.name = "STAGE_INSTANCE_CREATE"
+        assert edit.previous_stage_instance().is_none()
+    }
+}
+
+test "scheduled event snapshots keep attendance and recurrence across partial edits" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1, cache_types: .Some([.ScheduledEvent]) })
+    defer b.close()
+    remember_scheduled(b)
+    let add = Event { shard: 0, name: "GUILD_SCHEDULED_EVENT_USER_ADD", json: CHAT_USER }
+    cache_dispatch(b, mut add)
+    assert add.previous.is_none()
+    let edit = Event { shard: 0, name: "GUILD_SCHEDULED_EVENT_UPDATE", json: r#"{"id":5,"guild_id":3,"name":"Hall"}"# }
+    cache_dispatch(b, mut edit)
+    let first = edit.previous_scheduled_event().get()?
+    assert first.name == "Chat" && first.user_count == .Some(2)
+    first.name = "Local"
+    assert edit.previous_scheduled_event().get()?.name == "Chat"
+    let delete = Event { shard: 0, name: "GUILD_SCHEDULED_EVENT_DELETE", json: SCHEDULED_CHAT }
+    cache_dispatch(b, mut delete)
+    assert b.cached_scheduled_event(Id { value: 5 }).is_none()
+    let last = delete.previous_scheduled_event().get()?
+    assert last.name == "Hall" && last.user_count == .Some(2)
+    assert last.recurrence_rule.get()?.by_weekday.get()?[0] == 2
+    delete.name = "GUILD_SCHEDULED_EVENT_USER_REMOVE"
+    assert delete.previous_scheduled_event().is_none()
+}
+
+test "only current single sound changes retain the old sound and its creator" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+    defer b.close()
+    remember_sounds(b)
+    let edit = Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_UPDATE", sequence: .Some(7),
+        json: r#"{"guild_id":3,"sound_id":5,"name":"Bell"}"# }
+    cache_dispatch(b, mut edit)
+    for name in ["GUILD_SOUNDBOARD_SOUND_UPDATE", "GUILD_SOUNDBOARD_SOUND_DELETE"] {
+        let stale = Event { shard: 0, name: name.clone(), sequence: .Some(7), json: r#"{"guild_id":3,"sound_id":5,"name":"Old"}"# }
+        cache_dispatch(b, mut stale)
+        assert stale.previous.is_none()
+    }
+    let delete = Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_DELETE", sequence: .Some(8), json: r#"{"guild_id":3,"sound_id":5}"# }
+    cache_dispatch(b, mut delete)
+    assert b.cached_soundboard_sound(Id { value: 5 }).is_none()
+    let first = edit.previous_soundboard_sound().get()?
+    assert first.name == "Horn" && first.guild_id == .Some(Id { value: 3 })
+    first.user = .None
+    assert edit.previous_soundboard_sound().get()?.user.get()?.username == "Creator"
+    let last = delete.previous_soundboard_sound().get()?
+    assert last.name == "Bell" && last.user.get()?.username == "Creator"
+    edit.name = "GUILD_SOUNDBOARD_SOUNDS_UPDATE"
+    assert edit.previous_soundboard_sound().is_none()
+}
+
+test "rejected changes never expose a previous record" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 4 })
+    defer b.close()
+    remember_stage(b)
+    cache_event(b, Event { shard: 0, name: "GUILD_SCHEDULED_EVENT_CREATE", json: SCHEDULED_CHAT })
+    cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_CREATE", json: POP_SOUND })
+    let invalid = [
+        Event { shard: 0, name: "STAGE_INSTANCE_UPDATE", json: r#"{"id":5,"guild_id":3,"topic":null}"# },
+        Event { shard: 0, name: "GUILD_SCHEDULED_EVENT_UPDATE", json: r#"{"id":5,"guild_id":3,"channel_id":0}"# },
+        Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_UPDATE", json: r#"{"sound_id":6,"guild_id":3,"volume":2}"# },
+    ]
+    for e in mut invalid {
+        cache_dispatch(b, mut e)
+        assert e.previous.is_none()
+    }
+    for name in ["STAGE_INSTANCE_UPDATE", "STAGE_INSTANCE_DELETE", "GUILD_SCHEDULED_EVENT_UPDATE",
+        "GUILD_SCHEDULED_EVENT_DELETE", "GUILD_SOUNDBOARD_SOUND_UPDATE", "GUILD_SOUNDBOARD_SOUND_DELETE"] {
+        let other = Event { shard: 1, name: name.clone(), json: r#"{"id":5,"sound_id":6,"guild_id":3}"# }
+        cache_dispatch(b, mut other)
+        assert other.previous.is_none()
+    }
+    assert b.cached_stage_instance(Id { value: 5 }).get()?.topic == "Talk"
+    assert b.cached_scheduled_event(Id { value: 5 }).get()?.name == "Chat"
+    assert b.cached_soundboard_sound(Id { value: 6 }).get()?.name == "Pop"
+}
+
+test "disabled and filtered caches have no previous stages, scheduled events or sounds" {
+    for options in [Options { intents: 0 }, Options { intents: 0, cache_limit: 4, cache_types: .Some([.Guild]) }] {
+        let b = Bot.new("test", options)
+        defer b.close()
+        remember_stage(b)
+        cache_event(b, Event { shard: 0, name: "GUILD_SCHEDULED_EVENT_CREATE", json: SCHEDULED_CHAT })
+        cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_CREATE", json: POP_SOUND })
+        for name in ["STAGE_INSTANCE_DELETE", "GUILD_SCHEDULED_EVENT_DELETE", "GUILD_SOUNDBOARD_SOUND_DELETE"] {
+            let e = Event { shard: 0, name: name.clone(), json: r#"{"id":5,"sound_id":6,"guild_id":3}"# }
+            cache_dispatch(b, mut e)
+            assert e.previous.is_none()
+        }
+    }
+}

@@ -1,6 +1,7 @@
 namespace discordblood
 
 pub struct VoiceGateway {
+    priv issuance: Option<VoiceIssuance> = .None,
     conn: Option<http.WsConn>,
     session_id: str,
     heartbeat: VoiceHeartbeat,

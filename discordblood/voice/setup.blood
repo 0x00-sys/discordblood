@@ -30,6 +30,7 @@ pub fn VoiceSetup.connect(s: VoiceSetup, c: VoiceCredentials, sinks: VoiceSinks 
     let g = VoiceGateway.connect(c.guild_id, c.user_id, c.session_id, c.endpoint, c.token, sinks) catch {
         e => { s.check()?; fail e },
     }
+    g.issuance = c.issuance
     errdefer abort_voice_socket(move g.conn)
     s.check()?
     move g

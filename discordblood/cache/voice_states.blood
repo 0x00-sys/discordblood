@@ -1,0 +1,61 @@
+namespace discordblood
+
+pub fn Bot.cached_voice_state(b: Bot, guild: Id, user: Id) -> Option<UserVoiceState> {
+    cached<UserVoiceState>(b, .VoiceState { guild, user })
+}
+
+priv fn prepare_voice_state(c: Cache, guild: Id, shard: Option<u64>, mut state: UserVoiceState) -> bool {
+    if guild.value == 0 || state.user_id.value == 0 || (state.guild_id ?? guild) != guild { return false }
+    if state.channel_id is .Some(channel) {
+        if channel.value == 0 { return false }
+        if c.entries.get_view(.Channel(channel)) is .Some(ch) &&
+            (ch.guild != .Some(guild) || (shard ?? ch.shard) != ch.shard) { return false }
+    }
+    state.guild_id = .Some(guild)
+    if state.member.take() is .Some(member) {
+        if (member.guild_id ?? guild) != guild { return false }
+        if member.user is .Some(user) && user.id != state.user_id { return false }
+        member.guild_id = .Some(guild)
+        state.member = .Some(move member)
+    }
+    true
+}
+
+priv fn prepare_voice_states(c: Cache, guild: Id, mut states: Vec<UserVoiceState>) -> bool {
+    let users = Set.new<Id>()
+    for state in mut states {
+        if state.channel_id.is_none() || !users.insert(state.user_id) { return false }
+        if !prepare_voice_state(c, guild, .None, mut state) { return false }
+    }
+    true
+}
+
+priv fn cache_voice_state(mut c: Cache, shard: u64, guild: Id, state: UserVoiceState) {
+    cache_put(mut c, .VoiceState { guild, user: state.user_id }, Record {
+        shard, guild: .Some(guild), channel: .None, json: std.json.encode(state),
+    })
+}
+
+@derive(Copy, std.Json)
+priv struct VoiceStateChange { guild_id: Id, user_id: Id }
+
+pub fn Event.previous_voice_state(e: Event) -> Option<UserVoiceState> {
+    if e.name != "VOICE_STATE_UPDATE" { return .None }
+    let .Some(old) = e.previous else { return .None }
+    try std.json.decode<UserVoiceState>(old.json)
+}
+
+priv fn cache_voice_update(mut c: Cache, mut e: Event) fails { std.json.Bad } {
+    let change = std.json.decode<VoiceStateChange>(e.json)?
+    let guild = change.guild_id
+    if !accepts_guild_event(c, guild, e.shard) { return }
+    let key = CacheKey.VoiceState { guild, user: change.user_id }
+    let previous = c.entries.get_view(key)
+    let state = if previous is .Some(old) {
+        std.json.decode<UserVoiceState>(merge_fields(old.json, e.json)?)?
+    } else { std.json.decode<UserVoiceState>(e.json)? }
+    if !prepare_voice_state(c, guild, .Some(e.shard), mut state) { return }
+    if previous is .Some(old) { e.previous = .Some(PreviousRecord { json: old.json.clone() }) }
+    if state.channel_id.is_none() { cache_remove(mut c, key) }
+    else { cache_voice_state(mut c, e.shard, guild, state) }
+}

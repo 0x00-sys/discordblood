@@ -1,0 +1,49 @@
+namespace discordblood
+
+test "queued voice moves and disconnects retain the state before each change" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: 2, cache_types: .Some([.VoiceState]) })
+        defer b.close()
+        remember_voice_states(b)
+        let s = started()
+        let patch = r#"{"guild_id":3,"user_id":7,"channel_id":5,"self_mute":false}"#
+        assert queue_frame(b, mut s, "{\"op\":0,\"s\":2,\"t\":\"VOICE_STATE_UPDATE\",\"d\":$patch}").is_none()
+        assert queue_frame(b, mut s, r#"{"op":0,"s":3,"t":"VOICE_STATE_UPDATE","d":{"guild_id":3,"user_id":7,"channel_id":null}}"#).is_none()
+        assert b.cached_voice_state(Id { value: 3 }, Id { value: 7 }).is_none()
+        let q = b.events.view_linear()
+        let .Ok(moved) = q[0].try_recv() else { assert false; return }
+        let .Ok(left) = q[0].try_recv() else { assert false; return }
+        let before = moved.previous_voice_state().get()?
+        assert moved.json == patch && moved.previous_member().is_none()
+        assert before.channel_id == .Some(Id { value: 4 }) && before.self_mute
+        assert before.member.get()?.user.get()?.username == "Pat"
+        let last = left.previous_voice_state().get()?
+        assert last.channel_id == .Some(Id { value: 5 }) && !last.self_mute && last.session_id == "first"
+        left.name = "VOICE_SERVER_UPDATE"
+        assert left.previous_voice_state().is_none()
+    }
+}
+
+test "voice snapshots require an accepted event and a cached state in the same server" {
+    for options in [
+        Options { intents: 0 },
+        Options { intents: 0, cache_limit: 2, cache_types: .Some([.Guild]) },
+        Options { intents: 0, cache_limit: 2, cache_types: .Some([.VoiceState]) },
+    ] {
+        let b = Bot.new("test", options)
+        defer b.close()
+        remember_voice_states(b)
+        for e in [
+            Event { name: "VOICE_STATE_UPDATE", shard: 1, json: r#"{"guild_id":3,"user_id":7,"channel_id":null}"# },
+            Event { name: "VOICE_STATE_UPDATE", shard: 0, json: r#"{"guild_id":3,"user_id":7,"member":{"user":{"id":8}}}"# },
+            Event { name: "VOICE_STATE_UPDATE", shard: 0, json: r#"{"guild_id":6,"user_id":7,"channel_id":null}"# },
+        ] {
+            let update = e.clone()
+            cache_dispatch(b, mut update)
+            assert update.previous.is_none()
+        }
+        let edit = Event { name: "VOICE_STATE_UPDATE", shard: 0, json: r#"{"guild_id":3,"user_id":7,"suppress":true}"# }
+        cache_dispatch(b, mut edit)
+        assert edit.previous_voice_state().is_some() == (options.cache_types == .Some([.VoiceState]))
+    }
+}
