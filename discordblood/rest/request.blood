@@ -94,7 +94,8 @@ priv fn request_body(
     let tries: u64 = 0
     while !b.quit.is_set() && !std.tasks.scope_cancelled() {
         if !route.is_empty() && !b.wait_turn(route, user) { break }
-        let sent = provide { RateLimitCall(b.limits, route, user) } { try http.Call.execute(q) }
+        let received = std.cell.Cell.new(ResponseHead {})
+        let sent = provide { RateLimitCall(b.limits, route, user, received) } { try http.Call.execute(q) }
         tries += 1
         let retry = tries <= options.max_retries.to_u64()
         let oversized = false
@@ -107,6 +108,10 @@ priv fn request_body(
             .Err(_) => {
                 if !route.is_empty() { b.limits.with { mut l => finish_scoped(mut l, route, std.sys.Clock.now(), Answer {}, user) } }
                 if std.tasks.scope_cancelled() { break }
+                let head = received.get()
+                if head.status.is_some() {
+                    fail Error { reason: "incomplete Discord response", status: head.status, retry_after: head.retry_after }
+                }
                 // The client error can include a token in the URL.
                 if !(method is .Get) || !retry { fail Error { reason: "no answer from Discord" } }
                 let _ = b.quit.wait_cancel(.Some(tries * 500 * MS))
