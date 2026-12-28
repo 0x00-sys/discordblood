@@ -1,0 +1,55 @@
+namespace discordblood
+
+priv fn fill_message_guild(mut m: Message, guild: Option<Id>) {
+    if m.guild_id.is_some() || guild.is_none() { return }
+    m.guild_id = guild
+    link_message_member(mut m.member, m.author, guild)
+    if m.interaction.take() is .Some(i) {
+        link_message_member(mut i.member, i.user, guild)
+        m.interaction = .Some(move i)
+    }
+    if m.resolved.take() is .Some(r) {
+        link_message_targets(mut r.members, r.users, guild)
+        m.resolved = .Some(move r)
+    }
+}
+
+priv fn Bot.message_guild(b: Bot, shard: u64, channel: Id) -> Option<Id> {
+    if b.options.cache_limit == 0 { return .None }
+    b.cache.with { mut c =>
+        if c.entries.get_view(.Channel(channel)) is .Some(ch) && ch.shard == shard { ch.guild }
+        else { .None }
+    }
+}
+
+/// Fills a missing server ID from the channel currently cached on this shard.
+pub fn Bot.message_create(b: Bot, e: Event) -> Option<Message> fails { Error } {
+    let .Some(m) = e.message_create()? else { return .None }
+    if m.guild_id.is_none() {
+        let guild = b.message_guild(e.shard, m.channel_id)
+        fill_message_guild(mut m, guild)
+    }
+    .Some(move m)
+}
+
+/// Uses the cached channel for the server ID and leaves the rest of the patch as sent.
+pub fn Bot.message_update(b: Bot, e: Event) -> Option<Message> fails { Error } {
+    let .Some(m) = e.message_update()? else { return .None }
+    if m.guild_id.is_none() {
+        let guild = b.message_guild(e.shard, m.channel_id)
+        fill_message_guild(mut m, guild)
+    }
+    .Some(move m)
+}
+
+pub fn Bot.message_delete(b: Bot, e: Event) -> Option<MessageDelete> fails { Error } {
+    let .Some(m) = e.message_delete()? else { return .None }
+    if m.guild_id.is_none() { m.guild_id = b.message_guild(e.shard, m.channel_id) }
+    .Some(move m)
+}
+
+pub fn Bot.message_delete_bulk(b: Bot, e: Event) -> Option<MessageDeleteBulk> fails { Error } {
+    let .Some(m) = e.message_delete_bulk()? else { return .None }
+    if m.guild_id.is_none() { m.guild_id = b.message_guild(e.shard, m.channel_id) }
+    .Some(move m)
+}

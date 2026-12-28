@@ -9,6 +9,12 @@ pub trait VoiceDaveBackend {
     fn proposals(mut backend: Self, proposals: [u8]) -> VoiceDaveCommit
     fn announce_commit(mut backend: Self, transition_id: u16, commit: [u8]) -> bool
     fn welcome(mut backend: Self, transition_id: u16, welcome: [u8]) -> bool
+    /// For an existing group. Epoch 1 starts with key_package.
+    fn prepare_epoch(mut backend: Self, epoch: u64, protocol_version: u16) -> bool { false }
+    /// Prepare receivers after a commit, welcome or explicit prepare. True allows the gateway to signal readiness.
+    fn prepare_transition(mut backend: Self, transition_id: u16, protocol_version: u16) -> bool { false }
+    /// Switch the sender to the prepared context. ID zero executes immediately.
+    fn execute_transition(mut backend: Self, transition_id: u16) -> bool { false }
     fn close(move backend: Self)
 }
 
@@ -22,7 +28,7 @@ pub linear struct VoiceDaveGateway<B> {
     gateway: VoiceGateway,
     backend: B,
     version: u16,
-    described: bool = false,
+    transitions: DaveTransitions = DaveTransitions {},
     failed: bool = false,
 }
 
@@ -47,15 +53,22 @@ priv fn open_dave_gateway<B: ?Discard + VoiceDaveBackend>(c: VoiceCredentials, c
 
 pub fn VoiceDaveGateway.max_dave_version<B: ?Discard>(g: VoiceDaveGateway<B>) -> u16 { g.version }
 
-/// Returns the original message after MLS processing. Close the session on MLS failure.
+/// The selected protocol version does not imply that media keys are ready.
+pub fn VoiceDaveGateway.dave_version<B: ?Discard>(g: VoiceDaveGateway<B>) -> Option<u16> { g.transitions.active }
+
+/// Returns the original message after DAVE processing. Close the session on DAVE failure.
 pub fn VoiceDaveGateway.next_message<B: ?Discard + VoiceDaveBackend>(mut g: VoiceDaveGateway<B>,
     deadline: u64) -> Option<http.WsMessage> needs { Io } fails { Error } {
     if g.failed { fail Error { reason: "DAVE session failed" } }
     let .Some(message) = g.gateway.next_message(deadline)? else { return .None }
     errdefer { g.failed = true }
-    let response = receive_mls(mut g.backend, g.version, mut g.described, message)?
-    if response is .Some(reply) {
-        send_mls(mut g.gateway, reply.view_of())?
+    let response = receive_mls(mut g.backend, g.version, mut g.transitions, message)?
+    match move response {
+        .Some(.Binary(bytes)) => send_mls(mut g.gateway, bytes)?,
+        .Some(.Text(text)) => if !say(mut g.gateway.conn, text) {
+            fail Error { reason: "could not send DAVE transition ready" }
+        },
+        .None => (),
     }
     .Some(move message)
 }

@@ -8,8 +8,17 @@ test "a stopped shard hands the last event to a draining worker in order" {
         let sent = b.events.view_linear()[0].try_send(Event { shard: 0, name: "LAST", json: "{}" })
         let .Err(.Full { item }) = move sent else { assert false; return }
         b.stop()
+        let sent_last = std.sync.WaitFlag.new()
+        defer sent_last.close()
         scope {
-            let shard = fork { drain_held(b, .Some(Pending { index: 0, event: item.clone() })) }
+            let shard = fork {
+                scope {
+                    std.tasks.scope_token().cancel()
+                    drain_held(b, .Some(Pending { index: 0, event: item.clone() }))
+                    sent_last.notify_all()
+                }
+            }
+            assert !sent_last.wait_timeout(10 * MS)
             let first = try b.events.view_linear()[0].recv()
             shard.join_ok()
             assert first is .Ok(event) && event.name == "FIRST"
@@ -113,4 +122,100 @@ test "WebSocket errors keep the failure category without server text" {
     assert socket_reason(.Transport(.NoAddress { host: "secret" })) == "DNS lookup failed"
     assert socket_reason(.Transport(.Timeout {})) == "timed out"
     assert close_reason(4999) == "gateway closed with code 4999"
+}
+
+test "Identify, presence and every queued command share the connection window" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: INTENTS_ALL })
+        defer b.close()
+        let s = Session.new(0, 1, INTENTS_ALL)
+        let sender = GatewaySender {}
+        assert s.receive(SLOW_HELLO, 0, 200 * SECOND, b.token) == .Identify
+        let login = send_identify(mut sender, b, s, 1) { frame =>
+            assert frame.starts_with(r#"{"op":2,"#)
+            std.sys.Clock.Test.advance(std.time.nanos(SECOND))
+            true
+        }
+        assert login == .Sent(SECOND)
+        assert send_identify(mut sender, b, s, 1, { _ => false }) is .Wait(_)
+        let _ = get(mut s, READY, SECOND)
+        let guild = Id { value: 1 }
+        b.set_presence(Presence {})?
+        b.request_members(MemberRequest { guild_id: guild, filter: .All })?
+        b.request_members(MemberRequest { guild_id: guild, filter: .Users([guild]) })?
+        b.request_channel_info(ChannelInfoRequest { guild_id: guild, fields: ["status"] })?
+        b.request_soundboard_sounds(SoundboardSoundsRequest { guild_ids: [guild] })?
+        b.request_voice_join(VoiceJoinRequest { guild_id: guild, channel_id: Id { value: 2 } })?
+        b.request_voice_leave(Id { value: 3 })?
+        for _ in 0..107 { gateway_sent(mut sender.window, SECOND, true) }
+        let ops: Vec<str> = []
+        for _ in 0..7 {
+            assert send_command(mut sender, b, s, { frame => ops.push(frame.clone()); true })
+        }
+        let expected: Vec<u64> = [3, 8, 8, 43, 31, 4, 4]
+        assert ops.len() == expected.len()
+        for i in 0..ops.len() {
+            assert std.json.Cursor.new(ops[i]).field("op")?.as_u64()? == expected[i]
+        }
+        b.set_presence(Presence { status: "idle" })?
+        b.request_voice_join(VoiceJoinRequest { guild_id: Id { value: 4 }, channel_id: guild })?
+        b.request_channel_info(ChannelInfoRequest { guild_id: guild, fields: ["status"] })?
+        assert send_command(mut sender, b, s, { _ => false })
+        std.sys.Clock.Test.advance(std.time.nanos(60 * SECOND - 1))
+        assert send_command(mut sender, b, s, { _ => false })
+        b.requests.with { mut q => assert q.joins.is_empty() && q.pending.len() == 1 }
+        b.set_presence(Presence { status: "dnd" })?
+        std.sys.Clock.Test.advance(std.time.nanos(1))
+        assert send_command(mut sender, b, s, { frame => frame.contains(r#""status":"dnd""#) })
+        assert next_presence(b, sender.presence, 61 * SECOND).is_none()
+        std.sys.Clock.Test.advance(std.time.nanos(250 * MS))
+        assert send_command(mut sender, b, s, { frame => frame.starts_with(r#"{"op":43,"#) })
+        b.requests.with { mut q => assert q.pending.is_empty() }
+    }
+}
+
+test "scheduled and requested heartbeats use the reserve and Resume starts a fresh window" {
+    provide { std.sys.Clock.Test } {
+        let s = started()
+        let sender = GatewaySender {}
+        for _ in 0..115 { gateway_sent(mut sender.window, 0, true) }
+        assert s.tick(0) is .Send(_)
+        assert send_control(mut sender, { => true }) == .Some(0)
+        for _ in 0..4 {
+            assert get(mut s, r#"{"op":1}"#, 0) is .Send(_)
+            assert send_control(mut sender, { => true }) == .Some(0)
+        }
+        assert send_control(mut sender, { => assert false; true }).is_none()
+        s.opened(0)
+        assert get(mut s, HELLO, 0) is .Send(_)
+        let replacement = GatewaySender {}
+        assert send_control(mut replacement, { => true }) == .Some(0)
+        assert replacement.window.sent.len() == 1
+    }
+}
+
+test "a slow presence leaves a due heartbeat ahead of the next query" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let s = started()
+        s.next_beat = SECOND
+        let sender = GatewaySender {}
+        b.set_presence(Presence {})?
+        b.request_voice_leave(Id { value: 1 })?
+        assert !send_command(mut sender, b, s, { _ => false })
+        assert sender.window.sent.is_empty() && sender.presence.sent.is_empty()
+        let ok = send_command(mut sender, b, s) { _ =>
+            std.sys.Clock.Test.advance(std.time.nanos(SECOND))
+            true
+        }
+        assert ok && sender.window.sent[0].at == SECOND && sender.presence.sent[0] == SECOND
+        assert send_command(mut sender, b, s, { _ => false })
+        assert s.tick(SECOND) is .Send(_)
+        assert send_control(mut sender, { => true }) == .Some(SECOND)
+        std.sys.Clock.Test.advance(std.time.nanos(250 * MS))
+        assert !send_command(mut sender, b, s, { _ => false })
+        assert sender.window.sent.len() == 2
+        b.requests.with { mut q => assert q.pending.len() == 1 }
+    }
 }

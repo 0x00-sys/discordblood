@@ -1,0 +1,41 @@
+namespace discordblood
+
+test "gateway sends expire one by one after a rolling minute" {
+    let s = started()
+    s.interval = 40 * SECOND
+    s.next_beat = 80 * SECOND
+    let w = SendWindow {}
+    for i in 0..115 {
+        assert can_send_command(mut w, s, i * MS)
+        gateway_sent(mut w, i * MS, true)
+    }
+    assert !can_send_command(mut w, s, 60 * SECOND - 1)
+    assert can_send_command(mut w, s, 60 * SECOND)
+    gateway_sent(mut w, 60 * SECOND, true)
+    assert !can_send_command(mut w, s, 60 * SECOND + MS - 1)
+    assert can_send_command(mut w, s, 60 * SECOND + MS)
+}
+
+test "a short Hello interval leaves room for a minute of heartbeats" {
+    let s = started()
+    let w = SendWindow {}
+    gateway_sent(mut w, 0, false)
+    assert s.tick(0) is .Send(_)
+    gateway_sent(mut w, 0, false)
+    for _ in 0..58 {
+        assert can_send_command(mut w, s, 0)
+        gateway_sent(mut w, 0, true)
+    }
+    assert !can_send_command(mut w, s, 0)
+    for i in 1..60 {
+        let now = i * SECOND
+        let _ = get(mut s, ACK, now - 1)
+        assert s.tick(now) is .Send(_)
+        assert gateway_has_room(mut w, now)
+        gateway_sent(mut w, now, false)
+    }
+    assert gateway_has_room(mut w, 60 * SECOND - 1)
+    gateway_sent(mut w, 60 * SECOND - 1, false)
+    assert !gateway_has_room(mut w, 60 * SECOND - 1)
+    assert gateway_has_room(mut w, 60 * SECOND)
+}

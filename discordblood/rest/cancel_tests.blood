@@ -1,0 +1,73 @@
+namespace discordblood
+
+test "a cancelled scope never takes a route or sends a request" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        scope {
+            std.tasks.scope_token().cancel()
+            assert (try b.request(.Get, "/a", "a", "")) is .Err(Error { reason: "request cancelled" })
+            assert (try b.request(.Get, "/a", "", "")) is .Err(Error { reason: "request cancelled" })
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_get("/api/v10/a", 200, "ok")
+        assert b.request(.Get, "/a", "a", "")?.body == "ok"
+    }
+}
+
+test "cancelling a rate limit wait or retry leaves the bot running and keeps the cooldown" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/a", 429, r#"{"retry_after":3}"#)
+        http.ClientStubCtrl.on_get("/api/v10/b", 503, "")
+        for route in ["a", "", "b"] {
+            let count = http.ClientStubCtrl.request_count()
+            let path = if route == "b" { "/b" } else { "/a" }
+            scope {
+                let task = fork { try b.request(.Get, path, route, "") }
+                let deadline = std.sys.Clock.now() + 3 * SECOND
+                while http.ClientStubCtrl.request_count() == count && std.sys.Clock.now() < deadline {
+                    let _ = b.quit.wait_timeout(MS)
+                }
+                let start = std.sys.Clock.now()
+                std.tasks.scope_token().cancel()
+                let response = task.join_ok()
+                assert response is .Err(Error { reason: "request cancelled" })
+                assert std.sys.Clock.now() - start < 450 * MS
+            }
+        }
+        assert !b.quit.is_set() && http.ClientStubCtrl.request_count() == 3
+        let now = std.sys.Clock.now()
+        assert b.limits.with({ mut l => l.take("a", now) }) is .Wait(_)
+        assert b.limits.with({ mut l => l.take("b", now) }) == .Go
+    }
+}
+
+test "cancelling during a stalled HTTP response releases the route without replaying" {
+    provide { RestTestHost, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let b = Bot.new("test", Options { intents: 0, allow_any_server: true, api: "http://127.0.0.1:$port" })
+        defer b.close()
+        scope {
+            let token = std.tasks.scope_token()
+            let task = fork { try b.request(.Get, "/a", "a", "", RequestOptions { max_retries: 0 }) }
+            let .Ok(conn) = try stalled_peer(listener) else {
+                token.cancel()
+                let _ = task.join_ok()
+                assert false
+                return
+            }
+            defer conn.close_before(0)
+            let deadline = std.sys.Clock.now() + 3 * SECOND
+            let line = conn.read_line_str(4096, deadline) ?? .None
+            token.cancel()
+            assert task.join_ok() is .Err(Error { reason: "request cancelled" })
+            assert line is .Some(text) && text.starts_with("GET /a ")
+        }
+        assert http.ClientFetchCtrl.open_body_count() == 0
+        assert b.limits.with({ mut l => l.take("a", 0) }) == .Go
+    }
+}

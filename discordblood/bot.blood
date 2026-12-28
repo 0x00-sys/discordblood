@@ -104,7 +104,7 @@ pub fn Bot.stop(b: Bot) { b.quit.notify_all() }
 /// Connects, and calls `on` for each event until [[Bot.stop]]. Runs once. Fails if reconnecting can't help.
 /// Events of one server can be handled at the same time and out of order.
 pub fn Bot.run(b: Bot, on: (Event) -> ()) needs { Io, std.sys.Stdio } fails { Error } {
-    b.run_workers() { i => while (try b.events.view_linear()[i].recv()) is .Ok(e) { on(e) } }?
+    b.run_workers() { i => while queued_event(b.events.view_linear()[i]) is .Some(e) { on(e) } }?
 }
 
 /// Like [[Bot.run]], but each worker takes up to 32 events without waiting for a full batch.
@@ -112,9 +112,18 @@ pub fn Bot.run_batches(b: Bot, on: ([Event]) -> ()) needs { Io, std.sys.Stdio } 
     b.run_workers() { i => handle_batches(b.events.view_linear()[i], on) }?
 }
 
+priv fn queued_event(events: std.sync.Channel<Event>) -> Option<Event> {
+    let next: Option<Event> = try events.recv()
+    // Caller cancellation can look like a closed queue before shards finish sending.
+    if next.is_none() && std.tasks.scope_cancelled() {
+        defer { next = try events.recv() }
+    }
+    next
+}
+
 priv fn handle_batches(events: std.sync.Channel<Event>, on: ([Event]) -> ()) {
     let batch: Vec<Event> = []
-    while (try events.recv()) is .Ok(first) {
+    while queued_event(events) is .Some(first) {
         batch.push(move first)
         while batch.len() < 32 {
             let .Ok(next) = events.try_recv() else { break }
@@ -144,7 +153,19 @@ priv fn Bot.run_workers(b: Bot, work: (u64) -> ()) needs { Io, std.sys.Stdio } f
     if b.options.large_threshold is .Some(n) && (n < 50 || n > 250) {
         fail Error { reason: "large server threshold must be between 50 and 250" }
     }
-    let g = b.gateway()?
+    let discovery = scope {
+        // Wake the caller on completion so only the lookup needs a task.
+        let token = std.tasks.scope_token()
+        let lookup = fork {
+            let result = try b.gateway()
+            token.cancel()
+            result
+        }
+        if b.quit.wait_cancel(.None) { token.cancel() }
+        lookup.join_ok()
+    }
+    if b.quit.is_set() { return }
+    let g = discovery?
     let count = if b.options.shards == 0 { std.num.max(g.shards, 1) } else { b.options.shards }
     let local = if ids.is_empty() { count } else { ids.len() }
     let n = if b.options.ordered { b.events.len_linear() } else { b.options.workers }
@@ -165,12 +186,17 @@ priv fn Bot.run_workers(b: Bot, work: (u64) -> ()) needs { Io, std.sys.Stdio } f
             let index = if b.options.ordered { i } else { 0 }
             workers.push_linear(move fork { work(index) })
         }
-        let shards: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
-        for i in 0..local {
-            let id = if ids.is_empty() { i } else { ids[i] }
-            shards.push_linear(move fork { run_shard(b, id, count, pace, g.url) })
+        // Cancelling a blocked receive would end a worker before the last dispatch.
+        scope {
+            let shards: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+            for i in 0..local {
+                let id = if ids.is_empty() { i } else { ids[i] }
+                shards.push_linear(move fork { run_shard(b, id, count, pace, g.url) })
+            }
+            if !b.quit.wait_cancel(.None) { b.stop() }
+            std.tasks.scope_token().cancel()
+            std.Vec.drain_with(move shards) { move t => t.join_ok() }
         }
-        std.Vec.drain_with(move shards) { move t => t.join_ok() }
         for q in b.events.view_linear() { std.sync.Channel.close(q) }
         std.Vec.drain_with(move workers) { move t => t.join_ok() }
     }

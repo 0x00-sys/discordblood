@@ -16,9 +16,11 @@ priv fn run_shard(b: Bot, id: u64, count: u64, pace: u64, url: str) needs { Io, 
 }
 
 priv fn drain_held(b: Bot, move held: Option<Pending>) {
-    // Workers keep draining until every shard has returned.
-    if move held is .Some(Pending { index, event }) && b.events.view_linear()[index].send(move event).is_err() {
-        let _ = b.give_up("event queue closed before the shard stopped")
+    // A defer shields a blocked send from shard cancellation while workers drain.
+    defer {
+        if move held is .Some(Pending { index, event }) && b.events.view_linear()[index].send(move event).is_err() {
+            let _ = b.give_up("event queue closed before the shard stopped")
+        }
     }
 }
 
@@ -96,7 +98,7 @@ priv fn connect_once(b: Bot, mut s: Session, mut held: Option<Pending>, url: str
     let end = serve(b, mut s, mut held, mut conn, pace)
     // Discord invalidates the session on 1000.
     let code: u16 = if b.quit.is_set() { 1000 } else { 4000 }
-    conn.close(.Status { code, reason: "" }, 1000)
+    defer conn.close(.Status { code, reason: "" }, 1000)
     end
 }
 
@@ -108,18 +110,20 @@ priv fn Bot.give_up(b: Bot, reason: str) -> bool {
 
 priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.WsConn, pace: u64) -> End needs { Io } {
     let login_at: Option<u64> = .None
-    let presence = PresenceWindow {}
-    let query_at: u64 = 0
+    let sender = GatewaySender {}
     while !b.quit.is_set() {
         let now = std.sys.Clock.now()
         if held.is_some() { s.paused() }
         match s.tick(now) {
-            .Send(text) => if !say(mut conn, text) { return .Lost("could not send heartbeat") },
+            .Send(text) => {
+                let sent = send_control(mut sender) { say(mut conn, text) }
+                if sent.is_none() { return .Lost("could not send heartbeat") }
+            },
             .Reconnect { reason } => return .Lost(reason),
             _ => (),
         }
         if login_at is .Some(at) && now >= at {
-            let result = try_identify(b, s.shard, pace) { say(mut conn, shard_identify(b, s, mut presence)) }
+            let result = send_identify(mut sender, b, s, pace) { frame => say(mut conn, frame) }
             match result {
                 .Wait(next) => login_at = .Some(next),
                 .Failed => return .Lost("could not send Identify"),
@@ -129,23 +133,9 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
                 },
             }
         }
-        if s.ready && next_presence(b, presence, now) is .Some(update) {
-            if !say(mut conn, update.frame) { return .Lost("could not update presence") }
-            presence_sent(mut presence, update, std.sys.Clock.now())
-        }
-        if s.ready && now >= query_at {
-            let query = b.requests.with { mut q =>
-                let at = std.sys.Clock.now()
-                expire_voice_joins(mut q, at)
-                next_query(q, s, at)
-            }
-            if query is .Some(item) {
-                if !say(mut conn, item.frame) { return .Lost("could not send gateway request") }
-                let sent = std.sys.Clock.now()
-                b.requests.with { mut q => query_sent(mut q, item, sent) }
-                // Leave room under Discord's 120 commands a minute for presence and heartbeats.
-                query_at = sent + 750 * MS
-            } else { query_at = now + 250 * MS }
+        if s.ready {
+            let ok = send_command(mut sender, b, s) { frame => say(mut conn, frame) }
+            if !ok { return .Lost("could not send gateway command") }
         }
         let waiting = std.mem.replace(mut held, .None)
         if move waiting is .Some(e) {
@@ -179,8 +169,9 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
         match s.receive(text, std.sys.Clock.now(), random(), b.token) {
             .Nothing => (),
             .Send(reply) => {
-                if !say(mut conn, reply) { return .Lost("could not send gateway reply") }
-                if awaiting_hello && s.interval != 0 { s.login_sent(std.sys.Clock.now()) }
+                let sent = send_control(mut sender) { say(mut conn, reply) }
+                let .Some(at) = sent else { return .Lost("could not send gateway reply") }
+                if awaiting_hello && s.interval != 0 { s.login_sent(at) }
             },
             .Identify => login_at = .Some(0),
             .Dispatch { name, json, sequence } => {
@@ -194,6 +185,55 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
         }
     }
     .Stopped
+}
+
+priv struct GatewaySender {
+    window: SendWindow = SendWindow {},
+    presence: PresenceWindow = PresenceWindow {},
+    query_at: u64 = 0,
+}
+
+priv fn send_identify(mut sender: GatewaySender, b: Bot, s: Session, pace: u64, write: (str) -> bool) -> IdentifyResult needs { std.sys.Clock } {
+    if !gateway_has_room(mut sender.window, std.sys.Clock.now()) { return .Failed }
+    let result = try_identify(b, s.shard, pace) { write(shard_identify(b, s, mut sender.presence)) }
+    if result is .Sent(at) { gateway_sent(mut sender.window, at, false) }
+    result
+}
+
+priv fn send_control(mut sender: GatewaySender, write: () -> bool) -> Option<u64> needs { std.sys.Clock } {
+    if !gateway_has_room(mut sender.window, std.sys.Clock.now()) || !write() { return .None }
+    let sent = std.sys.Clock.now()
+    gateway_sent(mut sender.window, sent, false)
+    .Some(sent)
+}
+
+priv fn send_command(mut sender: GatewaySender, b: Bot, s: Session, write: (str) -> bool) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let allowed = can_send_command(mut sender.window, s, now)
+    if allowed && next_presence(b, sender.presence, now) is .Some(update) {
+        if std.sys.Clock.now() >= s.wake_at() { return true }
+        if !write(update.frame) { return false }
+        let sent = std.sys.Clock.now()
+        gateway_sent(mut sender.window, sent, true)
+        presence_sent(mut sender.presence, update, sent)
+        return true
+    }
+    if now < sender.query_at { return true }
+    let query: Option<GatewayQuery> = b.requests.with { mut q =>
+        let at = std.sys.Clock.now()
+        expire_voice_joins(mut q, at)
+        if allowed { next_query(q, s, at) } else { .None }
+    }
+    let .Some(item) = query else {
+        sender.query_at = now.saturating_add(250 * MS)
+        return true
+    }
+    if std.sys.Clock.now() >= s.wake_at() { return true }
+    if !write(item.frame) { return false }
+    let sent = std.sys.Clock.now()
+    gateway_sent(mut sender.window, sent, true)
+    b.requests.with { mut q => query_sent(mut q, item, sent) }
+    true
 }
 
 priv struct Pending { index: u64, event: Event }

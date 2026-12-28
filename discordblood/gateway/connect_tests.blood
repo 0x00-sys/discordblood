@@ -1,0 +1,69 @@
+namespace discordblood
+
+priv fn stalled_peer(listener: std.os.Fd) -> http.Socket needs { Io } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(listener, true)?
+    let deadline = std.sys.Clock.now() + 5 * SECOND
+    loop {
+        let fd = std.sys.Net.accept(listener) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                if std.sys.Clock.now() >= deadline { fail std.sys.io(.TimedOut, "") }
+                std.sys.Clock.sleep(std.time.millis(1))
+                continue
+            },
+            e => fail e,
+        }
+        return http.Socket.from_fd(move fd)?
+    }
+}
+
+priv fn stop_at_request(b: Bot, listener: std.os.Fd, request: str) needs { Io, std.sys.Stdio } {
+    let done = std.sync.WaitFlag.new()
+    defer done.close()
+    scope {
+        let bot = fork {
+            let result = try b.run { _ => () }
+            done.notify_all()
+            result
+        }
+        let .Ok(peer) = try stalled_peer(listener) else {
+            b.stop()
+            let _ = bot.join_ok()
+            assert false
+            return
+        }
+        let line = peer.read_line_str(4096, std.sys.Clock.now() + 5 * SECOND) ?? .None
+        b.stop()
+        let stopped = done.wait_timeout(2 * SECOND)
+        peer.close_before(0)
+        let result = bot.join_ok()
+        assert line is .Some(text) && text == request
+        assert stopped && result.is_ok()
+        assert !std.tasks.scope_cancelled()
+    }
+}
+
+test "stop cancels stalled gateway discovery" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup,
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true, ..http.ClientFetchConfig.default() })
+    } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let api = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let b = Bot.new("test", Options { intents: 0, workers: 1, api, allow_any_server: true })
+        defer b.close()
+        stop_at_request(b, listener, "GET /gateway/bot HTTP/1.1")
+    }
+}
+
+test "stop cancels a stalled gateway WebSocket upgrade" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "ws://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        http.ClientStubCtrl.on_get("/api/v10/gateway/bot", 200, "{\"url\":\"$url\"}")
+        let b = Bot.new("test", Options { intents: 0, workers: 1, allow_any_server: true })
+        defer b.close()
+        stop_at_request(b, listener, "GET /?v=10&encoding=json HTTP/1.1")
+    }
+}

@@ -11,6 +11,7 @@ test "voice DAVE exchanges binary MLS messages and returns each original gateway
             .Binary([0, 4, 29, 0, 0, 8, 0]),
             .Text(r#"{"op":24,"d":{"epoch":1,"protocol_version":2}}"#),
             .Binary([0, 5, 30, 171, 205, 0, 254]),
+            .Text(r#"{"op":22,"d":{"transition_id":43981}}"#),
             .Binary([128, 6, 255, 9]),
             .Text(VOICE_HELLO),
         ]
@@ -28,8 +29,11 @@ test "voice DAVE exchanges binary MLS messages and returns each original gateway
         let backend = TestDave { version: 2, closed: std.sync.Shared.new_mutex<Vec<u16>>([]) }
         let g = VoiceDaveGateway { gateway, backend, version: 2 }
         defer g.close()
-        assert g.next_message(0)?.is_none()
+        assert g.next_message(0)?.is_none() && g.dave_version().is_none()
         for message in messages { assert g.next_message(deadline)? == .Some(message.clone()) }
+        assert g.dave_version() == .Some(2) && g.max_dave_version() == 2
+        assert g.backend.prepared == [(0, 1), (0xabcd, 2)]
+        assert g.backend.executed == [0, 0xabcd]
         assert g.backend.versions == [1, 2]
         assert g.backend.senders == [[255, 0]]
         assert g.backend.proposals_seen == [[0, 2, 255, 1], [1, 1, 9]]
@@ -37,7 +41,7 @@ test "voice DAVE exchanges binary MLS messages and returns each original gateway
         assert g.backend.welcomes == [(0xabcd, [0, 254])]
         while peer.read_line_str(4096, deadline)? is .Some(line) && !line.is_empty() {}
         let rx = std.bytes.Bytes.new()
-        for i in 0..5 {
+        for i in 0..6 {
             loop {
                 match http.ws_decode_frame(rx, 4096) {
                     .Incomplete => assert peer.read(mut rx, 4096, deadline)? > 0,
@@ -47,6 +51,7 @@ test "voice DAVE exchanges binary MLS messages and returns each original gateway
                             0 => assert frame.opcode == 1 && std.json.Cursor.new(frame.payload).field("op")?.as_u64()? == 0,
                             1 | 3 => assert frame.opcode == 2 && frame.payload == [26, 0, 255, 1],
                             2 => assert frame.opcode == 2 && frame.payload == [28, 254, 0, 9],
+                            4 => assert frame.opcode == 1 && std.text.from_utf8(frame.payload)? == r#"{"op":23,"d":{"transition_id":43981}}"#,
                             _ => assert frame.opcode == 1 && std.text.from_utf8(frame.payload)? == r#"{"op":3,"d":{"t":1,"seq_ack":32774}}"#,
                         }
                         rx.consume(consumed)
@@ -73,15 +78,14 @@ test "voice DAVE exchanges binary MLS messages and returns each original gateway
 test "voice DAVE skips unrelated messages and rejects malformed MLS before backend calls" {
     let backend = TestDave { version: 1, closed: std.sync.Shared.new_mutex<Vec<u16>>([]) }
     defer VoiceDaveBackend.close(move backend)
-    let described = false
+    let state = DaveTransitions {}
     let unrelated: Vec<http.WsMessage> = [
         .Binary([0, 1, 99]), .Text(r#"{"op":99}"#),
-        .Text(r#"{"op":24,"d":{"epoch":2,"protocol_version":1}}"#),
         .Text(voice_description(VOICE_AES, VOICE_TEST_KEY, 0)),
     ]
-    for message in unrelated { assert receive_mls(mut backend, 1, mut described, message)?.is_none() }
-    assert (try receive_mls(mut backend, 1, mut described, .Text(voice_description(VOICE_AES)))).is_err()
-    described = false
+    for message in unrelated { assert receive_mls(mut backend, 1, mut state, message)?.is_none() }
+    assert (try receive_mls(mut backend, 1, mut state, .Text(voice_description(VOICE_AES)))).is_err()
+    assert state.active == .Some(0)
     let invalid: Vec<http.WsMessage> = [
         .Text(voice_description(VOICE_AES, VOICE_TEST_KEY, 2)),
         .Text(voice_description(VOICE_AES, "[1]")),
@@ -92,8 +96,8 @@ test "voice DAVE skips unrelated messages and rejects malformed MLS before backe
         .Binary([0, 4, 30, 1]), .Binary([0, 5, 26, 9]), .Binary([0, 6, 28, 9]),
     ]
     for message in invalid {
-        described = false
-        assert (try receive_mls(mut backend, 1, mut described, message)).is_err()
+        state = DaveTransitions {}
+        assert (try receive_mls(mut backend, 1, mut state, message)).is_err()
     }
     assert backend.versions.is_empty() && backend.senders.is_empty() && backend.proposals_seen.is_empty()
     assert backend.commits.is_empty() && backend.welcomes.is_empty()
@@ -102,23 +106,25 @@ test "voice DAVE skips unrelated messages and rejects malformed MLS before backe
 test "voice DAVE rejects empty replies and hides MLS backend failure details" {
     let backend = TestDave { version: 1, closed: std.sync.Shared.new_mutex<Vec<u16>>([]), reject: true }
     defer VoiceDaveBackend.close(move backend)
-    let described = false
+    let state = DaveTransitions { active: .Some(1), prepared: 1 }
     let messages: Vec<http.WsMessage> = [
         .Binary([0, 1, 25, 7]), .Binary([0, 2, 27, 1, 1, 7]),
         .Binary([0, 3, 29, 0, 1, 7]), .Binary([0, 4, 30, 0, 1, 7]),
     ]
     for message in messages {
-        let .Err(e) = try receive_mls(mut backend, 1, mut described, message) else { assert false; return }
+        let .Err(e) = try receive_mls(mut backend, 1, mut state, message) else { assert false; return }
         assert e.reason == "DAVE backend rejected MLS message"
     }
+    assert backend.prepared.is_empty() && state.pending.is_none()
+    state = DaveTransitions {}
     let start = http.WsMessage.Text(voice_description(VOICE_AES))
-    let .Err(e) = try receive_mls(mut backend, 1, mut described, start) else { assert false; return }
+    let .Err(e) = try receive_mls(mut backend, 1, mut state, start) else { assert false; return }
     assert e.reason == "DAVE key package failed"
     backend.reject = false
     backend.empty = true
-    described = false
+    state = DaveTransitions {}
     for message in [start, messages[1].clone()] {
-        let .Err(empty) = try receive_mls(mut backend, 1, mut described, message) else { assert false; return }
+        let .Err(empty) = try receive_mls(mut backend, 1, mut state, message) else { assert false; return }
         assert empty.reason == "empty DAVE MLS response"
     }
 }
