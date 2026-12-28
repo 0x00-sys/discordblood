@@ -89,7 +89,9 @@ pub fn Bot.auto_moderation_rule(b: Bot, guild: Id, rule: Id) -> AutoModerationRu
     b.request(.Get, "$path/$rule", "GET $path/:rule", "")?.decode<AutoModerationRule>()?
 }
 
-pub fn Bot.create_auto_moderation_rule(b: Bot, guild: Id, data: AutoModerationRuleCreate) -> AutoModerationRule needs { Io } fails { Error } {
+pub fn Bot.create_auto_moderation_rule(
+    b: Bot, guild: Id, data: AutoModerationRuleCreate, audit_reason: str = "",
+) -> AutoModerationRule needs { Io } fails { Error } {
     check_rule_name(data.name)?
     check_rule_actions(data.actions, .Some(data.trigger_type))?
     check_rule_exemptions(data.exempt_roles, data.exempt_channels)?
@@ -99,21 +101,28 @@ pub fn Bot.create_auto_moderation_rule(b: Bot, guild: Id, data: AutoModerationRu
         fail Error { reason: "this rule needs trigger metadata" }
     }
     let path = "/guilds/$guild/auto-moderation/rules"
-    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<AutoModerationRule>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Post, path, "POST $path", std.json.encode(data), options)?.decode<AutoModerationRule>()?
 }
 
-pub fn Bot.edit_auto_moderation_rule(b: Bot, guild: Id, rule: Id, edit: AutoModerationRuleEdit) -> AutoModerationRule needs { Io } fails { Error } {
+pub fn Bot.edit_auto_moderation_rule(
+    b: Bot, guild: Id, rule: Id, edit: AutoModerationRuleEdit, audit_reason: str = "",
+) -> AutoModerationRule needs { Io } fails { Error } {
     if edit.name is .Some(name) { check_rule_name(name)? }
     if edit.actions is .Some(actions) { check_rule_actions(actions, .None)? }
     if edit.trigger_metadata is .Some(metadata) { metadata.check(.None)? }
     check_rule_exemptions(edit.exempt_roles, edit.exempt_channels)?
     let path = "/guilds/$guild/auto-moderation/rules"
-    b.request(.Patch, "$path/$rule", "PATCH $path/:rule", std.json.encode(edit))?.decode<AutoModerationRule>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, "$path/$rule", "PATCH $path/:rule", std.json.encode(edit), options)?.decode<AutoModerationRule>()?
 }
 
-pub fn Bot.delete_auto_moderation_rule(b: Bot, guild: Id, rule: Id) needs { Io } fails { Error } {
+pub fn Bot.delete_auto_moderation_rule(
+    b: Bot, guild: Id, rule: Id, audit_reason: str = "",
+) needs { Io } fails { Error } {
     let path = "/guilds/$guild/auto-moderation/rules"
-    let _ = b.request(.Delete, "$path/$rule", "DELETE $path/:rule", "")?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Delete, "$path/$rule", "DELETE $path/:rule", "", options)?
 }
 
 priv fn check_rule_name(name: str) fails { Error } {

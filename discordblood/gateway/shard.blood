@@ -18,7 +18,7 @@ priv fn run_shard(b: Bot, id: u64, count: u64, pace: u64, url: str) needs { Io, 
 priv fn drain_held(b: Bot, move held: Option<Pending>) {
     // A defer shields a blocked send from shard cancellation while workers drain.
     defer {
-        if move held is .Some(Pending { index, event }) && b.events.view_linear()[index].send(move event).is_err() {
+        if move held is .Some(item) && (try b.offer(move item, true)).is_err() {
             let _ = b.give_up("event queue closed before the shard stopped")
         }
     }
@@ -29,15 +29,23 @@ priv enum End { Stopped, InvalidGateway, Closed(u64), Lost(str) }
 priv fn retry(b: Bot, mut s: Session, end: End, move held: Option<Pending>) -> bool needs { std.sys.Stdio } {
     // A resumed connection starts after this event and needs to read Hello immediately.
     drain_held(b, move held)
+    let shard = s.shard
+    let close_code: Option<u64> = if end is .Closed(code) { .Some(code) } else { .None }
+    let terminal: Option<Pending> = if close_code is .Some(code) && !s.closed(code) {
+        if !b.quit.is_set() { let _ = b.give_up("shard $shard: ${close_reason(code)}") }
+        let json = std.json.encode(TerminalDisconnect { close_code: code })
+        .Some(connection_event(b, shard, EVENT_TERMINAL_DISCONNECT, move json))
+    } else { .None }
+    if std.mem.replace(mut s.ready, false) {
+        let json = std.json.encode(Disconnect { close_code })
+        drain_held(b, .Some(connection_event(b, shard, EVENT_DISCONNECT, move json)))
+    }
+    drain_held(b, move terminal)
     if b.quit.is_set() { return false }
     let reason = match end {
         .Stopped => return false,
         .InvalidGateway => return b.give_up("shard ${s.shard}: not a Discord gateway"),
-        .Closed(code) => {
-            let why = close_reason(code)
-            if !s.closed(code) { return b.give_up("shard ${s.shard}: $why") }
-            why
-        },
+        .Closed(code) => close_reason(code),
         .Lost(why) => why,
     }
     // A closed stderr must not stop the shard.
@@ -166,6 +174,7 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
             _ => continue,
         }
         let awaiting_hello = s.interval == 0
+        let was_ready = s.ready
         match s.receive(text, std.sys.Clock.now(), random(), b.token) {
             .Nothing => (),
             .Send(reply) => {
@@ -176,10 +185,7 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
             .Identify => login_at = .Some(0),
             .Dispatch { name, json, sequence } => {
                 let event = Event { shard: s.shard, name, json, sequence }
-                voice_event(b, event, s.shards)
-                cache_event(b, event)
-                let index = event_queue(event, b.events.len_linear())
-                if (try b.offer(Pending { index, event })) is .Err(back) { held = .Some(back) }
+                held = dispatch_event(b, s, was_ready, move event)
             },
             .Reconnect { reason } => return .Lost(reason),
         }
@@ -236,13 +242,29 @@ priv fn send_command(mut sender: GatewaySender, b: Bot, s: Session, write: (str)
     true
 }
 
-priv struct Pending { index: u64, event: Event }
+priv struct Pending { index: u64, event: Event, connect: bool = false }
 
-priv fn Bot.offer(b: Bot, move pending: Pending) fails { Pending } {
-    let Pending { index, event } = move pending
-    match b.events.view_linear()[index].try_send(move event) {
-        .Ok(_) => (),
-        .Err(.Full { item }) => fail Pending { index, event: item },
+priv fn connection_event(b: Bot, shard: u64, name: str, move json: str) -> Pending {
+    Pending { index: shard % b.events.len_linear(), event: Event { shard, name: name.clone(), json } }
+}
+
+priv fn dispatch_event(b: Bot, s: Session, was_ready: bool, move event: Event) -> Option<Pending> needs { std.sys.Clock } {
+    voice_event(b, event, s.shards)
+    cache_event(b, event)
+    let index = event_queue(event, b.events.len_linear())
+    let pending = Pending { index, event, connect: !was_ready && s.ready }
+    if (try b.offer(move pending)) is .Err(back) { return .Some(back) }
+    .None
+}
+
+priv fn Bot.offer(b: Bot, move pending: Pending, wait: bool = false) fails { Pending } {
+    let Pending { index, event, connect } = move pending
+    let shard = event.shard
+    let queues = b.events.view_linear()
+    let sent = if wait { queues[index].send(move event) } else { queues[index].try_send(move event) }
+    match move sent {
+        .Ok(_) => { if connect { b.offer(connection_event(b, shard, EVENT_CONNECT, "{}"), wait)? } },
+        .Err(.Full { item }) => fail Pending { index, event: item, connect },
         .Err(.Closed { item: _ }) => { let _ = b.give_up("event queue closed before the shard stopped") },
     }
 }

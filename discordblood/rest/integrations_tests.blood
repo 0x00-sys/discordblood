@@ -45,11 +45,13 @@ test "integration deletion shares a route within each guild and accepts empty re
         http.ClientStubCtrl.on_delete("/api/v10/guilds/10/integrations/20", 204, "")
         http.ClientStubCtrl.on_delete("/api/v10/guilds/10/integrations/21", 404, r#"{"code":10005,"message":"private"}"#)
         http.ClientStubCtrl.on_delete("/api/v10/guilds/11/integrations/22", 204, "")
-        b.delete_integration(guild, Id { value: 20 })?
+        b.delete_integration(guild, Id { value: 20 }, "unused bot")?
         assert (try b.delete_integration(guild, Id { value: 21 })) is .Err(Error { reason: "Discord returned HTTP 404 (code 10005)" })
         b.delete_integration(Id { value: 11 }, Id { value: 22 })?
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 3
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("unused%20bot")
+        assert seen[1].headers.get("x-audit-log-reason").is_none()
         for request in seen {
             assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bot test")
         }

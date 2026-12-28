@@ -17,7 +17,10 @@ pub fn Bot.widget_settings(b: Bot, guild: Id) -> WidgetSettings needs { Io } fai
     b.request(.Get, path, "GET $path", "")?.decode<WidgetSettings>()?
 }
 
-pub fn Bot.edit_widget_settings(b: Bot, guild: Id, edit: WidgetSettingsEdit) -> WidgetSettings needs { Io } fails { Error } {
+pub fn Bot.edit_widget_settings(
+    b: Bot, guild: Id, edit: WidgetSettingsEdit, audit_reason: str = "",
+) -> WidgetSettings needs { Io } fails { Error } {
     let path = "/guilds/$guild/widget"
-    b.request(.Patch, path, "PATCH $path", std.json.encode(edit))?.decode<WidgetSettings>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, path, "PATCH $path", std.json.encode(edit), options)?.decode<WidgetSettings>()?
 }

@@ -29,9 +29,10 @@ test "welcome screen edits distinguish omitted fields, false, empty values and n
         http.ClientStubCtrl.on_patch("/api/v10/guilds/10/welcome-screen", 200, r#"{"description":null,"welcome_channels":[]}"#)
         let screen = b.edit_welcome_screen(Id { value: 10 }, WelcomeScreenEdit {
             enabled: .Clear, welcome_channels: .Clear, description: .Clear,
-        })?
+        }, "community refresh")?
         assert screen.description.is_none() && screen.welcome_channels.is_empty()
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("community%20refresh")
         assert seen[0].body is .Json { data } && data == r#"{"enabled":null,"welcome_channels":null,"description":null}"#
         assert b.limits.with { mut l => l.buckets.contains("PATCH /guilds/10/welcome-screen") }
     }
