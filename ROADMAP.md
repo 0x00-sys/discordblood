@@ -222,7 +222,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [ ] Set response size limits per request and report oversized replies separately
 - [ ] Set retry limits per request and allow callers to opt out of 429 retries
 - [ ] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
-- [ ] Stop retrying 429s without a positive delay. Pause the affected scope for non-JSON replies
+- [x] Stop retrying 429s without a positive delay. Pause the affected scope for non-JSON replies
 - [ ] Honor absolute rate limit resets using the server date to account for clock skew
 - [ ] Apply 429 headers, including global scope, before reading a slow or oversized body
 - [ ] Track separate rate limits for webhook execution and message edits by webhook ID
