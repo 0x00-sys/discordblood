@@ -26,7 +26,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Pace Identify writes per token and bucket from the end of each write
 - [ ] Time out silent connections waiting for READY or RESUMED, allowing long replays
 - [x] Reject dispatches before READY on a fresh login but allow replay on resume
-- [ ] Reconnect when dispatches continue without heartbeat ACKs while reads are active
+- [x] Reconnect when dispatches continue without heartbeat ACKs while reads are active
 - [ ] Count presence updates from completed writes
 - [ ] Share one send limit across gateway commands and reserve room for heartbeats
 - [ ] Report shard connections and disconnects to handlers, including terminal close codes
@@ -66,13 +66,14 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 ### Models and permissions
 
-- [ ] Fill in server IDs on nested channels, threads and members in server events
+- [x] Fill in server IDs on nested channels, threads and members in server events
 - [ ] Link message members to their authors and server
 - [ ] Recover missing server IDs on message events from cached channels
 - [ ] Read reply targets and forwarded message snapshots
 - [ ] Read message interaction metadata and resolved command targets
 - [x] Preserve string and integer nonces on incoming messages
 - [x] Read embed media details, including audio, video and dimensions
+- [x] Read nested components in link previews without sending them back
 - [x] Read server incident timestamps for raids, DM spam and restrictions
 - [x] Read unusual DM activity expiry without rejecting members on malformed dates
 - [x] Read forum tags, layout and default reactions from channels
@@ -101,6 +102,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Buttons and select menus
 - [x] Modals
 - [x] Components v2
+- [x] Read media and file details from Components v2 without sending them back
 
 ## REST
 
@@ -162,9 +164,9 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [ ] Crosspost announcement messages
 - [x] List voice regions
 - [ ] Set and clear voice channel status
-- [ ] Fetch voice states and edit stage suppression and requests to speak
-- [ ] Read back channel video quality, forum defaults and thread message totals
-- [ ] Add and remove invite target users individually and in bulk
+- [x] Fetch voice states and edit stage suppression and requests to speak
+- [x] Read back channel video quality, forum defaults and thread message totals
+- [x] Add and remove invite target users individually and in bulk
 - [ ] Create invites with a CSV target list and reject conflicting inline IDs
 - [ ] Download or replace an invite's target list and check import status
 - [ ] Accept raw and percent-encoded reaction emoji without double encoding

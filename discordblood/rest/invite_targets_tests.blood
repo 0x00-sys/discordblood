@@ -1,0 +1,80 @@
+namespace discordblood
+
+test "invite target changes encode the code and keep codes and users out of rate limit keys" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let path = "/api/v10/invites/Ab%2B9/target-users"
+        let user = Id { value: std.u64.MAX }
+        let users: Vec<Id> = [user, Id { value: 42 }]
+        http.ClientStubCtrl.on(.Put, .Target { target: "$path/18446744073709551615" }, 204, "")
+        http.ClientStubCtrl.on(.Delete, .Target { target: "$path/18446744073709551615" }, 204, "")
+        http.ClientStubCtrl.on(.Post, .Target { target: "$path/bulk-add" }, 204, "")
+        http.ClientStubCtrl.on(.Post, .Target { target: "$path/bulk-delete" }, 204, "")
+        b.add_invite_target_user("Ab+9", user)?
+        b.remove_invite_target_user("Ab+9", user)?
+        b.bulk_add_invite_target_users("Ab+9", users)?
+        b.bulk_remove_invite_target_users("Ab+9", users)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 4
+        for request in seen { assert request.headers.get("authorization") == .Some("Bot test") }
+        assert seen[0].body == .Empty && seen[1].body == .Empty
+        assert seen[2].body == .Json { data: r#"{"user_ids":["18446744073709551615","42"]}"# }
+        assert seen[3].body == seen[2].body
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 4
+        assert routes.contains("PUT /invites/:code/target-users/:user")
+        assert routes.contains("DELETE /invites/:code/target-users/:user")
+        assert routes.contains("POST /invites/:code/target-users/bulk-add")
+        assert routes.contains("POST /invites/:code/target-users/bulk-delete")
+    }
+}
+
+test "bulk invite target changes accept 1 to 1000 users and reject other sizes before HTTP" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let users: Vec<Id> = []
+        assert (try b.bulk_add_invite_target_users("ab", users)).is_err()
+        assert (try b.bulk_remove_invite_target_users("ab", users)).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_post("/api/v10/invites/ab/target-users/bulk-add", 204, "")
+        http.ClientStubCtrl.on_post("/api/v10/invites/ab/target-users/bulk-delete", 204, "")
+        users.push(Id { value: 1 })
+        b.bulk_add_invite_target_users("ab", users)?
+        for n in 2..=1000 { users.push(Id { value: n }) }
+        b.bulk_remove_invite_target_users("ab", users)?
+        users.push(Id { value: 1001 })
+        assert (try b.bulk_add_invite_target_users("ab", users)).is_err()
+        assert (try b.bulk_remove_invite_target_users("ab", users)).is_err()
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
+
+test "invite target changes reject unsafe codes before HTTP" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let user = Id { value: 42 }
+        for code in ["", "..", "a/b", "a?b", "a b", "%2f", "a／b"] {
+            assert (try b.add_invite_target_user(code, user)) is .Err(Error { reason: "invalid invite code" })
+            assert (try b.remove_invite_target_user(code, user)) is .Err(Error { reason: "invalid invite code" })
+            assert (try b.bulk_add_invite_target_users(code, [user])) is .Err(Error { reason: "invalid invite code" })
+            assert (try b.bulk_remove_invite_target_users(code, [user])) is .Err(Error { reason: "invalid invite code" })
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "invite target failures hide invite codes and response text" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let user = Id { value: 42 }
+        let path = "/api/v10/invites/private/target-users"
+        http.ClientStubCtrl.on_delete("$path/42", 403, r#"{"code":50013,"message":"private"}"#)
+        http.ClientStubCtrl.on_post("$path/bulk-add", 404, r#"{"code":10006,"message":"private"}"#)
+        assert (try b.remove_invite_target_user("private", user)) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+        assert (try b.bulk_add_invite_target_users("private", [user])) is .Err(Error { reason: "Discord returned HTTP 404 (code 10006)" })
+    }
+}
