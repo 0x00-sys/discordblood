@@ -1,0 +1,42 @@
+namespace discordblood
+
+pub const INVITE_IMPORT_UNSPECIFIED: u64 = 0
+pub const INVITE_IMPORT_PROCESSING: u64 = 1
+pub const INVITE_IMPORT_COMPLETED: u64 = 2
+pub const INVITE_IMPORT_FAILED: u64 = 3
+
+@derive(std.Json)
+pub struct InviteImport {
+    pub status: u64,
+    pub total_users: u64,
+    pub processed_users: u64,
+    pub created_at: str,
+    pub completed_at: Option<str> = .None,
+    pub error_message: Option<str> = .None,
+}
+
+pub fn Bot.invite_target_users_csv(b: Bot, code: str) -> str needs { Io } fails { Error } {
+    let path = invite_path(code)?
+    b.request(.Get, "$path/target-users", "GET /invites/:code/target-users", "")?.body
+}
+
+/// Send a single column of user IDs. Check [[Bot.invite_import_status]] for completion.
+pub fn Bot.replace_invite_target_users(b: Bot, code: str, csv: str) needs { Io } fails { Error } {
+    let path = invite_path(code)?
+    if csv.trim_view().is_empty() { fail Error { reason: "empty invite target CSV" } }
+    let bytes = std.sys.Random.bytes(24) catch { _ => fail Error { reason: "cannot create upload boundary" } }
+    let boundary = std.enc.hex_str(bytes)
+    let start = "--$boundary\r\nContent-Disposition: form-data; name=\"target_users_file\"; filename=\"users.csv\"\r\nContent-Type: text/csv\r\n\r\n"
+    let end = "\r\n--$boundary--\r\n"
+    let body = std.bytes.Bytes.with_capacity(start.len() + csv.len() + end.len())
+    body.push_str(start)
+    body.push_str(csv)
+    body.push_str(end)
+    let _ = b.request_raw(.Put, "$path/target-users", "PUT /invites/:code/target-users",
+        "multipart/form-data; boundary=$boundary", std.bytes.Bytes.into_vec(move body))?
+}
+
+pub fn Bot.invite_import_status(b: Bot, code: str) -> InviteImport needs { Io } fails { Error } {
+    let path = invite_path(code)?
+    b.request(.Get, "$path/target-users/job-status", "GET /invites/:code/target-users/job-status", "")?.decode<InviteImport>()?
+}
