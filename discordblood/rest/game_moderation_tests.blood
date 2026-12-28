@@ -1,0 +1,113 @@
+namespace discordblood
+
+test "moderation updates send a plain metadata map with bot authorization" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let paths = [
+            "/api/v10/lobbies/17/messages/21/moderation-metadata",
+            "/api/v10/partner-sdk/dms/19/18/messages/21/moderation-metadata",
+            "/api/v10/partner-sdk/dms/18/19/messages/22/moderation-metadata",
+        ]
+        for path in paths { http.ClientStubCtrl.on_put(path, 204, "") }
+        let message = Id { value: 21 }
+        let first = Id { value: 19 }
+        let second = Id { value: 18 }
+        let fields: Map<str, str> = Map.new()
+        fields.insert("verdict", "allow")
+        b.update_lobby_message_moderation_metadata(Id { value: 17 }, message, fields)?
+        fields = Map.new()
+        fields.insert("action", "hide")
+        fields.insert("reason", "spam")
+        b.update_game_direct_message_moderation_metadata(first, second, message, fields)?
+        b.update_game_direct_message_moderation_metadata(second, first, Id { value: 22 }, Map.new())?
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == paths.len()
+        for i in 0..paths.len() {
+            assert seen[i].method == .Put && seen[i].url == "https://discord.com${paths[i]}"
+            assert seen[i].headers.get("authorization") == .Some("Bot test")
+        }
+        assert seen[0].body == .Json { data: r#"{"verdict":"allow"}"# }
+        assert seen[1].body == .Json { data: r#"{"action":"hide","reason":"spam"}"# }
+        assert seen[2].body == .Json { data: "{}" }
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 2 && routes.contains("PUT /lobbies/:lobby/messages/:message/moderation-metadata")
+        assert routes.contains("PUT /partner-sdk/dms/:user1/:user2/messages/:message/moderation-metadata")
+    }
+}
+
+test "moderation metadata allows five keys and counts characters in keys and values" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let lobby = Id { value: 17 }
+        let user = Id { value: 18 }
+        let other = Id { value: 19 }
+        let message = Id { value: 21 }
+        http.ClientStubCtrl.on_put("/api/v10/lobbies/17/messages/21/moderation-metadata", 204, "")
+        let fields: Map<str, str> = Map.new()
+        for i in 1..=4 { fields.insert("field$i", "") }
+        fields.insert(std.text.repeat("é", 1024), std.text.repeat("ž", 2000))
+        b.update_lobby_message_moderation_metadata(lobby, message, fields)?
+        fields.insert("extra", "private")
+        let many = try b.update_game_direct_message_moderation_metadata(user, other, message, fields)
+        assert many is .Err(Error { reason: "moderation metadata allows at most 5 keys" })
+        fields = Map.new()
+        fields.insert(std.text.repeat("é", 1025), "private")
+        let key = try b.update_lobby_message_moderation_metadata(lobby, message, fields)
+        assert key is .Err(Error { reason: "a moderation metadata key exceeds 1024 characters" })
+        fields = Map.new()
+        fields.insert("private", std.text.repeat("ž", 2001))
+        let value = try b.update_game_direct_message_moderation_metadata(user, other, message, fields)
+        assert value is .Err(Error { reason: "a moderation metadata value exceeds 2000 characters" })
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "moderation updates reject invalid IDs before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let zero = Id { value: 0 }
+        let first = Id { value: 18 }
+        let second = Id { value: 19 }
+        let message = Id { value: 21 }
+        assert (try b.update_lobby_message_moderation_metadata(zero, message, Map.new())).is_err()
+        assert (try b.update_lobby_message_moderation_metadata(first, zero, Map.new())).is_err()
+        assert (try b.update_game_direct_message_moderation_metadata(zero, second, message, Map.new())).is_err()
+        assert (try b.update_game_direct_message_moderation_metadata(first, zero, message, Map.new())).is_err()
+        assert (try b.update_game_direct_message_moderation_metadata(first, first, message, Map.new())).is_err()
+        assert (try b.update_game_direct_message_moderation_metadata(first, second, zero, Map.new())).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "moderation updates keep bot credentials and metadata on Discord" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0, api: "https://discord.com.example/api", allow_any_server: true })
+        defer b.close()
+        let message = Id { value: 21 }
+        let lobby = try b.update_lobby_message_moderation_metadata(Id { value: 17 }, message, Map.new())
+        let dm = try b.update_game_direct_message_moderation_metadata(Id { value: 18 }, Id { value: 19 }, message, Map.new())
+        assert lobby is .Err(Error { reason: "invalid Discord API base" })
+        assert dm is .Err(Error { reason: "invalid Discord API base" })
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "moderation errors preserve Discord status and code without the response body" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let message = Id { value: 21 }
+        http.ClientStubCtrl.on_put("/api/v10/lobbies/17/messages/21/moderation-metadata", 403,
+            r#"{"code":50013,"message":"fake-bot"}"#)
+        http.ClientStubCtrl.on_put("/api/v10/partner-sdk/dms/18/19/messages/21/moderation-metadata", 404,
+            r#"{"code":10008,"message":"private decision"}"#)
+        let lobby = try b.update_lobby_message_moderation_metadata(Id { value: 17 }, message, Map.new())
+        let dm = try b.update_game_direct_message_moderation_metadata(Id { value: 18 }, Id { value: 19 }, message, Map.new())
+        assert lobby is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)", status: .Some(403), code: .Some(50013) })
+        assert dm is .Err(Error { reason: "Discord returned HTTP 404 (code 10008)", status: .Some(404), code: .Some(10008) })
+    }
+}

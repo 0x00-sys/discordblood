@@ -43,7 +43,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Choose which record types use the shared cache
 - [ ] Give handlers the previous cached message on edit or deletion
 - [ ] Update last message IDs for messages and new forum or media posts
-- [ ] Update or clear the last pin time on CHANNEL_PINS_UPDATE
+- [x] Update or clear the last pin time on CHANNEL_PINS_UPDATE
 - [x] Sync active threads for the parents named in THREAD_LIST_SYNC or the whole server
 - [x] Evict archived threads and children of deleted channels
 - [x] Track thread membership changes, including removal of the bot
@@ -83,7 +83,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Resolve mentions in message text without revealing hidden channels
 - [x] Use the highest colored role, preferring the older role on ties
 - [x] Calculate member and message author permissions from one consistent cache snapshot
-- [ ] Distinguish the bot's denied access from unknown permissions for others in hidden channels
+- [x] Distinguish the bot's denied access from unknown permissions for others in hidden channels
 
 ### Interactions and examples
 
@@ -91,7 +91,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Expose typed entitlements on interactions
 - [x] Show how to answer a server message by DM
 - [ ] Show how to handle concurrent messages in a thread
-- [ ] Show autocomplete for the focused command option
+- [x] Show autocomplete for the focused command option
 - [x] Show how to read a context menu's target message
 
 ## Commands
@@ -175,7 +175,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Keep or remove attachments on edits without uploading a file
 - [x] Send and edit webhook messages with files
 - [x] Create forum posts with files or components
-- [ ] Send and read shared client themes
+- [x] Send and read shared client themes
 
 ### Commands and interactions
 
@@ -185,7 +185,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Request a locale and read localized command, option and choice text
 - [x] Return callback data when an interaction uses `with_response=true`
 - [x] Upload files in interaction callbacks
-- [ ] Upload files in original response edits and followups
+- [x] Upload files in original response edits and followups
 - [ ] Add a poll when completing a deferred reply
 
 ### Users and applications
@@ -213,7 +213,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Link and unlink lobby channels
 - [x] Create linked channel invites for yourself or another member
 - [x] Send and list lobby messages
-- [ ] Update moderation metadata on lobby messages and game direct messages
+- [x] Update moderation metadata on lobby messages and game direct messages
 
 ### Requests and rate limits
 
@@ -221,9 +221,9 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Send raw request bodies with an explicit content type
 - [x] Expose HTTP status, Discord code and retry delay as typed error fields
 - [ ] Cancel individual requests during rate limit waits, retries and HTTP calls
-- [ ] Set response size limits per request and report oversized replies separately
+- [x] Set response size limits per request and report oversized replies separately
 - [x] Set retry limits per request and allow callers to opt out of 429 retries
-- [ ] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
+- [x] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
 - [x] Stop retrying 429s without a positive delay. Pause the affected scope for non-JSON replies
 - [x] Separate OAuth2 route and global limits by access token while respecting shared resource limits
 - [ ] Honor absolute rate limit resets using the server date to account for clock skew
@@ -291,18 +291,18 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [ ] Replace a pending WebSocket resume with one fresh join on UDP failure
 - [ ] Ignore stale events, retries and teardown from a previous connection or join
 - [ ] Restore active voice connections after a shard reconnect with the latest channel, mute and deaf settings
-- [ ] Create a DAVE backend per fresh session and advertise its supported version in Identify
+- [x] Create a DAVE backend per fresh session and advertise its supported version in Identify
 - [ ] Tell DAVE the local SSRC and report each remote participant joining or leaving once
 - [x] Reject malformed DAVE messages before calling the backend
 - [ ] Stop media before closing DAVE and reject callbacks from a closed session
 - [ ] Hold the current Opus frame during DAVE transitions and expose readiness to callers
 - [ ] Route marked frames from peers that switch to DAVE before the local transition
-- [ ] Require a working transport backend before accepting the negotiated mode or consuming queued audio
-- [ ] Keep bounded Opus queues across reconnects and release them on leave
+- [x] Require a working transport backend before accepting the negotiated mode or consuming queued audio
+- [x] Keep bounded Opus queues across reconnects and release them on leave
 - [ ] Skip the receive queue and reader when deafened
 - [x] Advance RTP timestamps across pauses and wraparound
 - [x] Parse RTP source lists and header extensions without passing extension data to Opus
-- [ ] Report persistent unknown speakers and decryption failures per SSRC without flooding logs
+- [x] Report persistent unknown speakers and decryption failures per SSRC without flooding logs
 
 ## Before 0.1.0
 
