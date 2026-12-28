@@ -58,6 +58,23 @@ test "a test gateway cannot receive a user's bearer token" {
     }
 }
 
+test "an edge cooldown only applies to the access token that received it" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/oauth2/@me", 429, "edge ban")
+        let secret = "fake-access"
+        assert (try b.oauth2_current_authorization(std.Redacted.new(secret.clone()))) is .Err(Error { status: .Some(429) })
+        let now = std.sys.Clock.now()
+        b.limits.with { mut l =>
+            let route = "Bearer GET /oauth2/@me"
+            assert l.user_routes.len() == 1 && !l.user_routes.keys()[0].contains(secret)
+            assert take_scoped(mut l, route, now, std.enc.hex_32(std.hash.blake3(secret))) is .Wait(_)
+            assert take_scoped(mut l, route, now, std.enc.hex_32(std.hash.blake3("different"))) == .Go
+        }
+    }
+}
+
 test "OAuth2 rejects missing scopes and invalid expiry" {
     for body in [
         r#"{"application":{"id":"5","name":"app"},"expires":"2026-07-13T01:02:03Z"}"#,
