@@ -7,6 +7,7 @@ priv struct Record {
     shard: u64,
     guild: Option<Id>,
     channel: Option<Id>,
+    thread_parent: ThreadParent = .NotThread,
     json: str,
 }
 
@@ -81,6 +82,7 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
             for m in chunk.members { cache_member(mut c, e.shard, chunk.guild_id, m) }
         },
         "GUILD_CREATE" | "GUILD_UPDATE" => cache_guild(mut c, e)?,
+        "THREAD_LIST_SYNC" => sync_threads(mut c, e)?,
         "GUILD_DELETE" => {
             let g = std.json.decode<Removed>(e.json)?
             if g.unavailable { mark_unavailable(mut c, g.id, e.shard)? }

@@ -1,0 +1,42 @@
+namespace discordblood
+
+@derive(Copy)
+priv enum ThreadParent { NotThread, Unknown, Known(Id) }
+
+priv fn cached_thread_parent(ch: Channel) -> ThreadParent {
+    if ch.kind < 10 || ch.kind > 12 { return .NotThread }
+    if ch.parent_id is .Some(id) { .Known(id) } else { .Unknown }
+}
+
+@derive(std.Json)
+priv struct ThreadListSync {
+    guild_id: Id,
+    channel_ids: std.FieldPatch<Vec<Id>> = .Unchanged,
+    threads: Vec<Channel>,
+}
+
+priv fn sync_threads(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let sync = std.json.decode<ThreadListSync>(e.json)?
+    let guild = sync.guild_id
+    let all = sync.channel_ids is .Unchanged
+    let parents = Set.new<Id>()
+    if sync.channel_ids is .Set(ids) {
+        for id in ids { let _ = parents.insert(id) }
+    }
+    if !all && parents.len() == 0 { return }
+    for thread in sync.threads {
+        if (thread.guild_id ?? guild) != guild || cached_thread_parent(thread) is .NotThread { return }
+        if !all && !(thread.parent_id is .Some(id) && parents.contains(id)) { return }
+    }
+    forget(mut c) { item =>
+        item.guild == .Some(guild) && match item.thread_parent {
+            .NotThread => false,
+            .Unknown => all,
+            .Known(id) => all || parents.contains(id),
+        }
+    }
+    for thread in sync.threads {
+        if thread.thread_metadata is .Some(meta) && meta.archived { continue }
+        cache_channel(mut c, e.shard, .Some(guild), thread)
+    }
+}
