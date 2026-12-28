@@ -71,6 +71,18 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Decode entitlement changes
 - [x] Decode subscription changes
 
+### Remaining typed events from the fork
+
+- [ ] Decode voice states on server creation and updates, including nested member server IDs, without requiring the cache
+- [ ] Decode voice server changes with a redacted token, voice channel effects, status and start time
+- [ ] Decode reaction additions and removals, including bulk and emoji removals, and poll votes
+- [ ] Decode thread list syncs, member updates and membership changes
+- [ ] Decode stage and scheduled event changes, including attendance
+- [ ] Decode emoji, sticker and soundboard changes
+- [ ] Decode channel pin updates
+- [ ] Decode session resumes and legacy presence replacements
+- [ ] Use the library's typed decoders for every event counted in the benchmark
+
 ### Models and permissions
 
 - [x] Fill in server IDs on nested channels, threads and members in server events
