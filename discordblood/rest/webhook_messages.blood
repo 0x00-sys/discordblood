@@ -26,7 +26,9 @@ priv struct WebhookPost {
     @std.Json(omit_empty) attachments: Vec<AttachmentRequest>,
 }
 
-priv fn webhook_post(data: MessageSend, options: WebhookExecuteOptions, move attachments: Vec<AttachmentRequest>) -> str fails { Error } {
+priv fn webhook_post(
+    data: MessageSend, options: WebhookExecuteOptions, move attachments: Vec<AttachmentRequest>, defaults: AllowedMentions,
+) -> str fails { Error } {
     if data.shared_client_theme.is_some() { fail Error { reason: "webhook messages cannot include a shared theme" } }
     if data.nonce.is_some() || data.enforce_nonce || !data.sticker_ids.is_empty() || data.message_reference.is_some() {
         fail Error { reason: "webhook messages cannot use nonces, stickers or message references" }
@@ -48,7 +50,8 @@ priv fn webhook_post(data: MessageSend, options: WebhookExecuteOptions, move att
     }
     std.json.encode(WebhookPost {
         content: data.content.clone(), embeds: data.embeds.clone(), tts: data.tts, flags: v2_flags(data.flags, !data.components_v2.is_empty()),
-        components: message_components(data.components, data.components_v2), poll: data.poll.clone(), allowed_mentions: data.allowed_mentions.clone(),
+        components: message_components(data.components, data.components_v2), poll: data.poll.clone(),
+        allowed_mentions: resolve_mentions(data.allowed_mentions, defaults),
         thread_name: options.thread_name.clone(), applied_tags: options.applied_tags.clone(),
         username: options.username.clone(), avatar_url: options.avatar_url.clone(), attachments,
     })
@@ -73,7 +76,8 @@ priv fn webhook_execute_path(b: Bot, webhook: Id, token: std.Redacted<str>, data
 pub fn Bot.execute_webhook(b: Bot, webhook: Id, token: std.Redacted<str>, data: MessageSend,
     options: WebhookExecuteOptions = WebhookExecuteOptions {}) -> Option<Message> needs { Io } fails { Error } {
     let path = webhook_execute_path(b, webhook, token, data, options)?
-    let reply = anonymous_request(b, .Post, path, "/webhooks/$webhook", webhook_post(data, options, [])?)?
+    let json = webhook_post(data, options, [], b.options.allowed_mentions)?
+    let reply = anonymous_request(b, .Post, path, "/webhooks/$webhook", json)?
     if !options.wait { return .None }
     .Some(reply.decode<Message>()?)
 }
@@ -105,7 +109,8 @@ priv fn webhook_edit_path(b: Bot, webhook: Id, token: std.Redacted<str>, message
 pub fn Bot.edit_webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id, edit: MessageEdit,
     thread_id: Option<Id> = .None) -> Message needs { Io } fails { Error } {
     let path = webhook_edit_path(b, webhook, token, message, edit, thread_id)?
-    anonymous_request(b, .Patch, path, "/webhooks/$webhook/messages", response_edit(edit)?)?.decode<Message>()?
+    let resolved = MessageEdit { allowed_mentions: resolve_mentions(edit.allowed_mentions, b.options.allowed_mentions), ..edit.clone() }
+    anonymous_request(b, .Patch, path, "/webhooks/$webhook/messages", response_edit(resolved)?)?.decode<Message>()?
 }
 
 pub fn Bot.delete_webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id,
