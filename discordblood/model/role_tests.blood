@@ -5,3 +5,51 @@ test "role permissions keep decimal bits beyond the machine word" {
     assert role.permissions == "18446744073709551616" && role.mention() == "<@&5>"
     assert role.colors is .Some(colors) && colors.primary_color == 1 && colors.secondary_color.is_none()
 }
+
+test "member color skips unassigned and uncolored roles above the highest colored role" {
+    let guild = Guild { id: Id { value: 1 }, roles: [
+        Role { id: Id { value: 2 }, position: 1, color: 0x123456 },
+        Role { id: Id { value: 5 }, position: 4, color: 0xffffff },
+        Role { id: Id { value: 4 }, position: 3 },
+        Role { id: Id { value: 3 }, position: 2, color: 0x654321 },
+    ] }
+    let member = Member { roles: [Id { value: 4 }, Id { value: 3 }, Id { value: 2 }] }
+    assert guild.member_color(member) == 0x654321
+    assert guild.roles[0].id.value == 2 && guild.roles[1].id.value == 5
+    guild.roles.push(Role { id: Id { value: 6 }, position: 1, color: 0xff0000 })
+    member.roles.push(Id { value: 6 })
+    assert guild.member_color(member) == 0x654321
+}
+
+test "member color breaks position ties by smaller numeric ID in either order" {
+    let older = Role { id: Id { value: 9 }, position: 2, color: 0x123456 }
+    let newer = Role { id: Id { value: 10 }, position: 2, color: 0x654321 }
+    let member = Member { roles: [newer.id, older.id] }
+    let guild = Guild { id: Id { value: 1 }, roles: [newer.clone(), older.clone()] }
+    assert guild.member_color(member) == 0x123456
+    guild.roles = [older, newer]
+    assert guild.member_color(member) == 0x123456
+}
+
+test "member color uses primary even when zero and ignores gradient colors" {
+    let guild = std.json.decode<Guild>(r#"{"id":"1","roles":[
+        {"id":"1","colors":{"primary_color":7}},
+        {"id":"2","position":1,"colors":{"primary_color":11127295,"secondary_color":16759788,"tertiary_color":16761760}},
+        {"id":"3","position":2,"color":99,"colors":{"primary_color":0,"secondary_color":42}}
+    ]}"#)?
+    let member = Member { roles: [Id { value: 2 }, Id { value: 3 }] }
+    assert guild.member_color(member) == 11127295
+    member.roles = [Id { value: 3 }, Id { value: 4 }]
+    assert guild.member_color(member) == 7
+    assert guild.member_color(Member {}) == 7
+}
+
+test "member color falls back to everyone only in the member's guild, then zero" {
+    let guild = Guild { id: Id { value: 1 } }
+    let member = Member { guild_id: .Some(guild.id) }
+    assert guild.member_color(member) == 0
+    guild.roles.push(Role { id: guild.id, color: 0x123456 })
+    assert guild.member_color(member) == 0x123456
+    member.guild_id = .Some(Id { value: 2 })
+    assert guild.member_color(member) == 0
+}

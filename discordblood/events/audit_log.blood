@@ -1,0 +1,21 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct GuildAuditLogEntryCreate {
+    pub guild_id: Id,
+    @std.Json(flatten) pub entry: AuditLogEntry,
+}
+
+pub fn Event.guild_audit_log_entry_create(e: Event) -> Option<GuildAuditLogEntryCreate> fails { Error } {
+    let .Some(data) = e.decode<GuildAuditLogEntryCreate>("GUILD_AUDIT_LOG_ENTRY_CREATE")? else { return .None }
+    let action = data.entry.action_type
+    if action == AUDIT_WEBHOOK_CREATE || action == AUDIT_WEBHOOK_UPDATE || action == AUDIT_WEBHOOK_DELETE {
+        for change in mut data.entry.changes {
+            if change.key == "token" || change.key == "url" {
+                change.old_value = .Unchanged
+                change.new_value = .Unchanged
+            }
+        }
+    }
+    .Some(data)
+}

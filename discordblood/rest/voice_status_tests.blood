@@ -1,0 +1,43 @@
+namespace discordblood
+
+test "voice channel status sends text, an empty string and null separately" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 30 }
+        http.ClientStubCtrl.on_put("/api/v10/channels/30/voice-status", 204, "")
+        b.set_voice_channel_status(channel, .Some("Uživo \"Live\"\n"))?
+        b.set_voice_channel_status(channel, .Some(""))?
+        b.set_voice_channel_status(channel, .None)?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 3
+        for request in sent { assert request.headers.get("authorization") == .Some("Bot test") }
+        assert sent[0].body == .Json { data: r#"{"status":"Uživo \"Live\"\n"}"# }
+        assert sent[1].body == .Json { data: r#"{"status":""}"# }
+        assert sent[2].body == .Json { data: r#"{"status":null}"# }
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["PUT /channels/30/voice-status"]
+    }
+}
+
+test "voice channel status accepts 500 characters and rejects 501 before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 30 }
+        http.ClientStubCtrl.on_put("/api/v10/channels/30/voice-status", 204, "")
+        b.set_voice_channel_status(channel, .Some(std.text.repeat("ž", 500)))?
+        assert (try b.set_voice_channel_status(channel, .Some(std.text.repeat("ž", 501)))) is
+            .Err(Error { reason: "voice channel status exceeds 500 characters" })
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "voice channel status errors keep Discord messages private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_put("/api/v10/channels/30/voice-status", 403, r#"{"code":50013,"message":"private"}"#)
+        assert (try b.set_voice_channel_status(Id { value: 30 }, .None)) is
+            .Err(Error { reason: "Discord returned HTTP 403 (code 50013)", status: .Some(403), code: .Some(50013) })
+    }
+}
