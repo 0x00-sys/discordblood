@@ -30,7 +30,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Reconnect after one missed heartbeat ACK even when dispatches continue while reads are active
 - [x] Count presence updates from completed writes
 - [x] Share one send limit across gateway commands and reserve room for heartbeats
-- [ ] Report shard connections and disconnects to handlers, including terminal close codes
+- [x] Report shard connections and disconnects to handlers, including terminal close codes
 - [x] Expose the sequence number of each dispatch
 - [x] Register and remove handlers during dispatch
 - [x] Keep one-shot handlers safe under concurrent dispatch
