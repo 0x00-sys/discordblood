@@ -1,0 +1,112 @@
+namespace discordblood
+
+priv fn opus_packet(n: u8) -> VoiceOpusPacket {
+    VoiceOpusPacket { user_id: Id { value: 7 }, ssrc: 42, sequence: n.to_u16(), timestamp: 960, opus: [n] }
+}
+
+priv fn expect_both_waiting(progress: std.sync.Channel<bool>) {
+    assert (try progress.recv()) is .Ok(false)
+    assert (try progress.recv()) is .Ok(false)
+    assert progress.recv_timeout(10 * MS) is .Err(.Timeout)
+}
+
+test "a replacement voice sender announces before taking queued Opus frames in order" {
+    let q = VoiceOpusQueues.new(false)
+    defer q.release()
+    assert !q.audio_ready()
+    assert q.send([1]).is_ok()
+    assert q.send([2]).is_ok()
+    assert q.deliver(opus_packet(3)).is_ok()
+    assert q.deliver(opus_packet(4)).is_ok()
+
+    let first = VoiceSpeakingSender.new(10)
+    assert first.next(q.audio_ready()) is .Send(_)
+    let replacement = VoiceSpeakingSender.new(11)
+    assert replacement.next(q.audio_ready()) is .Send(_)
+    replacement.sent()
+    for i in 1..=2 {
+        assert replacement.next(q.audio_ready()) == .Audio
+        assert q.take_frame()? == [i.to_u8()]
+        replacement.sent()
+        let packet = q.receive()?
+        assert packet.user_id.value == 7 && packet.ssrc == 42 && packet.timestamp == 960
+        assert packet.sequence == (i + 2).to_u16() && packet.opus == [(i + 2).to_u8()]
+    }
+    assert !q.audio_ready()
+}
+
+test "both Opus producers wait after two items and recover the third on leave" {
+    provide { std.tasks.PoolTasks } {
+        let q = VoiceOpusQueues.new(false)
+        defer q.release()
+        for i in 1..=2 {
+            assert q.send([i.to_u8()]).is_ok()
+            assert q.deliver(opus_packet(i.to_u8())).is_ok()
+        }
+        let progress: std.sync.Channel<bool> = std.sync.Channel.new(4)
+        defer std.sync.Channel.release(move progress)
+        scope {
+            let sender = fork {
+                assert progress.try_send(false).is_ok()
+                let result = q.send([3])
+                assert progress.try_send(true).is_ok()
+                assert result is .Err(.Closed { item }) && item == [3]
+            }
+            let reader = fork {
+                assert progress.try_send(false).is_ok()
+                let result = q.deliver(opus_packet(4))
+                assert progress.try_send(true).is_ok()
+                assert result is .Err(.Closed { item }) && item.opus == [4]
+            }
+            expect_both_waiting(progress)
+            q.close()
+            sender.join_ok()
+            reader.join_ok()
+        }
+        assert q.take_frame()? == [1]
+        assert q.receive()?.opus == [1]
+    }
+}
+
+test "leaving wakes both Opus consumers and a new join starts empty" {
+    provide { std.tasks.PoolTasks } {
+        let q = VoiceOpusQueues.new(false)
+        let progress: std.sync.Channel<bool> = std.sync.Channel.new(4)
+        defer std.sync.Channel.release(move progress)
+        scope {
+            let sender = fork {
+                assert progress.try_send(false).is_ok()
+                assert (try q.take_frame()).is_err()
+                assert progress.try_send(true).is_ok()
+            }
+            let listener = fork {
+                assert progress.try_send(false).is_ok()
+                assert (try q.receive()).is_err()
+                assert progress.try_send(true).is_ok()
+            }
+            expect_both_waiting(progress)
+            q.close()
+            q.close()
+            sender.join_ok()
+            listener.join_ok()
+        }
+        q.release()
+        let fresh = VoiceOpusQueues.new(false)
+        defer fresh.release()
+        assert !fresh.audio_ready()
+        assert fresh.deliver(opus_packet(5)).is_ok()
+        assert fresh.receive()?.opus == [5]
+    }
+}
+
+test "a deafened join can send Opus without a receive queue" {
+    let q = VoiceOpusQueues.new(true)
+    defer q.release()
+    assert q.incoming is .None
+    assert (try q.receive()).is_err()
+    assert q.deliver(opus_packet(9)) is .Err(.Closed { item }) && item.opus == [9]
+    assert q.send([1]).is_ok()
+    assert q.take_frame()? == [1]
+    q.close()
+    assert q.send([2]) is .Err(.Closed { item }) && item == [2]
+}
