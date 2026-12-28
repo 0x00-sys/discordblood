@@ -9,11 +9,13 @@ test "threads from messages share a route and let the parent determine the type"
         http.ClientStubCtrl.on_post("$path/8/threads", 201, r#"{"id":"8","type":11,"parent_id":"7"}"#)
         http.ClientStubCtrl.on_post("$path/9/threads", 201, r#"{"id":"9","type":11}"#)
         let data = MessageThreadCreate { name: "Help", auto_archive_duration: .Some(60), rate_limit_per_user: .Some(0) }
-        let thread = b.create_thread_from_message(channel, Id { value: 8 }, data)?
+        let thread = b.create_thread_from_message(channel, Id { value: 8 }, data, "follow up")?
         assert thread.id.value == 8 && thread.parent_id == .Some(channel) && thread.kind == 11
         let next = b.create_thread_from_message(channel, Id { value: 9 }, MessageThreadCreate { name: "More" })?
         assert next.id.value == 9
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("follow%20up")
+        assert seen[1].headers.get("x-audit-log-reason").is_none()
         assert seen[0].body == .Json { data: r#"{"name":"Help","auto_archive_duration":60,"rate_limit_per_user":0}"# }
         assert seen[1].body == .Json { data: r#"{"name":"More"}"# }
         assert b.limits.with({ mut l => l.buckets.keys() }) == ["POST /channels/7/messages/:id/threads"]
@@ -28,12 +30,13 @@ test "standalone threads send an explicit type and preserve false invitable" {
         let path = "/api/v10/channels/7/threads"
         http.ClientStubCtrl.on_post(path, 201, r#"{"id":"8","type":12,"thread_metadata":{"archived":false,"archive_timestamp":"2026-10-30T12:00:00Z","auto_archive_duration":1440,"invitable":false}}"#)
         let data = ThreadCreate { name: "Staff", kind: 12, invitable: .Some(false), auto_archive_duration: .Some(1440) }
-        let thread = b.create_thread(channel, data)?
+        let thread = b.create_thread(channel, data, "staff only")?
         assert thread.kind == 12 && thread.thread_metadata is .Some(meta) && meta.invitable == .Some(false)
         http.ClientStubCtrl.clear_routes()
         http.ClientStubCtrl.on_post(path, 201, r#"{"id":"9","type":11}"#)
         assert b.create_thread(channel, ThreadCreate { name: "Chat", kind: 11 })?.kind == 11
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("staff%20only")
         assert seen[0].body == .Json { data: r#"{"name":"Staff","type":12,"invitable":false,"auto_archive_duration":1440}"# }
         assert seen[1].body == .Json { data: r#"{"name":"Chat","type":11}"# }
         assert b.limits.with({ mut l => l.buckets.keys() }) == ["POST /channels/7/threads"]
@@ -46,8 +49,9 @@ test "editing a thread distinguishes omitted fields from unarchiving and clearin
         defer b.close()
         http.ClientStubCtrl.on(.Patch, .Exact { path: "/api/v10/channels/8" }, 200, r#"{"id":"8","type":11,"applied_tags":[]}"#)
         let edit = ThreadEdit { archived: .Some(false), locked: .Some(false), rate_limit_per_user: .Clear, flags: .Some(0), applied_tags: .Some([]) }
-        assert b.edit_thread(Id { value: 8 }, edit)?.applied_tags.is_empty()
+        assert b.edit_thread(Id { value: 8 }, edit, "case #8")?.applied_tags.is_empty()
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("case%20%238")
         assert seen[0].body == .Json { data: r#"{"archived":false,"locked":false,"rate_limit_per_user":null,"flags":0,"applied_tags":[]}"# }
         assert b.limits.with({ mut l => l.buckets.keys() }) == ["PATCH /channels/8"]
     }

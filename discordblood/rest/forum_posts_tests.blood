@@ -9,10 +9,11 @@ test "forum and media posts suppress mentions and return the thread and starter 
         let post = ForumPostCreate { name: "Updates", message, applied_tags: [tag], rate_limit_per_user: .Some(10) }
         http.ClientStubCtrl.on_post("/api/v10/channels/7/threads", 201,
             r#"{"id":"8","type":11,"applied_tags":["18446744073709551615"],"message":{"id":"8","channel_id":"8","content":"@everyone","embeds":[{"title":"News"}]}}"#)
-        let created = b.create_forum_post(Id { value: 7 }, post)?
+        let created = b.create_forum_post(Id { value: 7 }, post, "daily news")?
         assert created.thread.kind == 11 && created.thread.applied_tags == [tag]
         assert created.message.channel_id == created.thread.id && created.message.embeds[0].title == "News"
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("daily%20news")
         assert seen[0].body == .Json { data: r#"{"name":"Updates","message":{"content":"@everyone","embeds":[{"title":"News"}],"allowed_mentions":{"parse":[],"replied_user":false}},"applied_tags":["18446744073709551615"],"rate_limit_per_user":10}"# }
         assert b.limits.with({ mut l => l.buckets.keys() }) == ["POST /channels/7/threads"]
     }
@@ -57,10 +58,11 @@ test "file only forum posts nest metadata and match file indices to binary parts
             Upload { filename: "a.bin", data: [0, 255], description: "a \"quote\"", is_spoiler: true },
             Upload { filename: "b.txt", data: [98], content_type: "text/plain" },
         ]
-        let created = b.create_forum_post_with_files(Id { value: 7 }, post, files)?
+        let created = b.create_forum_post_with_files(Id { value: 7 }, post, files, "café + %20")?
         assert created.thread.id.value == 8 && created.message.attachments[0].id.value == 9
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 1 && sent[0].headers.get("authorization") == .Some("Bot test")
+        assert sent[0].headers.get("x-audit-log-reason") == .Some("caf%C3%A9%20%2B%20%2520")
         assert b.limits.with({ mut l => l.buckets.keys() }) == ["POST /channels/7/threads"]
         let mime = sent[0].headers.get("content-type") ?? ""
         let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
