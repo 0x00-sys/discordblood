@@ -25,6 +25,8 @@ pub struct Message {
     @std.Json(raw: true)
     pub components: str = "[]",
     pub embeds: Vec<Embed> = [],
+    @std.Json(omit_empty)
+    pub poll: Option<Poll> = .None,
 }
 
 @derive(std.Json)
