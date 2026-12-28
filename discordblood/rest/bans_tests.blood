@@ -32,12 +32,15 @@ test "create, read and remove bans without putting user IDs in rate limit keys" 
             http.ClientStubCtrl.on_put(path, 204, "")
             http.ClientStubCtrl.on_get(path, 200, "{\"user\":{\"id\":\"$id\"},\"reason\":null}")
             http.ClientStubCtrl.on_delete(path, 204, "")
-            b.create_ban(guild, user, 604800)?
+            b.create_ban(guild, user, 604800, "repeat spam")?
             assert b.ban(guild, user)?.user.id == user
-            b.remove_ban(guild, user)?
+            b.remove_ban(guild, user, "appeal accepted")?
         }
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 6
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("repeat%20spam")
+        assert seen[1].headers.get("x-audit-log-reason").is_none()
+        assert seen[2].headers.get("x-audit-log-reason") == .Some("appeal%20accepted")
         assert seen[0].body == .Json { data: r#"{"delete_message_seconds":604800}"# }
         assert seen[1].body == .Empty && seen[2].body == .Empty
         let routes = b.limits.with { mut limits => limits.buckets.keys() }
@@ -55,9 +58,10 @@ test "bulk bans send snowflakes as strings and keep partial failures" {
         http.ClientStubCtrl.on_post("/api/v10/guilds/10/bulk-ban", 200,
             r#"{"banned_users":["20"],"failed_users":["18446744073709551615"]}"#)
         let ban = BulkBan { user_ids: [first, second], delete_message_seconds: 3600 }
-        let result = b.bulk_ban(Id { value: 10 }, ban)?
+        let result = b.bulk_ban(Id { value: 10 }, ban, "raid cleanup")?
         assert result.banned_users == [first] && result.failed_users == [second]
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("raid%20cleanup")
         assert seen[0].body == .Json { data: r#"{"user_ids":["20","18446744073709551615"],"delete_message_seconds":3600}"# }
         assert b.limits.with({ mut limits => limits.buckets.contains("POST /guilds/10/bulk-ban") })
     }

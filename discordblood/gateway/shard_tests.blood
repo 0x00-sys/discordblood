@@ -1,5 +1,103 @@
 namespace discordblood
 
+priv fn queue_frame(b: Bot, mut s: Session, frame: str) -> Option<Pending> needs { std.sys.Clock } {
+    let was_ready = s.ready
+    let .Dispatch { name, json, sequence } = get(mut s, frame, 0) else { assert false; return .None }
+    dispatch_event(b, s, was_ready, Event { shard: s.shard, name, json, sequence })
+}
+
+test "connect follows the raw ready and the end of replay once per connection" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let b = Bot.new("test", Options { intents: 0, workers: 2, ordered: true })
+        defer b.close()
+        let q = b.events.view_linear()
+        let s = Session.new(3, 4, 0)
+        assert get(mut s, HELLO, 0) == .Identify
+        assert queue_frame(b, mut s, READY).is_none()
+        let .Ok(ready) = q[1].try_recv() else { assert false; return }
+        assert ready.name == "READY" && ready.sequence == .Some(1) && ready.shard == 3
+        assert ready.json == r#"{"session_id":"abc","resume_gateway_url":"wss://us-east.discord.gg"}"#
+        let .Ok(first) = q[1].try_recv() else { assert false; return }
+        assert first.connect()?.is_some() && first.sequence.is_none() && first.shard == 3 && first.json == "{}"
+        assert retry(b, mut s, .Closed(4000), .None)
+        let .Ok(lost) = q[1].try_recv() else { assert false; return }
+        assert lost.disconnect()? is .Some(d) && d.close_code == .Some(4000)
+        assert lost.shard == 3 && lost.sequence.is_none()
+        assert retry(b, mut s, .Lost("failed dial"), .None)
+        assert q[1].try_recv() is .Err(.Empty)
+
+        s.opened(0)
+        assert get(mut s, HELLO, 0) is .Send(_)
+        assert queue_frame(b, mut s, r#"{"op":0,"s":2,"t":"FUTURE","d":42}"#).is_none()
+        assert q[1].try_recv() is .Ok(e) && e.name == "FUTURE" && e.sequence == .Some(2) && e.json == "42"
+        assert q[1].try_recv() is .Err(.Empty)
+        let resumed = r#"{"op":0,"s":3,"t":"RESUMED","d":{}}"#
+        assert queue_frame(b, mut s, resumed).is_none()
+        assert queue_frame(b, mut s, resumed).is_none()
+        assert q[1].try_recv() is .Ok(e) && e.name == "RESUMED" && e.sequence == .Some(3)
+        assert q[1].try_recv() is .Ok(e) && e.name == "__CONNECT__" && e.shard == 3 && e.sequence.is_none()
+        assert q[1].try_recv() is .Ok(e) && e.name == "RESUMED"
+        assert retry(b, mut s, .Lost("secret"), .None)
+        let .Ok(last) = q[1].try_recv() else { assert false; return }
+        assert last.disconnect()? is .Some(d) && d.close_code.is_none()
+        assert !last.json.contains("secret")
+        assert q[1].try_recv() is .Err(.Empty) && q[0].try_recv() is .Err(.Empty)
+    }
+}
+
+test "terminal codes reach handlers after disconnect or on rejected login" {
+    provide { std.sys.Stdio.Capture } {
+        for code in [4004u64, 4010, 4011, 4012, 4013, 4014] {
+            let b = Bot.new("secret", Options { intents: 0 })
+            defer b.close()
+            let s = Session.new(2, 4, 0)
+            if code != 4004 { let _ = get(mut s, READY, 0) }
+            assert !retry(b, mut s, .Closed(code), .None)
+            let q = b.events.view_linear()
+            if code != 4004 {
+                let .Ok(event) = q[0].try_recv() else { assert false; return }
+                assert event.disconnect()? is .Some(d) && d.close_code == .Some(code)
+            }
+            let .Ok(event) = q[0].try_recv() else { assert false; return }
+            assert event.terminal_disconnect()? is .Some(d) && d.close_code == code
+            assert event.shard == 2 && event.sequence.is_none()
+            assert event.json == "{\"close_code\":$code}"
+            assert q[0].try_recv() is .Err(.Empty) && b.quit.is_set()
+        }
+    }
+}
+
+test "shutdown drains a held ready or connect before disconnect under cancellation" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        for full in [false, true] {
+            let b = Bot.new("test", Options { intents: 0, queue: 1 })
+            defer b.close()
+            let q = b.events.view_linear()
+            if full { assert q[0].try_send(Event { shard: 0, name: "FIRST", json: "{}" }).is_ok() }
+            let s = Session.new(0, 1, 0)
+            let held = queue_frame(b, mut s, READY)
+            assert held is .Some(p) && p.connect == full
+            b.stop()
+            scope {
+                let shard = fork {
+                    let session = s.clone()
+                    scope {
+                        std.tasks.scope_token().cancel()
+                        assert !retry(b, mut session, .Stopped, held.clone())
+                    }
+                }
+                if full { assert q[0].recv_timeout(SECOND) is .Ok(e) && e.name == "FIRST" }
+                assert q[0].recv_timeout(SECOND) is .Ok(e) && e.name == "READY"
+                assert q[0].recv_timeout(SECOND) is .Ok(e) && e.name == "__CONNECT__"
+                shard.join_ok()
+                assert q[0].try_recv() is .Ok(e) && e.name == "__DISCONNECT__"
+                assert q[0].try_recv() is .Err(.Empty)
+            }
+            assert b.fatal.with({ mut f => f.is_none() })
+        }
+    }
+}
+
 test "a stopped shard hands the last event to a draining worker in order" {
     provide { std.tasks.PoolTasks } {
         let b = Bot.new("test", Options { intents: 0, queue: 1 })
@@ -28,7 +126,7 @@ test "a stopped shard hands the last event to a draining worker in order" {
     }
 }
 
-test "a reconnect waits for the previous connection's last event before dialing" {
+test "a reconnect waits for the last dispatch and disconnect before dialing" {
     provide { std.tasks.PoolTasks, std.sys.Stdio.Capture } {
         let b = Bot.new("test", Options { intents: 0, queue: 1 })
         defer b.close()
@@ -40,16 +138,17 @@ test "a reconnect waits for the previous connection's last event before dialing"
         defer std.sync.Channel.release(move dial)
         scope {
             let shard = fork {
-                let s = Session.new(0, 1, 0)
+                let s = started()
                 let pending = Pending { index: 0, event: item.clone() }
                 let again = retry(b, mut s, .Lost("could not send heartbeat"), .Some(move pending))
                 assert dial.try_send(again).is_ok()
             }
             assert dial.recv_timeout(10 * MS) is .Err(.Timeout)
             assert queue[0].try_recv() is .Ok(first) && first.name == "FIRST"
+            assert queue[0].recv_timeout(SECOND) is .Ok(last) && last.name == "LAST"
             shard.join_ok()
             assert dial.try_recv() is .Ok(true)
-            assert queue[0].try_recv() is .Ok(last) && last.name == "LAST"
+            assert queue[0].try_recv() is .Ok(e) && e.name == "__DISCONNECT__"
             assert queue[0].try_recv() is .Err(.Empty)
         }
     }

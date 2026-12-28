@@ -6,12 +6,13 @@ test "following an announcement channel posts the target and returns the source 
         defer b.close()
         let source = Id { value: 7 }
         http.ClientStubCtrl.on_post("/api/v10/channels/7/followers", 200, r#"{"channel_id":"7","webhook_id":"9"}"#)
-        let followed = b.follow_announcement_channel(source, Id { value: 8 })?
+        let followed = b.follow_announcement_channel(source, Id { value: 8 }, "follow releases")?
         assert followed.channel_id == source && followed.webhook_id.value == 9
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 1
         assert seen[0].body == .Json { data: r#"{"webhook_channel_id":"8"}"# }
         assert seen[0].headers.get("authorization") == .Some("Bot test")
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("follow%20releases")
         let routes = b.limits.with { mut limits => limits.buckets.keys() }
         assert routes.contains("POST /channels/7/followers")
     }

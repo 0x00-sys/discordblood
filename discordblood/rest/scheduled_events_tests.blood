@@ -41,11 +41,11 @@ test "scheduled events can move from a voice channel to an external location and
         http.ClientStubCtrl.on_patch("$EVENT_PATH/20", 200, EXTERNAL_EVENT)
         let event = b.create_scheduled_event(guild, ScheduledEventCreate {
             name: "Chat", scheduled_start_time: EVENT_START, entity_type: SCHEDULED_EVENT_VOICE, channel_id: .Some(channel),
-        })?
+        }, "weekly chat")?
         assert event.channel_id == .Some(channel) && event.status == SCHEDULED_EVENT_SCHEDULED
         let external = b.edit_scheduled_event(guild, event.id, ScheduledEventEdit {
             entity_type: .Some(SCHEDULED_EVENT_EXTERNAL), entity_metadata: .Set(move hall), scheduled_end_time: .Set(EVENT_END),
-        })?
+        }, "move to hall")?
         assert external.channel_id.is_none() && external.entity_metadata is .Some(meta) && meta.location == "Hall"
         http.ClientStubCtrl.clear_routes()
         http.ClientStubCtrl.on_patch("$EVENT_PATH/20", 200, VOICE_EVENT)
@@ -57,6 +57,10 @@ test "scheduled events can move from a voice channel to an external location and
         b.delete_scheduled_event(guild, event.id)?
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 4 && seen[3].body.is_empty()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("weekly%20chat")
+        assert seen[1].headers.get("x-audit-log-reason") == .Some("move%20to%20hall")
+        assert seen[2].headers.get("x-audit-log-reason").is_none()
+        assert seen[3].headers.get("x-audit-log-reason").is_none()
         for request in seen { assert request.headers.get("authorization") == .Some("Bot test") }
         assert seen[0].body is .Json { data } && data == r#"{"name":"Chat","scheduled_start_time":"2027-01-06T12:00:00Z","privacy_level":2,"entity_type":2,"channel_id":"30"}"#
         assert seen[1].body is .Json { data } && data == r#"{"entity_type":3,"channel_id":null,"entity_metadata":{"location":"Hall"},"scheduled_end_time":"2027-01-06T14:00:00Z"}"#

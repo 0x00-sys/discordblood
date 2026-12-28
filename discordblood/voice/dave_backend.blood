@@ -2,12 +2,14 @@ namespace discordblood
 
 pub trait VoiceDaveBackend {
     fn max_protocol_version(backend: Self) -> u16
-    /// Start a fresh group attempt and return a single-use MLS key package without the opcode.
+    /// Reset local MLS state and return a fresh single-use key package without the opcode.
     fn key_package(mut backend: Self, protocol_version: u16) -> Option<Vec<u8>>
     fn external_sender(mut backend: Self, sender: [u8]) -> bool
     /// Includes the append or revoke byte. Return the commit and optional welcome together.
     fn proposals(mut backend: Self, proposals: [u8]) -> VoiceDaveCommit
+    /// False reports an invalid commit and starts a fresh group attempt.
     fn announce_commit(mut backend: Self, transition_id: u16, commit: [u8]) -> bool
+    /// False reports an invalid welcome and starts a fresh group attempt.
     fn welcome(mut backend: Self, transition_id: u16, welcome: [u8]) -> bool
     /// For an existing group. Epoch 1 starts with key_package.
     fn prepare_epoch(mut backend: Self, epoch: u64, protocol_version: u16) -> bool { false }
@@ -53,7 +55,7 @@ priv fn open_dave_gateway<B: ?Discard + VoiceDaveBackend>(c: VoiceCredentials, c
 
 pub fn VoiceDaveGateway.max_dave_version<B: ?Discard>(g: VoiceDaveGateway<B>) -> u16 { g.version }
 
-/// The selected protocol version does not imply that media keys are ready.
+/// None before selection and while rejoining. A selected version does not imply media keys are ready.
 pub fn VoiceDaveGateway.dave_version<B: ?Discard>(g: VoiceDaveGateway<B>) -> Option<u16> { g.transitions.active }
 
 /// Returns the original message after DAVE processing. Close the session on DAVE failure.
@@ -65,8 +67,15 @@ pub fn VoiceDaveGateway.next_message<B: ?Discard + VoiceDaveBackend>(mut g: Voic
     let response = receive_mls(mut g.backend, g.version, mut g.transitions, message)?
     match move response {
         .Some(.Binary(bytes)) => send_mls(mut g.gateway, bytes)?,
-        .Some(.Text(text)) => if !say_voice(mut g.gateway, text) {
+        .Some(.Ready(id)) => if !say_voice(mut g.gateway, "{\"op\":23,\"d\":{\"transition_id\":$id}}") {
             fail Error { reason: "could not send DAVE transition ready" }
+        },
+        .Some(.Rejoin(id)) => {
+            if !say_voice(mut g.gateway, "{\"op\":31,\"d\":{\"transition_id\":$id}}") {
+                fail Error { reason: "could not report invalid DAVE commit or welcome" }
+            }
+            let package_bytes = mls_key_package(mut g.backend, g.transitions.prepared)?
+            send_mls(mut g.gateway, package_bytes)?
         },
         .None => (),
     }

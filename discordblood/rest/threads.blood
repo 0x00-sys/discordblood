@@ -53,29 +53,34 @@ priv fn check_thread_settings(duration: Option<u64>, slowmode: Option<u64>) fail
     if slowmode is .Some(seconds) && seconds > 21600 { fail Error { reason: "thread slowmode exceeds 21600 seconds" } }
 }
 
-pub fn Bot.create_thread_from_message(b: Bot, channel: Id, message: Id, data: MessageThreadCreate) -> Channel needs { Io } fails { Error } {
+pub fn Bot.create_thread_from_message(
+    b: Bot, channel: Id, message: Id, data: MessageThreadCreate, audit_reason: str = "",
+) -> Channel needs { Io } fails { Error } {
     check_thread_name(data.name)?
     check_thread_settings(data.auto_archive_duration, data.rate_limit_per_user)?
     let path = "/channels/$channel/messages"
-    b.request(.Post, "$path/$message/threads", "POST $path/:id/threads", std.json.encode(data))?.decode<Channel>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Post, "$path/$message/threads", "POST $path/:id/threads", std.json.encode(data), options)?.decode<Channel>()?
 }
 
-pub fn Bot.create_thread(b: Bot, channel: Id, data: ThreadCreate) -> Channel needs { Io } fails { Error } {
+pub fn Bot.create_thread(b: Bot, channel: Id, data: ThreadCreate, audit_reason: str = "") -> Channel needs { Io } fails { Error } {
     check_thread_name(data.name)?
     check_thread_settings(data.auto_archive_duration, data.rate_limit_per_user)?
     if data.kind < 10 || data.kind > 12 { fail Error { reason: "invalid thread type" } }
     if data.kind != 12 && data.invitable.is_some() { fail Error { reason: "only private threads accept invitable" } }
     let path = "/channels/$channel/threads"
-    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<Channel>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Post, path, "POST $path", std.json.encode(data), options)?.decode<Channel>()?
 }
 
-pub fn Bot.edit_thread(b: Bot, thread: Id, edit: ThreadEdit) -> Channel needs { Io } fails { Error } {
+pub fn Bot.edit_thread(b: Bot, thread: Id, edit: ThreadEdit, audit_reason: str = "") -> Channel needs { Io } fails { Error } {
     if edit.name is .Some(name) { check_thread_name(name)? }
     let slowmode: Option<u64> = if edit.rate_limit_per_user is .Set(seconds) { .Some(seconds) } else { .None }
     check_thread_settings(edit.auto_archive_duration, slowmode)?
     if edit.applied_tags is .Some(tags) && tags.len() > 5 { fail Error { reason: "a thread can have at most 5 tags" } }
     let path = "/channels/$thread"
-    b.request(.Patch, path, "PATCH $path", std.json.encode(edit))?.decode<Channel>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, path, "PATCH $path", std.json.encode(edit), options)?.decode<Channel>()?
 }
 
 pub fn Bot.active_guild_threads(b: Bot, guild: Id) -> ActiveThreads needs { Io } fails { Error } {

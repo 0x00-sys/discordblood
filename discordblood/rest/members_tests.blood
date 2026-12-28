@@ -159,9 +159,10 @@ test "member edits distinguish omission, null, empty values, false and zero" {
         let member = b.edit_member(guild, Id { value: 20 }, MemberEdit {
             nick: .Set(""), roles: .Set([]), mute: .Set(false), deaf: .Set(false),
             channel_id: .Clear, communication_disabled_until: .Clear, flags: .Set(0),
-        })?
+        }, "reset + restore")?
         assert member.guild_id == .Some(guild) && member.nick.is_none()
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("reset%20%2B%20restore")
         assert seen[0].body is .Json { data } &&
             data == r#"{"nick":"","roles":[],"mute":false,"deaf":false,"channel_id":null,"communication_disabled_until":null,"flags":0}"#
         assert b.limits.with { mut l => l.buckets.contains("PATCH /guilds/10/members/:user") }
@@ -177,9 +178,10 @@ test "current member edits support profile changes and clears at @me" {
         http.ClientStubCtrl.on_patch("/api/v10/guilds/10/members/@me", 200, r#"{"user":{"id":"20"},"nick":"Bot"}"#)
         let member = b.edit_current_member(guild, CurrentMemberEdit {
             nick: .Set("Bot"), banner: .Clear, avatar: .Set("data:image/png;base64,AAAA"), bio: .Set(""),
-        })?
+        }, "profile refresh")?
         assert member.guild_id == .Some(guild) && member.nick == .Some("Bot")
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("profile%20refresh")
         assert seen[0].body is .Json { data } &&
             data == r#"{"nick":"Bot","banner":null,"avatar":"data:image/png;base64,AAAA","bio":""}"#
         assert b.limits.with { mut l => l.buckets.contains("PATCH /guilds/10/members/@me") }
@@ -193,9 +195,12 @@ test "kicking a member sends no body and propagates permission failures" {
         let guild = Id { value: 10 }
         http.ClientStubCtrl.on_delete("/api/v10/guilds/10/members/20", 204, "")
         http.ClientStubCtrl.on_delete("/api/v10/guilds/10/members/21", 403, r#"{"code":50013}"#)
-        b.kick_member(guild, Id { value: 20 })?
+        b.kick_member(guild, Id { value: 20 }, "spam & links")?
         assert (try b.kick_member(guild, Id { value: 21 })) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
-        assert http.ClientStubCtrl.requests()[0].body.is_empty()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("spam%20%26%20links")
+        assert seen[1].headers.get("x-audit-log-reason").is_none()
+        assert seen[0].body == .Empty
         assert b.limits.with { mut l => l.buckets.len() == 1 && l.buckets.contains("DELETE /guilds/10/members/:user") }
     }
 }

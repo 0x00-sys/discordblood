@@ -75,19 +75,22 @@ pub fn Bot.add_member(b: Bot, guild: Id, user: Id, access_token: std.Redacted<st
     .Some(reply.decode_member(guild)?)
 }
 
-pub fn Bot.edit_member(b: Bot, guild: Id, user: Id, data: MemberEdit) -> Member needs { Io } fails { Error } {
+pub fn Bot.edit_member(b: Bot, guild: Id, user: Id, data: MemberEdit, audit_reason: str = "") -> Member needs { Io } fails { Error } {
     let path = "/guilds/$guild/members"
-    b.request(.Patch, "$path/$user", "PATCH $path/:user", std.json.encode(data))?.decode_member(guild)?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, "$path/$user", "PATCH $path/:user", std.json.encode(data), options)?.decode_member(guild)?
 }
 
-pub fn Bot.edit_current_member(b: Bot, guild: Id, data: CurrentMemberEdit) -> Member needs { Io } fails { Error } {
+pub fn Bot.edit_current_member(b: Bot, guild: Id, data: CurrentMemberEdit, audit_reason: str = "") -> Member needs { Io } fails { Error } {
     let path = "/guilds/$guild/members/@me"
-    b.request(.Patch, path, "PATCH $path", std.json.encode(data))?.decode_member(guild)?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, path, "PATCH $path", std.json.encode(data), options)?.decode_member(guild)?
 }
 
-pub fn Bot.kick_member(b: Bot, guild: Id, user: Id) needs { Io } fails { Error } {
+pub fn Bot.kick_member(b: Bot, guild: Id, user: Id, audit_reason: str = "") needs { Io } fails { Error } {
     let path = "/guilds/$guild/members"
-    let _ = b.request(.Delete, "$path/$user", "DELETE $path/:user", "")?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Delete, "$path/$user", "DELETE $path/:user", "", options)?
 }
 
 priv fn member_limit(mut query: str, limit: u64) fails { Error } {

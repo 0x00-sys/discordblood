@@ -30,7 +30,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Reconnect after one missed heartbeat ACK even when dispatches continue while reads are active
 - [x] Count presence updates from completed writes
 - [x] Share one send limit across gateway commands and reserve room for heartbeats
-- [ ] Report shard connections and disconnects to handlers, including terminal close codes
+- [x] Report shard connections and disconnects to handlers, including terminal close codes
 - [x] Expose the sequence number of each dispatch
 - [x] Register and remove handlers during dispatch
 - [x] Keep one-shot handlers safe under concurrent dispatch
@@ -53,7 +53,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Refresh cached emoji and sticker lists from server events
 - [ ] Track soundboard changes and full list replacements
 - [x] Track stage instances from server creation through deletion
-- [ ] Track scheduled events and preserve attendance counts across partial updates
+- [x] Track scheduled events and preserve attendance counts across partial updates
 - [x] Decode typing events with the channel and user
 - [x] Decode ban and unban events
 - [x] Decode invite creation and deletion
@@ -155,11 +155,11 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Get member counts by role
 - [x] Fetch computed server permissions for a member or role
 - [x] Send URL-encoded audit log reasons in the `X-Audit-Log-Reason` header on raw authenticated requests
-- [ ] Add audit log reasons for server settings, integration removal, AutoMod rules, stages and scheduled event creation and edits
-- [ ] Add audit log reasons for member edits, kicks, bans, pruning and role changes
-- [ ] Add audit log reasons for channels, permission overwrites, voice status, announcement follows and bot-authenticated webhooks
-- [ ] Add audit log reasons for bulk message deletion, pins, threads, invites and forum posts, including uploads
-- [ ] Add audit log reasons for server emojis, stickers and soundboard sounds, including sticker uploads
+- [x] Add audit log reasons for server settings, integration removal, AutoMod rules, stages and scheduled event creation and edits
+- [x] Add audit log reasons for member edits, kicks, bans, pruning and role changes
+- [x] Add audit log reasons for channels, permission overwrites, voice status, announcement follows and bot-authenticated webhooks
+- [x] Add audit log reasons for bulk message deletion, pins, threads, invites and forum posts, including uploads
+- [x] Add audit log reasons for server emojis, stickers and soundboard sounds, including sticker uploads
 
 ### Channels and messages
 
@@ -233,8 +233,8 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Separate OAuth2 route and global limits by access token while respecting shared resource limits
 - [x] Honor absolute rate limit resets using the server date to account for clock skew
 - [x] Apply 429 headers, including global scope, before reading a slow or oversized body
-- [ ] Track separate rate limits for webhook execution and message edits by webhook ID
-- [ ] Share unauthenticated global limits across bots without blocking authenticated requests
+- [x] Track separate rate limits for webhook execution and message edits by webhook ID
+- [x] Share unauthenticated global limits across bots without blocking authenticated requests
 - [ ] Give interaction followups and edits short-lived limits per token without storing raw tokens
 
 ## Gateway
@@ -267,10 +267,10 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
 - [x] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE
 - [x] Handle DAVE transitions when people join or leave
-- [ ] Rejoin the group after an invalid MLS commit or welcome
+- [x] Rejoin the group after an invalid MLS commit or welcome
 - [x] Complete the join only when the requested channel has a secure voice connection
 - [x] Resume voice and process missed messages while keeping the UDP connection and DAVE session
-- [ ] Start a fresh join if the session has expired
+- [x] Start a fresh join if the session has expired
 - [x] Move channels with a fresh session even if the server address stays the same
 - [x] Request a channel leave and cancel pending joins
 - [ ] Cancel voice reconnects when leaving the channel
@@ -291,7 +291,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Apply voice server updates in order after joining. Disconnect on a null endpoint and wait for its replacement
 - [x] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
 - [x] Cancel in-flight handshakes and UDP discovery on close
-- [ ] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
+- [x] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
 - [ ] Apply the voice message size limit during resume and back off after repeated oversized messages
 - [x] Send UDP keepalives and recover from write failures only if the socket is still current
 - [ ] Replace a pending WebSocket resume with one fresh join on UDP failure
