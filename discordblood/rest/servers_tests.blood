@@ -56,9 +56,10 @@ test "guild edits distinguish omitted fields from zero, false, empty lists and n
             explicit_content_filter: .Set(0), afk_channel_id: .Set(Id { value: 99 }), afk_timeout: .Some(300),
             system_channel_flags: .Some(0), features: .Some([]), description: .Clear,
             premium_progress_bar_enabled: .Some(false), safety_alerts_channel_id: .Clear,
-        })?
+        }, "café + %20")?
         assert updated.name == "Garden" && updated.afk_channel_id == .Some(Id { value: 99 })
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("caf%C3%A9%20%2B%20%2520")
         assert seen[0].body is .Json { data } &&
             data == r#"{"name":"Garden","verification_level":0,"default_message_notifications":0,"explicit_content_filter":0,"afk_channel_id":"99","afk_timeout":300,"system_channel_flags":0,"features":[],"description":null,"premium_progress_bar_enabled":false,"safety_alerts_channel_id":null}"#
         assert b.limits.with { mut l => l.buckets.contains("PATCH /guilds/10") }

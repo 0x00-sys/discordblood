@@ -28,11 +28,12 @@ pub fn Bot.preview_prune(b: Bot, guild: Id, prune: Prune) -> u64 needs { Io } fa
 }
 
 /// Removes inactive members. Pass false on large servers to skip the count and receive .None.
-pub fn Bot.start_prune(b: Bot, guild: Id, prune: Prune, compute_prune_count: bool = true) -> Option<u64> needs { Io } fails { Error } {
+pub fn Bot.start_prune(b: Bot, guild: Id, prune: Prune, compute_prune_count: bool = true, audit_reason: str = "") -> Option<u64> needs { Io } fails { Error } {
     check_prune_days(prune.days)?
     let path = "/guilds/$guild/prune"
     let body = std.json.encode(PruneStart { prune: prune.clone(), compute_prune_count })
-    b.request(.Post, path, "POST $path", body)?.decode<PruneResult<Option<u64>>>()?.pruned
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Post, path, "POST $path", body, options)?.decode<PruneResult<Option<u64>>>()?.pruned
 }
 
 priv fn check_prune_days(days: u64) fails { Error } {

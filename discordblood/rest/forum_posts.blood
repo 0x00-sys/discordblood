@@ -99,14 +99,15 @@ priv fn check_forum_message(m: ForumMessage, files: Vec<Upload>) fails { Error }
 }
 
 /// Creates a post in a forum or media channel.
-pub fn Bot.create_forum_post(b: Bot, channel: Id, data: ForumPostCreate) -> ForumPost needs { Io } fails { Error } {
+pub fn Bot.create_forum_post(b: Bot, channel: Id, data: ForumPostCreate, audit_reason: str = "") -> ForumPost needs { Io } fails { Error } {
     check_forum_post(data)?
     let path = "/channels/$channel/threads"
-    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<ForumPost>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Post, path, "POST $path", std.json.encode(data), options)?.decode<ForumPost>()?
 }
 
 pub fn Bot.create_forum_post_with_files(
-    b: Bot, channel: Id, data: ForumPostCreate, files: Vec<Upload>,
+    b: Bot, channel: Id, data: ForumPostCreate, files: Vec<Upload>, audit_reason: str = "",
 ) -> ForumPost needs { Io } fails { Error } {
     let attachments = upload_attachments([], files)?
     check_forum_post(data, files)?
@@ -118,7 +119,9 @@ pub fn Bot.create_forum_post_with_files(
     }
     let bytes = std.sys.Random.bytes(24) catch { _ => fail Error { reason: "cannot create upload boundary" } }
     let boundary = std.enc.hex_str(bytes)
-    let body = http.ClientBody.Bytes { data: multipart(std.json.encode(payload), files, boundary)? }
+    let body = multipart(std.json.encode(payload), files, boundary)?
     let path = "/channels/$channel/threads"
-    request_body(b, .Post, path, "POST $path", move body, "multipart/form-data; boundary=$boundary")?.decode<ForumPost>()?
+    let mime = "multipart/form-data; boundary=$boundary"
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request_raw(.Post, path, "POST $path", mime, move body, options)?.decode<ForumPost>()?
 }
