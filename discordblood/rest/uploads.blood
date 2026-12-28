@@ -1,0 +1,113 @@
+namespace discordblood
+
+pub struct Upload {
+    pub filename: str,
+    pub data: Vec<u8>,
+    pub content_type: str = "application/octet-stream",
+    pub description: str = "",
+    pub is_spoiler: bool = false,
+}
+
+@derive(std.Json)
+priv struct AttachmentRequest {
+    id: Id,
+    @std.Json(omit_empty: true)
+    filename: str = "",
+    @std.Json(omit_empty: true)
+    description: str = "",
+    @std.Json(omit_empty: true)
+    is_spoiler: Option<bool> = .None,
+}
+
+@derive(std.Json)
+priv struct UploadSend {
+    @std.Json(flatten: true)
+    message: MessageSend,
+    attachments: Vec<AttachmentRequest>,
+}
+
+@derive(std.Json)
+priv struct UploadEdit {
+    @std.Json(flatten: true)
+    message: MessageEdit,
+    attachments: Vec<AttachmentRequest>,
+}
+
+pub fn Bot.create_message_with_files(b: Bot, channel: Id, data: MessageSend, files: Vec<Upload>) -> Message needs { Io } fails { Error } {
+    check_message_send(data)?
+    if data.sticker_ids.len() > 3 { fail Error { reason: "a message can have at most 3 stickers" } }
+    let payload = UploadSend { message: data.clone(), attachments: upload_attachments([], files)? }
+    let path = "/channels/$channel/messages"
+    b.upload_message(.Post, path, "POST $path", std.json.encode(payload), files)?
+}
+
+/// Discord removes every previous attachment whose ID is missing from keep.
+pub fn Bot.edit_message_with_files(
+    b: Bot, channel: Id, message: Id, data: MessageEdit, keep: Vec<Id>, files: Vec<Upload>,
+) -> Message needs { Io } fails { Error } {
+    if data.embeds is .Some(embeds) && embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
+    let payload = UploadEdit { message: data.clone(), attachments: upload_attachments(keep, files)? }
+    let path = "/channels/$channel/messages"
+    b.upload_message(.Patch, "$path/$message", "PATCH $path/:id", std.json.encode(payload), files)?
+}
+
+priv fn upload_attachments(keep: Vec<Id>, files: Vec<Upload>) -> Vec<AttachmentRequest> fails { Error } {
+    if files.is_empty() { fail Error { reason: "an upload needs at least one file" } }
+    if keep.len() + files.len() > 10 { fail Error { reason: "a message can have at most 10 attachments" } }
+    let attachments: Vec<AttachmentRequest> = []
+    let seen: Set<Id> = Set.new()
+    for id in keep {
+        if id.value < files.len() || !seen.insert(id) { fail Error { reason: "duplicate attachment ID" } }
+        attachments.push(AttachmentRequest { id })
+    }
+    for file in files {
+        let i = attachments.len() - keep.len()
+        if file.filename.trim().is_empty() || std.text.char_count(file.filename) > 1024 {
+            fail Error { reason: "a filename needs 1 to 1024 characters" }
+        }
+        for c in file.filename.chars() {
+            if c < 32 || c == 127 || c == '"' || c == '/' || c == '\\' { fail Error { reason: "invalid filename" } }
+        }
+        if std.text.char_count(file.description) > 1024 { fail Error { reason: "file description exceeds 1024 characters" } }
+        if !file.content_type.contains("/") { fail Error { reason: "invalid file content type" } }
+        for c in file.content_type.chars() {
+            if c < 32 || c >= 127 { fail Error { reason: "invalid file content type" } }
+        }
+        attachments.push(AttachmentRequest {
+            id: Id { value: i }, filename: file.filename.clone(), description: file.description.clone(),
+            is_spoiler: if file.is_spoiler { .Some(true) } else { .None },
+        })
+    }
+    attachments
+}
+
+priv fn Bot.upload_message(
+    b: Bot, method: http.Method, path: str, route: str, json: str, files: Vec<Upload>,
+) -> Message needs { Io } fails { Error } {
+    let bytes = std.sys.Random.bytes(24) catch { _ => fail Error { reason: "cannot create upload boundary" } }
+    let boundary = std.enc.hex_str(bytes)
+    let body = http.ClientBody.Bytes { data: multipart(json, files, boundary)? }
+    request_body(b, method, path, route, move body, "multipart/form-data; boundary=$boundary")?.decode<Message>()?
+}
+
+priv fn multipart(json: str, files: Vec<Upload>, boundary: str) -> Vec<u8> fails { Error } {
+    let start = "--$boundary\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n"
+    let end = "\r\n--$boundary--\r\n"
+    let size = start.len() + json.len() + end.len()
+    let headers: Vec<str> = []
+    for i in 0..files.len() {
+        let header = "\r\n--$boundary\r\nContent-Disposition: form-data; name=\"files[$i]\"; filename=\"${files[i].filename}\"\r\nContent-Type: ${files[i].content_type}\r\n\r\n"
+        size += header.len() + files[i].data.len()
+        headers.push(header)
+    }
+    if size > 25 * 1024 * 1024 { fail Error { reason: "message upload exceeds 25 MiB" } }
+    let body = std.bytes.Bytes.with_capacity(size)
+    body.push_str(start)
+    body.push_str(json)
+    for i in 0..files.len() {
+        body.push_str(headers[i])
+        body.push_bytes(files[i].data)
+    }
+    body.push_str(end)
+    std.bytes.Bytes.into_vec(move body)
+}

@@ -31,7 +31,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Message history, deletion and pins
 - [x] Reactions
 - [x] Polls
-- [ ] File uploads
+- [x] File uploads
 - [x] Channels
 - [ ] Threads
 - [x] Thread members
