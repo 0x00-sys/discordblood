@@ -1,0 +1,85 @@
+namespace discordblood
+
+test "join and leave share thread routes with adding and removing a user" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let thread = Id { value: 10 }
+        let user = Id { value: 20 }
+        let path = "/api/v10/channels/10/thread-members"
+        http.ClientStubCtrl.on_put("$path/@me", 204, "")
+        b.join_thread(thread)?
+        http.ClientStubCtrl.on_put("$path/20", 204, "")
+        b.add_thread_member(thread, user)?
+        http.ClientStubCtrl.on_delete("$path/20", 204, "")
+        b.remove_thread_member(thread, user)?
+        http.ClientStubCtrl.on_delete("$path/@me", 204, "")
+        b.leave_thread(thread)?
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 4
+        for request in seen { assert request.body == .Empty }
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 2
+        assert routes.contains("PUT /channels/10/thread-members/:user")
+        assert routes.contains("DELETE /channels/10/thread-members/:user")
+    }
+}
+
+test "thread member lookup can include the guild member" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let thread = Id { value: 10 }
+        let path = "/api/v10/channels/10/thread-members"
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path/20" }, 200,
+            r#"{"id":"10","user_id":"20","join_timestamp":"2026-10-30T10:00:00Z","flags":1}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path/21?with_member=true" }, 200,
+            r#"{"id":"10","user_id":"21","join_timestamp":"2026-10-30T10:01:00Z","flags":0,"member":{"nick":"Sam","roles":["30"]}}"#)
+        let first = b.thread_member(thread, Id { value: 20 }, false)?
+        assert first.id == thread && first.user_id.value == 20
+        assert first.join_timestamp == "2026-10-30T10:00:00Z" && first.flags == 1
+        assert first.member.is_none()
+        let second = b.thread_member(thread, Id { value: 21 }, true)?
+        assert second.member is .Some(member) && member.display_name() == "Sam" && member.roles[0].value == 30
+        assert b.limits.with({ mut limits => limits.buckets.keys() }) == ["GET /channels/10/thread-members/:user"]
+    }
+}
+
+test "thread member pages include guild members and continue after the last user ID" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let thread = Id { value: 10 }
+        let path = "/api/v10/channels/10/thread-members"
+        http.ClientStubCtrl.on(.Get, .Target { target: path.clone() }, 200,
+            r#"[{"id":"10","user_id":"20","join_timestamp":"2026-10-30T10:00:00Z","flags":1}]"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?with_member=true&limit=1" }, 200,
+            r#"[{"id":"10","user_id":"20","join_timestamp":"2026-10-30T10:00:00Z","flags":1,"member":{"user":{"id":"20","username":"Sam"}}}]"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?with_member=true&limit=100&after=20" }, 200, "[]")
+        let plain = b.thread_members(thread, .None)?
+        assert plain.len() == 1 && plain[0].member.is_none()
+        let page = b.thread_members(thread, .Some(ThreadMemberPage { limit: 1 }))?
+        assert page.len() == 1 && page[0].member is .Some(member) && member.display_name() == "Sam"
+        let next = ThreadMemberPage { after: .Some(page[0].user_id) }
+        assert b.thread_members(thread, .Some(next))?.is_empty()
+        assert b.limits.with({ mut limits => limits.buckets.keys() }) == ["GET /channels/10/thread-members"]
+    }
+}
+
+test "thread members reject invalid limits before HTTP and keep error bodies private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let thread = Id { value: 10 }
+        for limit in [0u64, 101] {
+            assert (try b.thread_members(thread, .Some(ThreadMemberPage { limit }))).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        let path = "/api/v10/channels/10/thread-members"
+        http.ClientStubCtrl.on_get("$path/20", 404, r#"{"code":10007,"message":"secret"}"#)
+        http.ClientStubCtrl.on_get(path, 200, r#"[{"id":"10","user_id":"secret","join_timestamp":"2026-10-30T10:00:00Z","flags":0}]"#)
+        assert (try b.thread_member(thread, Id { value: 20 }, false)) is .Err(Error { reason: "Discord returned HTTP 404 (code 10007)" })
+        assert (try b.thread_members(thread, .None)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+    }
+}
