@@ -15,7 +15,7 @@ priv struct ArchiveState { archived: bool = false }
 priv struct ChannelChange {
     id: Id,
     guild_id: Option<Id> = .None,
-    parent_id: Option<Id> = .None,
+    parent_id: std.FieldPatch<Id> = .Unchanged,
     @std.Json(rename: "type")
     kind: Option<u64> = .None,
     newly_created: bool = false,
@@ -32,36 +32,46 @@ priv fn in_channel_scope(item: Record, guild: Option<Id>, shard: u64) -> bool {
 priv fn forget_channels(mut c: Cache, channels: Set<Id>, guild: Option<Id>, shard: u64) {
     if channels.len() == 0 { return }
     forget(mut c) { _, item =>
-        in_channel_scope(item, guild, shard) && item.channel is .Some(id) && channels.contains(id)
+        item.shard == shard && in_channel_scope(item, guild, shard) && item.channel is .Some(id) && channels.contains(id)
     }
 }
 
-priv fn cache_thread_event(mut c: Cache, e: Event) fails { std.json.Bad } {
+priv fn cache_thread_event(mut c: Cache, mut e: Event) fails { std.json.Bad } {
     let change = std.json.decode<ChannelChange>(e.json)?
     let deleting_parent = e.name == "CHANNEL_DELETE"
-    if !deleting_parent && change.kind is .Some(kind) && (kind < 10 || kind > 12) { return }
+    if change.kind is .Some(kind) {
+        let is_thread = kind >= 10 && kind <= 12
+        if deleting_parent && is_thread { return }
+        if !deleting_parent && !is_thread { return }
+    }
+    if !deleting_parent && change.parent_id is .Clear { return }
     let id = change.id
     let guild = change.guild_id
     let archived = change.thread_metadata is .Some(meta) && meta.archived
     let deleting = deleting_parent || e.name == "THREAD_DELETE" || archived
     if c.entries.get_view(.Channel(id)) is .Some(old) {
-        if !in_channel_scope(old, guild, e.shard) { return }
+        if old.shard != e.shard || (guild.is_some() && guild != old.guild) { return }
         if guild.is_none() { guild = old.guild }
-        if !deleting_parent {
+        if deleting_parent {
+            if !(old.thread_parent is .NotThread) { return }
+        } else {
             if old.thread_parent is .NotThread { return }
-            if old.thread_parent is .Known(p) && (change.parent_id ?? p) != p { return }
+            if old.thread_parent is .Known(p) && change.parent_id is .Set(parent) && parent != p { return }
         }
+        if deleting && e.name != "THREAD_CREATE" { e.previous = .Some(PreviousRecord { json: old.json.clone() }) }
     }
     if !deleting {
         let thread = if c.entries.get_view(.Channel(id)) is .Some(old) {
-            std.json.decode<Channel>(merge_fields(old.json, e.json)?)?
+            let updated = std.json.decode<Channel>(merge_fields(old.json, e.json)?)?
+            if e.name == "THREAD_UPDATE" { e.previous = .Some(PreviousRecord { json: old.json.clone() }) }
+            move updated
         } else { std.json.decode<Channel>(e.json)? }
         cache_channel(mut c, e.shard, guild, thread)
         if guild is .Some(server) {
             cache_embedded_member(mut c, e.shard, server, thread, change.raw_member)
         }
         if e.name == "THREAD_CREATE" && change.newly_created && change.kind == .Some(11) && change.guild_id.is_some() {
-            let parent = change.parent_id ?? return
+            let .Set(parent) = change.parent_id else { return }
             cache_last_message(mut c, e, change.guild_id, parent, id)?
         }
         return

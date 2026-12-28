@@ -1,0 +1,143 @@
+namespace discordblood
+
+test "queued channel updates and deletion keep each name and permission list" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: 1, cache_types: .Some([.Channel]) })
+        defer b.close()
+        let s = started()
+        cache_event(b, Event { shard: 0, name: "CHANNEL_CREATE", json: r#"{"id":2,"guild_id":3,"type":0,"name":"old",
+            "permission_overwrites":[{"id":3,"type":0,"allow":"0","deny":"1024"}]}"# })
+        let patch = r#"{"id":2,"guild_id":3,"type":0,"name":"new"}"#
+        assert queue_frame(b, mut s, "{\"op\":0,\"s\":2,\"t\":\"CHANNEL_UPDATE\",\"d\":$patch}").is_none()
+        assert queue_frame(b, mut s, r#"{"op":0,"s":3,"t":"CHANNEL_UPDATE","d":{"id":2,"guild_id":3,"type":0,"permission_overwrites":[]}}"#).is_none()
+        assert queue_frame(b, mut s, r#"{"op":0,"s":4,"t":"CHANNEL_DELETE","d":{"id":2}}"#).is_none()
+        assert b.cached_channel(Id { value: 2 }).is_none()
+        let q = b.events.view_linear()
+        let .Ok(rename) = q[0].try_recv() else { assert false; return }
+        assert rename.json == patch && rename.previous_member().is_none()
+        let first = rename.previous_channel().get()?
+        assert first.name == .Some("old") && first.permission_overwrites.get(0)?.deny == "1024"
+        let .Ok(clear) = q[0].try_recv() else { assert false; return }
+        let second = clear.previous_channel().get()?
+        assert second.name == .Some("new") && second.permission_overwrites.get(0)?.deny == "1024"
+        let .Ok(remove) = q[0].try_recv() else { assert false; return }
+        let last = remove.previous_channel().get()?
+        assert last.guild_id.get()?.value == 3 && last.permission_overwrites.is_empty()
+    }
+}
+
+test "queued partial thread updates and archival keep the active thread after reopening and deletion" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: 1, cache_types: .Some([.Thread]) })
+        defer b.close()
+        let s = started()
+        cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":3,"threads":[{"id":4,"type":11,"parent_id":2,
+            "name":"old","thread_metadata":{"archived":false,"archive_timestamp":"2026-10-30T12:00:00Z","auto_archive_duration":60}}]}"# })
+        assert queue_frame(b, mut s, r#"{"op":0,"s":2,"t":"THREAD_UPDATE","d":{"id":4,"name":"new"}}"#).is_none()
+        assert queue_frame(b, mut s, r#"{"op":0,"s":3,"t":"THREAD_UPDATE","d":{"id":4,"thread_metadata":{"archived":true}}}"#).is_none()
+        assert b.cached_channel(Id { value: 4 }).is_none()
+        cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":4,"guild_id":3,"type":11,"parent_id":2,"name":"reopened"}"# })
+        assert queue_frame(b, mut s, r#"{"op":0,"s":4,"t":"THREAD_DELETE","d":{"id":4,"guild_id":3,"type":11,"parent_id":2}}"#).is_none()
+        assert b.cached_channel(Id { value: 4 }).is_none()
+        let q = b.events.view_linear()
+        let .Ok(rename) = q[0].try_recv() else { assert false; return }
+        assert rename.previous_channel().get()?.name == .Some("old")
+        let .Ok(archive) = q[0].try_recv() else { assert false; return }
+        let active = archive.previous_channel().get()?
+        assert active.name == .Some("new") && !active.thread_metadata.get()?.archived
+        assert active.guild_id.get()?.value == 3 && active.parent_id.get()?.value == 2
+        let .Ok(remove) = q[0].try_recv() else { assert false; return }
+        assert remove.previous_channel().get()?.name == .Some("reopened")
+    }
+}
+
+test "rejected thread changes and channel deletes leave no previous record" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 4 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":3,"channels":[{"id":2,"type":0}],
+        "threads":[{"id":4,"type":11,"parent_id":2,"name":"original"}]}"# })
+    for e in [
+        Event { shard: 1, name: "CHANNEL_DELETE", json: r#"{"id":2,"guild_id":3}"# },
+        Event { shard: 0, name: "CHANNEL_DELETE", json: r#"{"id":2,"guild_id":8}"# },
+        Event { shard: 0, name: "CHANNEL_DELETE", json: r#"{"id":4}"# },
+        Event { shard: 0, name: "CHANNEL_UPDATE", json: r#"{"id":4,"guild_id":3,"type":0}"# },
+        Event { shard: 0, name: "THREAD_DELETE", json: r#"{"id":2}"# },
+        Event { shard: 0, name: "THREAD_DELETE", json: r#"{"id":4,"parent_id":8}"# },
+        Event { shard: 1, name: "THREAD_DELETE", json: r#"{"id":4,"guild_id":3}"# },
+        Event { shard: 1, name: "THREAD_UPDATE", json: r#"{"id":4,"guild_id":3,"name":"other"}"# },
+        Event { shard: 0, name: "THREAD_UPDATE", json: r#"{"id":4,"guild_id":8,"thread_metadata":{"archived":true}}"# },
+        Event { shard: 0, name: "THREAD_UPDATE", json: r#"{"id":4,"parent_id":null}"# },
+        Event { shard: 0, name: "THREAD_UPDATE", json: r#"{"id":4,"name":42}"# },
+    ] {
+        let change = e.clone()
+        cache_dispatch(b, mut change)
+        assert change.previous.is_none()
+        assert b.cached_channel(Id { value: 2 }).is_some()
+        assert b.cached_channel(Id { value: 4 }).get()?.name == .Some("original")
+    }
+    let remove = Event { shard: 0, name: "CHANNEL_DELETE", json: r#"{"id":2,"guild_id":3}"# }
+    cache_dispatch(b, mut remove)
+    assert remove.previous_channel().get()?.id.value == 2 && b.cached_channel(Id { value: 4 }).is_none()
+}
+
+test "channel updates never expose another guild or shard" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    for e in [
+        Event { shard: 1, name: "CHANNEL_UPDATE", json: r#"{"id":2,"guild_id":3,"type":0}"# },
+        Event { shard: 0, name: "CHANNEL_UPDATE", json: r#"{"id":2,"guild_id":8,"type":0}"# },
+    ] {
+        cache_event(b, Event { shard: 0, name: "CHANNEL_CREATE", json: r#"{"id":2,"guild_id":3,"type":0}"# })
+        let change = e.clone()
+        cache_dispatch(b, mut change)
+        assert change.previous.is_none()
+    }
+}
+
+test "a guild deletion event for a channel cannot expose a DM on the same shard" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    let create = Event { shard: 0, name: "CHANNEL_CREATE", json: r#"{"id":2,"type":1,"recipients":[{"id":8}]}"# }
+    cache_event(b, create)
+    cache_dispatch(b, mut create)
+    assert create.previous.is_none()
+    let other = Event { shard: 0, name: "CHANNEL_DELETE", json: r#"{"id":2,"guild_id":3}"# }
+    cache_dispatch(b, mut other)
+    assert other.previous.is_none()
+    let update = Event { shard: 0, name: "CHANNEL_UPDATE", json: r#"{"id":2,"type":1}"# }
+    cache_dispatch(b, mut update)
+    assert update.previous_channel().get()?.recipients.get(0)?.id.value == 8
+    update.name = "CHANNEL_CREATE"
+    assert update.previous_channel().is_none()
+}
+
+test "a foreign shard cannot remove a thread when the parent is uncached" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1, cache_types: .Some([.Thread]) })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":4,"guild_id":3,"type":11,"parent_id":2}"# })
+    let remove = Event { shard: 1, name: "CHANNEL_DELETE", json: r#"{"id":2,"guild_id":3}"# }
+    cache_dispatch(b, mut remove)
+    assert remove.previous.is_none() && b.cached_channel(Id { value: 4 }).is_some()
+}
+
+test "disabled, evicted and excluded channels and threads have no previous value" {
+    for limit in [0u64, 1] {
+        for kind in [CacheType.Channel, CacheType.Thread] {
+            let b = Bot.new("test", Options { intents: 0, cache_limit: limit, cache_types: .Some([kind]) })
+            defer b.close()
+            let channel = Event { shard: 0, name: "CHANNEL_UPDATE", json: r#"{"id":2,"type":0,"guild_id":3}"# }
+            let thread = Event { shard: 0, name: "THREAD_UPDATE", json: r#"{"id":4,"type":11,"guild_id":3,"parent_id":2}"# }
+            cache_dispatch(b, mut channel)
+            cache_dispatch(b, mut thread)
+            assert channel.previous_channel().is_none() && thread.previous_channel().is_none()
+            assert b.cached_channel(Id { value: 2 }).is_some() == (limit > 0 && kind == .Channel)
+            assert b.cached_channel(Id { value: 4 }).is_some() == (limit > 0 && kind == .Thread)
+            cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":8,"channels":[{"id":9,"type":0}],"threads":[{"id":10,"type":11}]}"# })
+            let archive = Event { shard: 0, name: "THREAD_UPDATE", json: r#"{"id":4,"thread_metadata":{"archived":true}}"# }
+            let remove = Event { shard: 0, name: "CHANNEL_DELETE", json: r#"{"id":2}"# }
+            cache_dispatch(b, mut archive)
+            cache_dispatch(b, mut remove)
+            assert archive.previous_channel().is_none() && remove.previous_channel().is_none()
+        }
+    }
+}
