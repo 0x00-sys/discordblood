@@ -1,0 +1,117 @@
+namespace discordblood
+
+test "a fresh retry cannot resume or rejoin an old DAVE gateway with identical secrets" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let .Some(old) = b.voice_reconnect(guild) else { assert false; return }
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let (conn, peer) = fake_voice_gateway(deadline, [])?
+        defer peer.close_before(deadline)
+        let pending: Option<http.WsConn> = .Some(move conn)
+        defer { if move pending is .Some(unused) { unused.abort() } }
+        let g = open_dave_gateway<ParticipantSpy>(old.credentials, { _, _ => .Some(ParticipantSpy {}) },
+            VoiceSinks.new(), { url => reconnect_socket(mut pending, url) })?
+        defer g.close()
+        assert old.wait_until(0) && reconnect_matches(old, g.gateway)
+        b.request_voice_leave(guild)?
+        b.requests.with { mut q =>
+            let .Some(leave) = next_query(q, Session.new(1, 2, 0), 0) else { assert false; return }
+            assert leave.kind is .VoiceLeave(_)
+            query_sent(mut q, leave, 0)
+        }
+        assert joined_voice(b)? == guild
+        let .Some(fresh) = b.voice_reconnect(guild) else { assert false; return }
+        assert !old.wait_until(0) && fresh.wait_until(0)
+        let _ = voice_closed(mut g.gateway.recovery, .Some(4015), 0)
+        let replayed = false
+        assert (try fresh.resume_dave(mut g, { _ => replayed = true })) is .Err(err) && err.reason == "voice gateway changed"
+        assert !replayed && g.recovery() == .Some(.Resume) && g.gateway.conn.is_some()
+        let _ = voice_closed(mut g.gateway.recovery, .Some(4006), 0)
+        assert !fresh.request_dave_rejoin(mut g)? && !g.request_rejoin(b)?
+        assert g.recovery() == .Some(.Rejoin)
+        b.requests.with { mut q => assert q.pending.is_empty() }
+        let current = expired_voice()
+        defer current.close()
+        current.issuance = fresh.credentials.issuance
+        assert !old.request_rejoin(mut current)? && fresh.request_rejoin(mut current)?
+        assert current.recovery() == .Some(.Stop) && !fresh.wait_until(0)
+    }
+}
+
+test "a stale gateway cannot take a server change or close the new join" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for moving in [false, true] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let guild = joined_voice(b)?
+            let .Some(old) = b.voice_reconnect(guild) else { assert false; return }
+            let previous = expired_voice()
+            previous.issuance = old.credentials.issuance
+            let stale: Option<VoiceGateway> = .Some(move previous)
+            defer { if move stale is .Some(g) { g.close() } }
+            b.request_voice_join(voice_request())?
+            send_voice_request(b, r#"{"op":4,"d":{"guild_id":"4194304","channel_id":"7","self_mute":true,"self_deaf":false}}"#)
+            voice_event(b, Event { shard: 1, name: "VOICE_STATE_UPDATE", sequence: .Some(11),
+                json: r#"{"guild_id":"4194304","channel_id":"7","user_id":"9","session_id":"abc"}"# }, 2)
+            move_server(b, 12, "first")
+            let .Some(c) = b.take_voice_credentials(guild) else { assert false; return }
+            assert c.issuance != old.credentials.issuance && !old.wait_until(0)
+            let live = expired_voice()
+            live.issuance = c.issuance
+            let gateway: Option<VoiceGateway> = .Some(move live)
+            defer { if move gateway is .Some(g) { g.close() } }
+            if moving { request_move(b)?; move_state(b, 13) }
+            move_server(b, 14)
+            let empty: Option<VoiceGateway> = .None
+            defer { if move empty is .Some(g) { g.close() } }
+            assert b.apply_voice_server_update(guild, mut empty).is_none()
+            assert b.apply_voice_move(guild, mut stale).is_none() && stale.is_some()
+            assert b.apply_voice_server_update(guild, mut stale).is_none() && stale.is_some()
+            let .Some(next) = apply_voice_change(b, guild, mut gateway, moving) else { assert false; return }
+            assert gateway.is_none() && next.issuance != c.issuance && next.token.expose() == "second"
+            assert current_voice_attempt(b, next)
+        }
+    }
+}
+
+test "an old session disconnect cannot discard a fresh voice state or a retry" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let g = expired_voice()
+        defer g.close()
+        assert g.request_rejoin(b)?
+        send_voice_request(b, r#"{"op":4,"d":{"guild_id":"4194304","channel_id":"7","self_mute":true,"self_deaf":false}}"#)
+        let left = r#"{"guild_id":"4194304","channel_id":null,"user_id":"9","session_id":"abc"}"#
+        voice_event(b, Event { shard: 1, name: "VOICE_STATE_UPDATE", sequence: .Some(11), json: left.clone() }, 2)
+        move_state(b, 12, 7)
+        move_server(b, 13)
+        let .Some(c) = b.take_voice_credentials(guild) else { assert false; return }
+        voice_event(b, Event { shard: 1, name: "VOICE_STATE_UPDATE", sequence: .Some(14), json: left.clone() }, 2)
+        assert current_voice_attempt(b, c)
+        voice_event(b, Event { shard: 1, name: "VOICE_STATE_UPDATE", sequence: .Some(15), json: left.replace("abc", "moved") }, 2)
+        assert !current_voice_attempt(b, c)
+    }
+}
+
+test "a full queue binds a standalone voice retry to its first join" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENTS_ALL, queue: 1 })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let g = expired_voice()
+        defer g.close()
+        b.request_members(MemberRequest { guild_id: guild, filter: .All })?
+        assert (try g.request_rejoin(b)) is .Err(err) && err.reason == "voice join queue full"
+        b.requests.with { mut q =>
+            let .Some(item) = next_query(q, Session.new(1, 2, 0), 0) else { assert false; return }
+            query_sent(mut q, item, 0)
+        }
+        assert joined_voice(b)? == guild
+        assert !g.request_rejoin(b)? && g.recovery() == .Some(.Rejoin)
+        b.requests.with { mut q => assert q.pending.is_empty() }
+    }
+}
