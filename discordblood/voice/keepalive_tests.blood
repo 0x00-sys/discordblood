@@ -92,3 +92,24 @@ test "voice UDP keepalives ignore a different socket with the same generation an
         assert keepalive_write_failed(mut k, current).is_none()
     }
 }
+
+test "voice driver timer rejects an old session even with the same socket" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let _ = joined_voice(b)?
+        let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move server)
+        std.sys.Net.set_nonblocking(server, true)?
+        let c = udp_resume_connection(b, std.sys.dial_udp(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?)
+        defer c.close()
+        let timer = c.driver_timer()
+        let deadline = timer.tick(mut c, b)?
+        assert timer.tick(mut c, b)? == deadline
+        let packet = std.bytes.Bytes.new()
+        assert std.sys.Net.recv_from(server, mut packet, 8)?.addr.port() == std.sys.Net.local_port(c.socket)?
+        assert packet.len() == 8 && timer.timer.sequence == 1
+        c.generation += 1
+        assert (try timer.tick(mut c, b)) is .Err(e) && e.reason == "voice keepalive belongs to another connection"
+    }
+}
