@@ -1,0 +1,40 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct Prune {
+    pub days: u64,
+    /// Members with any role outside this list are excluded.
+    @std.Json(omit_empty) pub include_roles: Vec<Id> = [],
+}
+
+@derive(std.Json)
+priv struct PruneStart {
+    @std.Json(flatten: true) prune: Prune,
+    compute_prune_count: bool,
+}
+
+@derive(Copy, std.Json)
+priv struct PruneResult<T> { pruned: T }
+
+pub fn Bot.preview_prune(b: Bot, guild: Id, prune: Prune) -> u64 needs { Io } fails { Error } {
+    check_prune_days(prune.days)?
+    let path = "/guilds/$guild/prune"
+    let query = "?days=${prune.days}"
+    for i in 0..prune.include_roles.len() {
+        query.push(if i == 0 { "&include_roles=" } else { "," })
+        query.push("${prune.include_roles[i]}")
+    }
+    b.request(.Get, "$path$query", "GET $path", "")?.decode<PruneResult<u64>>()?.pruned
+}
+
+/// Removes inactive members. Pass false on large servers to skip the count and receive .None.
+pub fn Bot.start_prune(b: Bot, guild: Id, prune: Prune, compute_prune_count: bool = true) -> Option<u64> needs { Io } fails { Error } {
+    check_prune_days(prune.days)?
+    let path = "/guilds/$guild/prune"
+    let body = std.json.encode(PruneStart { prune: prune.clone(), compute_prune_count })
+    b.request(.Post, path, "POST $path", body)?.decode<PruneResult<Option<u64>>>()?.pruned
+}
+
+priv fn check_prune_days(days: u64) fails { Error } {
+    if days < 1 || days > 30 { fail Error { reason: "prune days must be between 1 and 30" } }
+}

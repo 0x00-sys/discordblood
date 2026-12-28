@@ -1,0 +1,23 @@
+namespace discordblood
+
+@derive(Copy, std.Json)
+pub struct WidgetSettings {
+    pub enabled: bool,
+    pub channel_id: Option<Id>,
+}
+
+@derive(Copy, std.Json)
+pub struct WidgetSettingsEdit {
+    @std.Json(omit_empty) pub enabled: Option<bool> = .None,
+    @std.Json(omit_empty) pub channel_id: std.FieldPatch<Id> = .Unchanged,
+}
+
+pub fn Bot.widget_settings(b: Bot, guild: Id) -> WidgetSettings needs { Io } fails { Error } {
+    let path = "/guilds/$guild/widget"
+    b.request(.Get, path, "GET $path", "")?.decode<WidgetSettings>()?
+}
+
+pub fn Bot.edit_widget_settings(b: Bot, guild: Id, edit: WidgetSettingsEdit) -> WidgetSettings needs { Io } fails { Error } {
+    let path = "/guilds/$guild/widget"
+    b.request(.Patch, path, "PATCH $path", std.json.encode(edit))?.decode<WidgetSettings>()?
+}

@@ -1,5 +1,10 @@
 namespace discordblood
 
+priv const MESSAGE_SUPPRESS_EMBEDS: u64 = 1 << 2
+priv const MESSAGE_SUPPRESS_NOTIFICATIONS: u64 = 1 << 12
+priv const MESSAGE_EDIT_FLAGS: u64 = MESSAGE_IS_COMPONENTS_V2 | MESSAGE_SUPPRESS_EMBEDS
+priv const MESSAGE_SEND_FLAGS: u64 = MESSAGE_EDIT_FLAGS | MESSAGE_SUPPRESS_NOTIFICATIONS
+
 @derive(std.Json)
 pub struct AllowedMentions {
     pub parse: Vec<str> = [],
@@ -10,62 +15,206 @@ pub struct AllowedMentions {
     pub replied_user: bool = false,
 }
 
-@derive(std.Json)
 pub struct MessageSend {
-    @std.Json(omit_empty: true)
     pub content: str = "",
-    @std.Json(omit_empty: true)
     pub embeds: Vec<Embed> = [],
-    @std.Json(omit_empty: true)
     pub components: Vec<ActionRow> = [],
+    /// Sets MESSAGE_IS_COMPONENTS_V2. Put action rows in this list too.
+    pub components_v2: Vec<MessageComponent> = [],
     pub tts: bool = false,
-    @std.Json(omit_empty: true)
     pub nonce: Option<str> = .None,
     pub enforce_nonce: bool = false,
-    @std.Json(omit_empty: true)
     pub flags: Option<u64> = .None,
-    @std.Json(omit_empty: true)
     pub sticker_ids: Vec<Id> = [],
-    @std.Json(omit_empty: true)
     pub message_reference: Option<MessageReference> = .None,
-    @std.Json(omit_empty: true)
     pub poll: Option<PollCreate> = .None,
     pub allowed_mentions: AllowedMentions = AllowedMentions {},
 }
 
-@derive(std.Json)
 pub struct MessageEdit {
-    @std.Json(omit_empty: true)
     pub content: Option<str> = .None,
-    @std.Json(omit_empty: true)
     pub embeds: Option<Vec<Embed>> = .None,
     /// Omit to keep the rows. Pass .Some([]) to remove them.
-    @std.Json(omit_empty: true)
     pub components: Option<Vec<ActionRow>> = .None,
-    @std.Json(omit_empty: true)
+    /// Switching to v2 clears legacy content and cannot be reversed.
+    pub components_v2: Option<Vec<MessageComponent>> = .None,
     pub flags: Option<u64> = .None,
     pub allowed_mentions: AllowedMentions = AllowedMentions {},
 }
 
-priv fn check_message_send(data: MessageSend) fails { Error } {
-    if data.embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
-    if data.poll is .Some(poll) { check_poll(poll)? }
-    check_components(data.components)?
+priv fn v2_flags(flags: Option<u64>, layout: bool) -> Option<u64> {
+    if layout { .Some((flags ?? 0) | MESSAGE_IS_COMPONENTS_V2) } else { flags }
 }
 
-priv fn check_message_edit(data: MessageEdit) fails { Error } {
+priv fn is_v2(flags: Option<u64>) -> bool {
+    ((flags ?? 0) & MESSAGE_IS_COMPONENTS_V2) != 0
+}
+
+priv fn check_message_send(data: MessageSend, files: Vec<Upload> = [], interaction: bool = false) fails { Error } {
+    let v2 = !data.components_v2.is_empty() || is_v2(data.flags)
+    if v2 {
+        if !data.content.is_empty() || !data.embeds.is_empty() || !data.sticker_ids.is_empty() || data.poll.is_some() {
+            fail Error { reason: "v2 messages cannot include content, embeds, stickers or a poll" }
+        }
+        let allowed = MESSAGE_SEND_FLAGS
+        if interaction { allowed |= MESSAGE_EPHEMERAL }
+        if data.flags is .Some(flags) && (flags & allowed) != flags { fail Error { reason: "invalid v2 message flags" } }
+        if !data.components_v2.is_empty() {
+            if !data.components.is_empty() { fail Error { reason: "put all rows in components_v2" } }
+            check_layout(data.components_v2, files)?
+            return
+        }
+        if data.components.is_empty() { fail Error { reason: "a v2 message needs components" } }
+    }
+    if data.embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
+    if data.poll is .Some(poll) { check_poll(poll)? }
+    check_components(data.components, v2)?
+}
+
+priv fn check_message_edit(data: MessageEdit, files: Vec<Upload> = [], retained: bool = true) fails { Error } {
+    let v2 = data.components_v2.is_some() || is_v2(data.flags)
+    if v2 {
+        if data.content is .Some(content) && !content.is_empty() { fail Error { reason: "v2 messages cannot include content" } }
+        if data.embeds is .Some(embeds) && !embeds.is_empty() { fail Error { reason: "v2 messages cannot include embeds" } }
+        if data.flags is .Some(flags) && (flags & MESSAGE_EDIT_FLAGS) != flags {
+            fail Error { reason: "invalid v2 edit flags" }
+        }
+        if data.components_v2 is .Some(layout) {
+            if data.components.is_some() { fail Error { reason: "put all rows in components_v2" } }
+            if !layout.is_empty() { check_layout(layout, files, retained)? }
+            return
+        }
+    }
     if data.embeds is .Some(embeds) && embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
-    if data.components is .Some(rows) { check_components(rows)? }
+    if data.components is .Some(rows) { check_components(rows, v2)? }
+}
+
+@derive(std.Json)
+priv struct SendPayload {
+    @std.Json(omit_empty) content: str = "",
+    @std.Json(omit_empty) embeds: Vec<Embed> = [],
+    @std.Json(omit_empty) components: Vec<MessageComponent> = [],
+    tts: bool = false,
+    @std.Json(omit_empty) nonce: Option<str> = .None,
+    enforce_nonce: bool = false,
+    @std.Json(omit_empty) flags: Option<u64> = .None,
+    @std.Json(omit_empty) sticker_ids: Vec<Id> = [],
+    @std.Json(omit_empty) message_reference: Option<MessageReference> = .None,
+    @std.Json(omit_empty) poll: Option<PollCreate> = .None,
+    allowed_mentions: AllowedMentions = AllowedMentions {},
+}
+
+priv fn message_components(rows: Vec<ActionRow>, layout: Vec<MessageComponent>) -> Vec<MessageComponent> {
+    if !layout.is_empty() { return layout.clone() }
+    let items: Vec<MessageComponent> = []
+    for row in rows { items.push(.Row(row.clone())) }
+    items
+}
+
+priv fn send_payload(data: MessageSend) -> SendPayload {
+    SendPayload {
+        content: data.content.clone(), embeds: data.embeds.clone(), components: message_components(data.components, data.components_v2),
+        tts: data.tts, nonce: data.nonce.clone(), enforce_nonce: data.enforce_nonce,
+        flags: v2_flags(data.flags, !data.components_v2.is_empty()), sticker_ids: data.sticker_ids.clone(),
+        message_reference: data.message_reference.clone(), poll: data.poll.clone(), allowed_mentions: data.allowed_mentions.clone(),
+    }
+}
+
+priv fn legacy_rows(items: Vec<MessageComponent>, at: u64) -> Vec<ActionRow> fails { std.json.Bad } {
+    let rows: Vec<ActionRow> = []
+    for item in items {
+        let .Row(row) = item else { fail std.json.Bad { at, expected: "action row", found: .OpenList } }
+        rows.push(row.clone())
+    }
+    rows
+}
+
+impl std.Json for MessageSend {
+    fn to_json(data: Self, mut out: [u8], mut at: u64) {
+        std.Json.to_json(send_payload(data), mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let data: SendPayload = std.Json.from_json_at(bytes, mut at, depth)?
+        let message = MessageSend {
+            content: data.content, embeds: data.embeds, tts: data.tts, nonce: data.nonce,
+            enforce_nonce: data.enforce_nonce, flags: data.flags, sticker_ids: data.sticker_ids,
+            message_reference: data.message_reference, poll: data.poll, allowed_mentions: data.allowed_mentions,
+        }
+        if is_v2(data.flags) { message.components_v2 = data.components }
+        else { message.components = legacy_rows(data.components, at)? }
+        message
+    }
+
+    fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "message", found: .Missing } }
+}
+
+@derive(std.Json)
+priv struct EditPayload {
+    @std.Json(omit_empty) content: Option<Option<str>> = .None,
+    @std.Json(omit_empty) embeds: Option<Option<Vec<Embed>>> = .None,
+    @std.Json(omit_empty) components: Option<Vec<MessageComponent>> = .None,
+    @std.Json(omit_empty) flags: Option<u64> = .None,
+    allowed_mentions: AllowedMentions = AllowedMentions {},
+    @std.Json(omit_empty) sticker_ids: Option<Vec<Id>> = .None,
+    @std.Json(omit_empty) poll: Option<Option<PollCreate>> = .None,
+}
+
+priv fn edit_payload(edit: MessageEdit, webhook: bool = false) -> EditPayload {
+    let payload = EditPayload {
+        flags: v2_flags(edit.flags, edit.components_v2.is_some()), allowed_mentions: edit.allowed_mentions.clone(),
+    }
+    if edit.components_v2.is_some() { payload.components = edit.components_v2.clone() }
+    else if edit.components is .Some(rows) { payload.components = .Some(message_components(rows, [])) }
+    if is_v2(payload.flags) {
+        payload.content = .Some(.None)
+        payload.poll = .Some(.None)
+        if webhook { payload.embeds = .Some(.None) }
+        else {
+            payload.embeds = .Some(.Some([]))
+            payload.sticker_ids = .Some([])
+        }
+    } else {
+        if edit.content.is_some() { payload.content = .Some(edit.content.clone()) }
+        if edit.embeds.is_some() { payload.embeds = .Some(edit.embeds.clone()) }
+    }
+    payload
+}
+
+impl std.Json for MessageEdit {
+    fn to_json(data: Self, mut out: [u8], mut at: u64) {
+        std.Json.to_json(edit_payload(data), mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let data: EditPayload = std.Json.from_json_at(bytes, mut at, depth)?
+        let edit = MessageEdit { flags: data.flags, allowed_mentions: data.allowed_mentions }
+        if data.content is .Some(value) { edit.content = value.clone() }
+        if data.embeds is .Some(value) { edit.embeds = value.clone() }
+        if is_v2(data.flags) { edit.components_v2 = data.components }
+        else if data.components is .Some(items) { edit.components = .Some(legacy_rows(items, at)?) }
+        edit
+    }
+
+    fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "message edit", found: .Missing } }
 }
 
 pub fn Bot.create_message(b: Bot, channel: Id, data: MessageSend) -> Message needs { Io } fails { Error } {
     check_message_send(data)?
     let path = "/channels/$channel/messages"
-    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<Message>()?
+    b.request(.Post, path, "POST $path", std.json.encode(send_payload(data)))?.decode<Message>()?
 }
 
 pub fn Bot.edit_message(b: Bot, channel: Id, message: Id, data: MessageEdit) -> Message needs { Io } fails { Error } {
     check_message_edit(data)?
     let path = "/channels/$channel/messages"
-    b.request(.Patch, "$path/$message", "PATCH $path/:id", std.json.encode(data))?.decode<Message>()?
+    b.request(.Patch, "$path/$message", "PATCH $path/:id", std.json.encode(edit_payload(data)))?.decode<Message>()?
 }

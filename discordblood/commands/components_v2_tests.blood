@@ -1,0 +1,274 @@
+namespace discordblood
+
+priv fn v2_text(content: str) -> MessageComponent {
+    .Text(TextDisplay { content: content.clone() })
+}
+
+priv fn v2_menu() -> MessageComponent {
+    .Overflow(OverflowMenu { groups: [
+        OverflowMenuGroup { label: .Some("Manage"), components: [
+            MenuActionItem { label: "Delete", style: MENU_DANGER, custom_id: "delete", id: .Some(8) },
+        ] },
+        OverflowMenuGroup { components: [
+            MenuActionItem { label: "Help", style: MENU_LINK, url: "https://example.com" },
+        ] },
+    ] })
+}
+
+test "v2 channel messages encode nested layouts and reset legacy fields on conversion" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let response = r#"{"channel_id":"3","id":"4","flags":32768,"components":[{"type":99,"future":true}]}"#
+        http.ClientStubCtrl.on_post("/api/v10/channels/3/messages", 200, response)
+        http.ClientStubCtrl.on_patch("/api/v10/channels/3/messages/4", 200, response)
+        let data = MessageSend { components_v2: [.Container(Container {
+            id: .Some(1), accent_color: .Some(0), spoiler: true, components: [
+                .Section(Section {
+                    components: [TextDisplay { content: "Hi \"there\"" }],
+                    accessory: .Thumbnail(Thumbnail { size: 4, media: UnfurledMediaItem { url: "https://example.com/a.png" } }),
+                }),
+                .Separator(Separator { divider: false, spacing: 2 }),
+                .Collapsible(Collapsible { items: [
+                    CollapsibleItem { label: "News", expanded: true, components: [v2_text("@everyone")] },
+                ] }),
+            ],
+        })], flags: .Some(4096) }
+        let m = b.create_message(Id { value: 3 }, data)?
+        assert m.flags == MESSAGE_IS_COMPONENTS_V2
+        let unknown = std.json.decode<Vec<MessageComponent>>(m.components)?
+        assert std.json.encode(unknown) == m.components
+        assert (try check_layout(unknown)).is_err()
+        let edit = MessageEdit { components_v2: .Some([v2_text("New")]), flags: .Some(4) }
+        let _ = b.edit_message(m.channel_id, m.id, edit)?
+        let sent = http.ClientStubCtrl.requests()
+        let .Json { data: body } = sent[0].body else { assert false; return }
+        assert body == r#"{"components":[{"type":17,"id":1,"components":[{"type":9,"components":[{"type":10,"content":"Hi \"there\""}],"accessory":{"type":11,"media":{"url":"https://example.com/a.png"},"spoiler":false,"size":4}},{"type":14,"divider":false,"spacing":2},{"type":24,"items":[{"label":"News","expanded":true,"components":[{"type":10,"content":"@everyone"}]}]}],"accent_color":0,"spoiler":true}],"tts":false,"enforce_nonce":false,"flags":36864,"allowed_mentions":{"parse":[],"replied_user":false}}"#
+        assert std.json.encode(std.json.decode<MessageSend>(body)?) == body
+        assert sent[1].body == .Json { data: r#"{"content":null,"embeds":[],"components":[{"type":10,"content":"New"}],"flags":32772,"allowed_mentions":{"parse":[],"replied_user":false},"sticker_ids":[],"poll":null}"# }
+        assert std.json.encode(std.json.decode<MessageEdit>(std.json.encode(edit))?) == std.json.encode(edit)
+    }
+}
+
+test "v2 interaction replies preserve visibility and edits use webhook resets" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        let path = "/api/v10/webhooks/22/fake.token"
+        let message = r#"{"channel_id":"3","id":"4"}"#
+        http.ClientStubCtrl.on_post("/api/v10/interactions/11/fake.token/callback", 204, "")
+        http.ClientStubCtrl.on_post(path, 200, message)
+        http.ClientStubCtrl.on_patch("$path/messages/@original", 200, message)
+        http.ClientStubCtrl.on_patch("$path/messages/4", 200, message)
+        let data = MessageSend { flags: .Some(MESSAGE_EPHEMERAL), components_v2: [v2_text("Hi")] }
+        let edit = MessageEdit { components_v2: .Some([v2_text("Bye")]) }
+        b.respond(i, data)?
+        let sent = b.create_followup(i, data)?
+        let _ = b.edit_original_response(i, edit)?
+        let _ = b.edit_followup(i, sent.id, edit)?
+        i.kind = 3
+        b.update_component_message(i, edit)?
+        let seen = http.ClientStubCtrl.requests()
+        let create = r#"{"allowed_mentions":{"parse":[],"replied_user":false},"components":[{"type":10,"content":"Hi"}],"flags":32832}"#
+        let update = r#"{"content":null,"embeds":null,"components":[{"type":10,"content":"Bye"}],"flags":32768,"allowed_mentions":{"parse":[],"replied_user":false},"poll":null}"#
+        for request in seen { assert request.headers.get("authorization").is_none() }
+        assert seen[0].body == .Json { data: "{\"type\":4,\"data\":$create}" }
+        assert seen[1].body == .Json { data: create }
+        assert seen[2].body == .Json { data: update.clone() }
+        assert seen[3].body == .Json { data: update.clone() }
+        assert seen[4].body == .Json { data: "{\"type\":7,\"data\":$update}" }
+    }
+}
+
+test "v2 webhook sends and edits enable components and preserve valid flags" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let token = std.Redacted.new("fake.token")
+        let path = "/api/v10/webhooks/20/fake.token"
+        let reply = r#"{"id":"40","channel_id":"30"}"#
+        http.ClientStubCtrl.on(.Post, .Target { target: "$path?thread_id=30&wait=true&with_components=true" }, 200, reply)
+        http.ClientStubCtrl.on(.Patch, .Target { target: "$path/messages/40?with_components=true" }, 200, reply)
+        let options = WebhookExecuteOptions { wait: true, thread_id: .Some(Id { value: 30 }) }
+        let data = MessageSend { components_v2: [v2_text("Note")], flags: .Some(MESSAGE_IS_COMPONENTS_V2 | 4096) }
+        let id = Id { value: 20 }
+        assert b.execute_webhook(id, token, data, options)?.is_some()
+        let edit = MessageEdit { flags: .Some(MESSAGE_IS_COMPONENTS_V2 | 4), components_v2: .Some([v2_text("Done")]) }
+        let _ = b.edit_webhook_message(id, token, Id { value: 40 }, edit)?
+        let seen = http.ClientStubCtrl.requests()
+        for request in seen { assert request.headers.get("authorization").is_none() }
+        assert seen[0].body == .Json { data: r#"{"components":[{"type":10,"content":"Note"}],"tts":false,"flags":36864,"allowed_mentions":{"parse":[],"replied_user":false}}"# }
+        assert seen[1].body == .Json { data: r#"{"content":null,"embeds":null,"components":[{"type":10,"content":"Done"}],"flags":32772,"allowed_mentions":{"parse":[],"replied_user":false},"poll":null}"# }
+    }
+}
+
+test "v2 uploads bind file and media references to new or retained attachments" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let reply = r#"{"id":"4","channel_id":"3"}"#
+        http.ClientStubCtrl.on_post("/api/v10/channels/3/messages", 200, reply)
+        http.ClientStubCtrl.on_patch("/api/v10/channels/3/messages/4", 200, reply)
+        let files: Vec<Upload> = [Upload { filename: "image.png", data: [97] }]
+        let image = UnfurledMediaItem { url: "attachment://image.png" }
+        let data = MessageSend { components_v2: [
+            .Gallery(MediaGallery { items: [MediaGalleryItem { media: image.clone(), description: .Some("Photo"), spoiler: true }] }),
+            .File(FileComponent { file: image }),
+        ] }
+        let m = b.create_message_with_files(Id { value: 3 }, data, files)?
+        let edit = MessageEdit { components_v2: .Some([.File(FileComponent { file: UnfurledMediaItem { url: "attachment://old.txt" } })]) }
+        assert (try b.create_message(m.channel_id, data)).is_err()
+        assert (try b.edit_message_with_files(m.channel_id, m.id, edit, [], files)).is_err()
+        let _ = b.edit_message_with_files(m.channel_id, m.id, edit, [Id { value: 55 }], files)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        let .Bytes { data: first } = seen[0].body else { assert false; return }
+        let .Bytes { data: second } = seen[1].body else { assert false; return }
+        let post = std.text.from_utf8(first)?
+        assert post.contains(r#""components":[{"type":12,"items":[{"media":{"url":"attachment://image.png"},"description":"Photo","spoiler":true}]},{"type":13,"file":{"url":"attachment://image.png"},"spoiler":false}]"#)
+        assert post.contains(r#""flags":32768"#)
+        let patch = std.text.from_utf8(second)?
+        assert patch.contains(r#""content":null,"embeds":[],"components":[{"type":13,"file":{"url":"attachment://old.txt"},"spoiler":false}],"flags":32768"#)
+        assert patch.contains(r#""attachments":[{"id":"55"},{"id":"0","filename":"image.png"}]"#)
+    }
+}
+
+test "v2 counts rows, actions, section accessories and descendants across the message" {
+    let link = Button { style: BUTTON_LINK, label: "Read", url: "https://example.com", id: .Some(0) }
+    let full = ActionRow { components: .Buttons(Vec.filled(5, link.clone())) }
+    check_message_send(MessageSend { components: Vec.filled(6, full.clone()), flags: .Some(MESSAGE_IS_COMPONENTS_V2) })?
+    assert (try check_components(Vec.filled(6, full.clone()))).is_err()
+    let items = Vec.filled(6, MessageComponent.Row(full))
+    items.push(.Container(Container { components: [.Section(Section {
+        components: [TextDisplay { content: "Hi" }], accessory: .Button(link.clone()),
+    })] }))
+    check_layout(items)?
+    items.push(v2_text("extra"))
+    assert (try check_layout(items)).is_err()
+    let mixed = MessageComponent.OverflowRow(OverflowRow { components: [.Button(link), v2_menu()] })
+    let wire = std.json.encode(mixed)
+    assert wire.contains(r#""type":25,"groups":[{"label":"Manage","components":[{"type":26,"id":8"#)
+    assert std.json.encode(std.json.decode<MessageComponent>(wire)?) == wire
+    let children = Vec.filled(34, v2_text("a"))
+    children.push(mixed)
+    let group = MessageComponent.Collapsible(Collapsible { items: [CollapsibleItem { label: "More", components: children }] })
+    check_layout([group.clone()])?
+    assert (try check_layout([group, v2_text("extra")])).is_err()
+}
+
+test "v2 text length and component identifiers are shared across nested layouts" {
+    let text = std.text.repeat("é", 3999)
+    let section = MessageComponent.Section(Section {
+        components: [TextDisplay { content: "é", id: .Some(2) }], accessory: v2_menu(),
+    })
+    let box = MessageComponent.Container(Container { components: [section] })
+    check_layout([box.clone(), v2_text(text)])?
+    assert (try check_layout([box.clone(), v2_text("$text!")])).is_err()
+    let ids: Vec<u64> = [2, 8, 2147483648]
+    for id in ids {
+        assert (try check_layout([box.clone(), .Separator(Separator { id: .Some(id) })])).is_err()
+    }
+    let row = ActionRow { components: .Select(SelectMenu { kind: SELECT_USER, custom_id: "delete" }) }
+    assert (try check_layout([box, .Row(row)])).is_err()
+}
+
+test "v2 rejects invalid placements, component types and media limits" {
+    let child = MessageComponent.Container(Container { components: [v2_text("ok")] })
+    let group = MessageComponent.Collapsible(Collapsible { items: [CollapsibleItem { label: "Open", components: [v2_text("ok")] }] })
+    let media = UnfurledMediaItem { url: "https://example.com/image.jpg" }
+    let image = MediaGalleryItem { media: media.clone() }
+    let action = MenuActionItem { label: "Read", style: MENU_LINK, url: "https://example.com" }
+    let invalid: Vec<MessageComponent> = [
+        v2_text(""), .Text(TextDisplay { kind: 1, content: "wrong" }),
+        .Container(Container { components: [] }),
+        .Container(Container { components: [child] }),
+        .Container(Container { components: [v2_text("Hi")], accent_color: .Some(0x1000000) }),
+        .Collapsible(Collapsible { items: [CollapsibleItem { label: "More", components: [group] }] }),
+        .Collapsible(Collapsible { items: [CollapsibleItem { label: "Empty", components: [] }] }),
+        .Collapsible(Collapsible { items: [] }),
+        .Separator(Separator { spacing: 0 }), .File(FileComponent { file: media.clone() }),
+        .Thumbnail(Thumbnail { media: media.clone() }),
+        .Section(Section { components: [TextDisplay { content: "x" }], accessory: v2_text("bad") }),
+        .Section(Section { components: [], accessory: v2_menu() }),
+        .Section(Section { components: Vec.filled(4, TextDisplay { content: "x" }), accessory: v2_menu() }),
+        .Section(Section { components: [TextDisplay { content: "x" }], accessory: .Thumbnail(Thumbnail { media: media.clone(), size: 5 }) }),
+        .Gallery(MediaGallery { items: [] }), .Gallery(MediaGallery { items: Vec.filled(11, image) }),
+        .Gallery(MediaGallery { items: [MediaGalleryItem { media, description: .Some(std.text.repeat("é", 1025)) }] }),
+        v2_menu(), .OverflowRow(OverflowRow { components: [v2_text("not an action")] }),
+        .OverflowRow(OverflowRow { components: [.Overflow(OverflowMenu { groups: [
+            OverflowMenuGroup { components: Vec.filled(8, action.clone()) }, OverflowMenuGroup { components: [action] },
+        ] })] }),
+        .OverflowRow(OverflowRow { components: [.Overflow(OverflowMenu { groups: [
+            OverflowMenuGroup { components: [MenuActionItem { label: "Missing ID" }] },
+        ] })] }),
+    ]
+    for item in invalid { assert (try check_layout([item.clone()])).is_err() }
+}
+
+test "v2 conflicts stop before requests on every message route" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        i.kind = 3
+        let token = std.Redacted.new("fake.token")
+        let row = ActionRow { components: .Buttons([Button { label: "Go", custom_id: "go" }]) }
+        let files: Vec<Upload> = [Upload { filename: "image.png", data: [97] }]
+        for data in [
+            MessageSend { components_v2: [v2_text("hi")], content: "conflict" },
+            MessageSend { components_v2: [v2_text("hi")], embeds: [Embed { title: "title" }] },
+            MessageSend { components_v2: [v2_text("hi")], poll: .Some(example_poll()) },
+            MessageSend { components_v2: [v2_text("hi")], sticker_ids: [i.id] },
+            MessageSend { components_v2: [v2_text("hi")], components: [row.clone()] },
+            MessageSend { flags: .Some(MESSAGE_IS_COMPONENTS_V2), content: "conflict", components: [row.clone()] },
+            MessageSend { flags: .Some(MESSAGE_IS_COMPONENTS_V2) },
+            MessageSend { components_v2: [v2_text("hi")], flags: .Some(8192) },
+        ] {
+            assert (try b.create_message(i.id, data)).is_err()
+            assert (try b.create_message_with_files(i.id, data, files)).is_err()
+            assert (try b.respond(i, data)).is_err()
+            assert (try b.create_followup(i, data)).is_err()
+            assert (try b.execute_webhook(i.id, token, data)).is_err()
+        }
+        for edit in [
+            MessageEdit { components_v2: .Some([v2_text("hi")]), content: .Some("conflict") },
+            MessageEdit { components_v2: .Some([v2_text("hi")]), embeds: .Some([Embed {}]) },
+            MessageEdit { components_v2: .Some([v2_text("hi")]), components: .Some([row]) },
+            MessageEdit { components_v2: .Some([v2_text("hi")]), flags: .Some(MESSAGE_EPHEMERAL) },
+            MessageEdit { flags: .Some(MESSAGE_IS_COMPONENTS_V2), content: .Some("conflict") },
+        ] {
+            assert (try b.edit_message(i.id, i.id, edit)).is_err()
+            assert (try b.edit_message_with_files(i.id, i.id, edit, [], files)).is_err()
+            assert (try b.update_component_message(i, edit)).is_err()
+            assert (try b.edit_original_response(i, edit)).is_err()
+            assert (try b.edit_followup(i, i.id, edit)).is_err()
+            assert (try b.edit_webhook_message(i.id, token, i.id, edit)).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "v2 component updates cannot revert a known v2 message" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let i = read_interaction(r#"{"id":"11","application_id":"22","token":"fake.token","type":3,"message":{"id":"4","channel_id":"3","flags":32836},"data":{"custom_id":"go","component_type":2}}"#)?
+        http.ClientStubCtrl.on_post("/api/v10/interactions/11/fake.token/callback", 204, "")
+        assert (try b.update_component_message(i, MessageEdit { content: .Some("legacy") })).is_err()
+        b.update_component_message(i, MessageEdit { components_v2: .Some([v2_text("Updated")]) })?
+        b.update_component_message(i, MessageEdit { flags: .Some(0) })?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        assert seen[0].body is .Json { data } && data.contains(r#""flags":32772"#)
+        assert seen[1].body is .Json { data } && data.contains(r#""flags":32768"#)
+    }
+}
+
+test "v2 rows keep unknown child types without treating them as buttons" {
+    let wire = r#"{"type":1,"components":[{"type":99,"future":true}]}"#
+    let row = std.json.decode<MessageComponent>(wire)?
+    assert row is .Unknown(_)
+    assert std.json.encode(row) == wire
+    assert (try check_layout([row])).is_err()
+}

@@ -1,0 +1,52 @@
+namespace discordblood
+
+pub const NEW_MEMBER_ACTION_VIEW: u64 = 0
+pub const NEW_MEMBER_ACTION_TALK: u64 = 1
+
+@derive(std.Json)
+pub struct GuildHomeSettings {
+    pub guild_id: Id,
+    pub enabled: bool,
+    pub welcome_message: Option<HomeWelcomeMessage> = .None,
+    pub new_member_actions: Vec<NewMemberAction>,
+    pub resource_channels: Vec<ResourceChannel>,
+}
+
+@derive(std.Json)
+pub struct HomeWelcomeMessage {
+    pub author_ids: Vec<Id>,
+    pub message: str,
+}
+
+@derive(std.Json)
+pub struct NewMemberAction {
+    pub channel_id: Id,
+    pub action_type: u64,
+    pub title: str,
+    pub description: str,
+    pub emoji: Option<HomeEmoji> = .None,
+    pub icon: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct ResourceChannel {
+    pub channel_id: Id,
+    pub title: str,
+    pub description: str,
+    pub emoji: Option<HomeEmoji> = .None,
+    pub icon: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct HomeEmoji {
+    pub id: Option<Id>,
+    pub name: Option<str>,
+    pub animated: bool,
+}
+
+pub fn Bot.guild_home_settings(b: Bot, guild: Id) -> Option<GuildHomeSettings> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/new-member-welcome"
+    let reply = b.request(.Get, path, "GET $path", "")?
+    if reply.body.is_empty() { return .None }
+    .Some(reply.decode<GuildHomeSettings>()?)
+}

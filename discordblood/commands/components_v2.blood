@@ -1,0 +1,367 @@
+namespace discordblood
+
+pub const MESSAGE_IS_COMPONENTS_V2: u64 = 1 << 15
+
+pub enum MessageComponent {
+    Row(ActionRow), OverflowRow(OverflowRow), Section(Section), Text(TextDisplay), Gallery(MediaGallery),
+    File(FileComponent), Separator(Separator), Container(Container), Collapsible(Collapsible),
+    Button(Button), Thumbnail(Thumbnail), Overflow(OverflowMenu), Unknown(std.json.Value),
+}
+
+@derive(std.Json)
+pub struct TextDisplay {
+    @std.Json(rename: "type") pub kind: u64 = 10,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub content: str,
+}
+
+@derive(std.Json)
+pub struct Section {
+    @std.Json(rename: "type") pub kind: u64 = 9,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub components: Vec<TextDisplay>,
+    pub accessory: MessageComponent,
+}
+
+@derive(std.Json)
+pub struct UnfurledMediaItem { pub url: str }
+
+@derive(std.Json)
+pub struct Thumbnail {
+    @std.Json(rename: "type") pub kind: u64 = 11,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub media: UnfurledMediaItem,
+    @std.Json(omit_empty) pub description: Option<str> = .None,
+    pub spoiler: bool = false,
+    pub size: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct MediaGallery {
+    @std.Json(rename: "type") pub kind: u64 = 12,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub items: Vec<MediaGalleryItem>,
+}
+
+@derive(std.Json)
+pub struct MediaGalleryItem {
+    pub media: UnfurledMediaItem,
+    @std.Json(omit_empty) pub description: Option<str> = .None,
+    pub spoiler: bool = false,
+}
+
+@derive(std.Json)
+pub struct FileComponent {
+    @std.Json(rename: "type") pub kind: u64 = 13,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    /// Use attachment:// followed by the uploaded filename.
+    pub file: UnfurledMediaItem,
+    pub spoiler: bool = false,
+}
+
+@derive(Copy, std.Json)
+pub struct Separator {
+    @std.Json(rename: "type") pub kind: u64 = 14,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub divider: bool = true,
+    pub spacing: u64 = 1,
+}
+
+@derive(std.Json)
+pub struct Container {
+    @std.Json(rename: "type") pub kind: u64 = 17,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub components: Vec<MessageComponent>,
+    @std.Json(omit_empty) pub accent_color: Option<u64> = .None,
+    pub spoiler: bool = false,
+}
+
+@derive(std.Json)
+pub struct Collapsible {
+    @std.Json(rename: "type") pub kind: u64 = 24,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub items: Vec<CollapsibleItem>,
+}
+
+@derive(std.Json)
+pub struct CollapsibleItem {
+    pub label: str,
+    @std.Json(omit_empty) pub description: Option<str> = .None,
+    pub expanded: bool = false,
+    pub components: Vec<MessageComponent>,
+}
+
+@derive(std.Json)
+pub struct OverflowRow {
+    @std.Json(rename: "type") pub kind: u64 = 1,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub components: Vec<MessageComponent>,
+}
+
+@derive(std.Json)
+priv struct RowKinds { components: Vec<ComponentKind> }
+
+@derive(std.Json)
+pub struct OverflowMenu {
+    @std.Json(rename: "type") pub kind: u64 = 25,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub groups: Vec<OverflowMenuGroup>,
+}
+
+@derive(std.Json)
+pub struct OverflowMenuGroup {
+    @std.Json(omit_empty) pub label: Option<str> = .None,
+    pub components: Vec<MenuActionItem>,
+}
+
+pub const MENU_DEFAULT: u64 = 1
+pub const MENU_DANGER: u64 = 2
+pub const MENU_LINK: u64 = 3
+
+@derive(std.Json)
+pub struct MenuActionItem {
+    @std.Json(rename: "type") pub kind: u64 = 26,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub label: str,
+    @std.Json(omit_empty) pub custom_id: str = "",
+    pub style: u64 = MENU_DEFAULT,
+    @std.Json(omit_empty) pub description: Option<str> = .None,
+    @std.Json(omit_empty) pub url: str = "",
+    @std.Json(omit_empty) pub emoji: Option<ComponentEmoji> = .None,
+    pub disabled: bool = false,
+}
+
+impl std.Json for MessageComponent {
+    fn to_json(item: Self, mut out: [u8], mut at: u64) {
+        match item {
+            .OverflowRow(v) => std.Json.to_json(v, mut out, mut at),
+            .Row(v) => std.Json.to_json(v, mut out, mut at),
+            .Section(v) => std.Json.to_json(v, mut out, mut at),
+            .Text(v) => std.Json.to_json(v, mut out, mut at),
+            .Thumbnail(v) => std.Json.to_json(v, mut out, mut at),
+            .Gallery(v) => std.Json.to_json(v, mut out, mut at),
+            .File(v) => std.Json.to_json(v, mut out, mut at),
+            .Separator(v) => std.Json.to_json(v, mut out, mut at),
+            .Container(v) => std.Json.to_json(v, mut out, mut at),
+            .Collapsible(v) => std.Json.to_json(v, mut out, mut at),
+            .Button(v) => std.Json.to_json(v, mut out, mut at),
+            .Overflow(v) => std.Json.to_json(v, mut out, mut at),
+            .Unknown(v) => std.Json.to_json(v, mut out, mut at),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let probe = at
+        let tag: ComponentKind = std.Json.from_json_at(bytes, mut probe, depth)?
+        match tag.kind {
+            1 => {
+                probe = at
+                let row: RowKinds = std.Json.from_json_at(bytes, mut probe, depth)?
+                for child in row.components {
+                    if child.kind == 25 { return .OverflowRow(std.Json.from_json_at(bytes, mut at, depth)?) }
+                    if child.kind != 2 && !is_select(child.kind) {
+                        return .Unknown(std.Json.from_json_at(bytes, mut at, depth)?)
+                    }
+                }
+                .Row(std.Json.from_json_at(bytes, mut at, depth)?)
+            },
+            2 => .Button(std.Json.from_json_at(bytes, mut at, depth)?),
+            9 => .Section(std.Json.from_json_at(bytes, mut at, depth)?),
+            10 => .Text(std.Json.from_json_at(bytes, mut at, depth)?),
+            11 => .Thumbnail(std.Json.from_json_at(bytes, mut at, depth)?),
+            12 => .Gallery(std.Json.from_json_at(bytes, mut at, depth)?),
+            13 => .File(std.Json.from_json_at(bytes, mut at, depth)?),
+            14 => .Separator(std.Json.from_json_at(bytes, mut at, depth)?),
+            17 => .Container(std.Json.from_json_at(bytes, mut at, depth)?),
+            24 => .Collapsible(std.Json.from_json_at(bytes, mut at, depth)?),
+            25 => .Overflow(std.Json.from_json_at(bytes, mut at, depth)?),
+            _ => .Unknown(std.Json.from_json_at(bytes, mut at, depth)?),
+        }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "message component", found: .Missing }
+    }
+}
+
+priv struct ComponentCheck {
+    ids: Set<u64> = Set.new(),
+    custom: Set<str> = Set.new(),
+    count: u64 = 0,
+    characters: u64 = 0,
+    uploads: Vec<str> = [],
+    retained: bool = false,
+}
+
+priv fn ComponentCheck.add(mut check: ComponentCheck, kind: u64, expected: u64, id: Option<u64>) fails { Error } {
+    if kind != expected { fail Error { reason: "incorrect message component type" } }
+    check.record(id)?
+}
+
+priv fn ComponentCheck.record(mut check: ComponentCheck, id: Option<u64>) fails { Error } {
+    check.count += 1
+    if check.count > 40 { fail Error { reason: "a message can have at most 40 components" } }
+    check_component_id(mut check.ids, id)?
+}
+
+priv fn check_components(rows: Vec<ActionRow>, v2: bool = false) fails { Error } {
+    if rows.is_empty() { return }
+    if !v2 && rows.len() > 5 { fail Error { reason: "a message can have at most 5 action rows" } }
+    let check = ComponentCheck {}
+    for row in rows { check.row(row)? }
+}
+
+priv fn ComponentCheck.row(mut check: ComponentCheck, row: ActionRow) fails { Error } {
+    check.add(row.kind, 1, row.id)?
+    match row.components {
+        .Buttons(buttons) => {
+            if buttons.is_empty() || buttons.len() > 5 { fail Error { reason: "a button row needs 1 to 5 buttons" } }
+            for button in buttons { check.button(button)? }
+        },
+        .Select(menu) => {
+            check.record(menu.id)?
+            check_custom_id(mut check.custom, menu.custom_id)?
+            check_select(menu)?
+        },
+    }
+}
+
+priv fn ComponentCheck.button(mut check: ComponentCheck, button: Button) fails { Error } {
+    check.add(button.kind, 2, button.id)?
+    check_button(button, mut check.custom)?
+}
+
+priv fn check_layout(items: Vec<MessageComponent>, files: Vec<Upload> = [], retained: bool = false) fails { Error } {
+    let check = ComponentCheck { retained }
+    for file in files { check.uploads.push(file.filename.clone()) }
+    check.layout(items, .Message)?
+}
+
+@derive(Copy)
+priv enum Layout { Message, Container, Collapsible }
+
+priv fn ComponentCheck.layout(mut check: ComponentCheck, items: Vec<MessageComponent>, parent: Layout) fails { Error } {
+    if items.is_empty() { fail Error { reason: "a layout needs at least one component" } }
+    for item in items {
+        match item {
+            .Row(row) => check.row(row)?,
+            .OverflowRow(row) => {
+                check.add(row.kind, 1, row.id)?
+                if row.components.is_empty() || row.components.len() > 5 {
+                    fail Error { reason: "a row needs 1 to 5 buttons or overflow menus" }
+                }
+                for action in row.components { check.action(action)? }
+            },
+            .Text(text) => check.text(text)?,
+            .Section(section) => {
+                check.add(section.kind, 9, section.id)?
+                if section.components.is_empty() || section.components.len() > 3 {
+                    fail Error { reason: "a section needs 1 to 3 text displays" }
+                }
+                for text in section.components { check.text(text)? }
+                if section.accessory is .Thumbnail(image) {
+                    check.add(image.kind, 11, image.id)?
+                    if image.size > 4 { fail Error { reason: "unknown thumbnail size" } }
+                    check.media(image.media, image.description, false)?
+                } else {
+                    check.action(section.accessory)?
+                }
+            },
+            .Gallery(gallery) => {
+                check.add(gallery.kind, 12, gallery.id)?
+                if gallery.items.is_empty() || gallery.items.len() > 10 {
+                    fail Error { reason: "a gallery needs 1 to 10 items" }
+                }
+                for media in gallery.items { check.media(media.media, media.description, false)? }
+            },
+            .File(file) => {
+                check.add(file.kind, 13, file.id)?
+                check.media(file.file, .None, true)?
+            },
+            .Separator(line) => {
+                check.add(line.kind, 14, line.id)?
+                if line.spacing != 1 && line.spacing != 2 { fail Error { reason: "separator spacing must be 1 or 2" } }
+            },
+            .Container(box) => {
+                check.add(box.kind, 17, box.id)?
+                if !(parent is .Message) { fail Error { reason: "containers must be at the top level" } }
+                if box.accent_color is .Some(color) && color > 0xffffff { fail Error { reason: "invalid container color" } }
+                check.layout(box.components, .Container)?
+            },
+            .Collapsible(group) => {
+                check.add(group.kind, 24, group.id)?
+                if parent is .Collapsible { fail Error { reason: "collapsibles cannot be nested" } }
+                if group.items.is_empty() || group.items.len() > 10 { fail Error { reason: "a collapsible needs 1 to 10 items" } }
+                for entry in group.items {
+                    if entry.label.is_empty() || entry.label.char_count() > 100 {
+                        fail Error { reason: "a collapsible label needs 1 to 100 characters" }
+                    }
+                    check_component_description(entry.description)?
+                    check.layout(entry.components, .Collapsible)?
+                }
+            },
+            _ => fail Error { reason: "invalid component in message layout" },
+        }
+    }
+}
+
+priv fn ComponentCheck.text(mut check: ComponentCheck, text: TextDisplay) fails { Error } {
+    check.add(text.kind, 10, text.id)?
+    check.characters += text.content.char_count()
+    if text.content.is_empty() || check.characters > 4000 {
+        fail Error { reason: "text displays must be nonempty and total at most 4000 characters" }
+    }
+}
+
+priv fn ComponentCheck.media(check: ComponentCheck, media: UnfurledMediaItem, description: Option<str>, file: bool) fails { Error } {
+    if description is .Some(alt) && alt.char_count() > 1024 { fail Error { reason: "media description exceeds 1024 characters" } }
+    if media.url.starts_with("attachment://") {
+        let name = media.url.strip_prefix("attachment://") ?? ""
+        if name.trim().is_empty() || (!check.retained && !check.uploads.contains(name)) {
+            fail Error { reason: "component attachment must match an uploaded file" }
+        }
+    } else if file || media.url.trim().is_empty() {
+        fail Error { reason: "media needs a URL and files require attachment://" }
+    }
+}
+
+priv fn check_component_description(description: Option<str>) fails { Error } {
+    if description is .Some(text) && (text.is_empty() || text.char_count() > 100) {
+        fail Error { reason: "a component description needs 1 to 100 characters" }
+    }
+}
+
+priv fn ComponentCheck.action(mut check: ComponentCheck, item: MessageComponent) fails { Error } {
+    if item is .Button(button) { check.button(button)?; return }
+    let .Overflow(menu) = item else { fail Error { reason: "expected a button or overflow menu" } }
+    check.add(menu.kind, 25, menu.id)?
+    if menu.groups.is_empty() || menu.groups.len() > 8 { fail Error { reason: "an overflow menu needs 1 to 8 groups" } }
+    let count: u64 = 0
+    for group in menu.groups {
+        if group.label is .Some(label) && (label.is_empty() || label.char_count() > 80) {
+            fail Error { reason: "a menu group label needs 1 to 80 characters" }
+        }
+        count += group.components.len()
+        if group.components.is_empty() || count > 8 { fail Error { reason: "each group needs an action and the menu allows 8 total" } }
+        for action in group.components {
+            check.add(action.kind, 26, action.id)?
+            if action.label.is_empty() || action.label.char_count() > 80 { fail Error { reason: "an action label needs 1 to 80 characters" } }
+            check_component_description(action.description)?
+            check_component_emoji(action.emoji)?
+            if action.style == MENU_LINK {
+                if action.url.is_empty() || action.url.char_count() > 512 || !action.custom_id.is_empty() {
+                    fail Error { reason: "a link action needs a URL of up to 512 characters and no custom ID" }
+                }
+            } else {
+                if (action.style != MENU_DEFAULT && action.style != MENU_DANGER) || !action.url.is_empty() {
+                    fail Error { reason: "invalid action style or URL" }
+                }
+                check_custom_id(mut check.custom, action.custom_id)?
+            }
+        }
+    }
+}

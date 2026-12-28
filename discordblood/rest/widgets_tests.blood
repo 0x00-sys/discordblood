@@ -1,0 +1,69 @@
+namespace discordblood
+
+test "guild widgets keep partial channels, anonymized members and optional voice state" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/widget.json", 200, r#"{
+            "id":"10","name":"Club","instant_invite":"https://discord.gg/club","presence_count":150,
+            "channels":[{"id":"20","name":"Voice","position":2}],
+            "members":[
+                {"id":"0","username":"Sam","discriminator":"0000","avatar":null,"status":"online",
+                 "avatar_url":"https://cdn.discordapp.com/widget-avatars/a","activity":{"name":"Game"},
+                 "deaf":true,"mute":false,"self_deaf":false,"self_mute":true,"suppress":false,"channel_id":"20"},
+                {"id":"1","username":"Alex","discriminator":"0000","avatar":null,"status":"future",
+                 "avatar_url":"https://cdn.discordapp.com/widget-avatars/b"}
+            ]
+        }"#)
+        let widget = b.guild_widget(Id { value: 10 })?
+        assert widget.id.value == 10 && widget.name == "Club" && widget.instant_invite == .Some("https://discord.gg/club")
+        assert widget.channels.len() == 1
+        let channel = widget.channels[0]
+        assert channel.id.value == 20 && channel.name == "Voice" && channel.position == 2
+        assert widget.presence_count == 150 && widget.members.len() == 2
+        let member = widget.members[0]
+        assert member.id == "0" && member.username == "Sam" && member.discriminator == "0000" && member.avatar.is_none()
+        assert member.status == "online" && member.avatar_url == "https://cdn.discordapp.com/widget-avatars/a"
+        assert member.activity is .Some(activity) && activity.name == "Game"
+        assert member.channel_id == .Some(channel.id) && member.deaf == .Some(true) && member.mute == .Some(false)
+        assert member.self_deaf == .Some(false) && member.self_mute == .Some(true) && member.suppress == .Some(false)
+        let other = widget.members[1]
+        assert other.status == "future" && other.activity.is_none() && other.channel_id.is_none()
+        assert other.deaf.is_none() && other.mute.is_none() && other.self_deaf.is_none() && other.self_mute.is_none() && other.suppress.is_none()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1 && seen[0].body.is_empty() && seen[0].headers.get("authorization") == .Some("Bot test")
+        assert b.limits.with { mut l => l.buckets.contains("GET /guilds/10/widget.json") }
+    }
+}
+
+test "empty guild widgets differ from unreadable replies and disabled widgets" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/widget.json", 200,
+            r#"{"id":"10","name":"Club","instant_invite":null,"channels":[],"members":[],"presence_count":0}"#)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/11/widget.json", 200, "null")
+        http.ClientStubCtrl.on_get("/api/v10/guilds/12/widget.json", 200, "{")
+        http.ClientStubCtrl.on_get("/api/v10/guilds/13/widget.json", 400, r#"{"code":50004,"message":"private"}"#)
+        let widget = b.guild_widget(Id { value: 10 })?
+        assert widget.instant_invite.is_none() && widget.channels.is_empty() && widget.members.is_empty() && widget.presence_count == 0
+        for id in [Id { value: 11 }, Id { value: 12 }] {
+            assert (try b.guild_widget(id)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        }
+        assert (try b.guild_widget(Id { value: 13 })) is .Err(Error { reason: "Discord returned HTTP 400 (code 50004)" })
+    }
+}
+
+test "guild widget image URLs use the configured API and escape the style as one value" {
+    let b = Bot.new("test", Options { intents: 0, api: "https://discord.com/api" })
+    defer b.close()
+    let guild = Id { value: 10 }
+    let url = "https://discord.com/api/guilds/10/widget.png"
+    assert b.guild_widget_image_url(guild, "") == url
+    assert b.guild_widget_image_url(guild, WIDGET_SHIELD) == "$url?style=shield"
+    assert b.guild_widget_image_url(guild, WIDGET_BANNER1) == "$url?style=banner1"
+    assert b.guild_widget_image_url(guild, WIDGET_BANNER2) == "$url?style=banner2"
+    assert b.guild_widget_image_url(guild, WIDGET_BANNER3) == "$url?style=banner3"
+    assert b.guild_widget_image_url(guild, WIDGET_BANNER4) == "$url?style=banner4"
+    assert b.guild_widget_image_url(guild, "banner&custom=#") == "$url?style=banner%26custom%3D%23"
+}
