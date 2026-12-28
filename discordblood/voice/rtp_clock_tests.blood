@@ -1,0 +1,84 @@
+namespace discordblood
+
+test "RTP timestamps advance at least one packet and ignore sub-frame jitter" {
+    let c = VoiceRtpClock.new(7)
+    assert c.next(960, SECOND)? == 7
+    c.sent()
+    assert c.next(960, SECOND)? == 967
+    c.sent()
+    assert c.next(960, SECOND + 20 * MS)? == 1927
+    c.sent()
+    assert c.next(960, SECOND + 60 * MS - 1)? == 2887
+    c.sent()
+    assert c.next(960, SECOND + 100 * MS - 1)? == 4807
+}
+
+test "RTP resumes after five silence packets without counting the pause twice" {
+    let c = VoiceRtpClock.new(0)
+    assert c.next(960, 0)? == 0
+    c.sent()
+    for i in 1..=5 {
+        assert c.next(960, i * 20 * MS)? == (i * 960).to_u32()
+        c.sent()
+    }
+    assert c.next(960, SECOND)? == 48_000
+    c.sent()
+    assert c.next(960, SECOND + 20 * MS)? == 48_960
+}
+
+test "RTP uses the previous packet length across Opus frame size changes" {
+    let c = VoiceRtpClock.new(0)
+    assert c.next(120, 0)? == 0
+    c.sent()
+    assert c.next(240, 2_500_000)? == 120
+    c.sent()
+    assert c.next(480, 7_500_000)? == 360
+    c.sent()
+    assert c.next(1920, 17_500_000)? == 840
+    c.sent()
+    assert c.next(2880, 57_500_000)? == 2760
+    c.sent()
+    assert c.next(1440, 197_500_000)? == 8520
+    c.sent()
+    assert c.next(5760, 227_500_000)? == 9960
+    c.sent()
+    assert c.next(960, 347_500_000)? == 15_720
+}
+
+test "RTP retries measure the gap from the last successful write" {
+    let c = VoiceRtpClock.new(0)
+    assert c.next(120, 0)? == 0
+    assert c.next(960, SECOND)? == 0
+    c.sent()
+    assert c.next(2880, SECOND + 100 * MS)? == 4800
+    assert c.next(960, SECOND + 120 * MS)? == 5760
+    c.sent()
+    assert c.next(960, SECOND + 140 * MS)? == 6720
+}
+
+test "RTP wraps on consecutive packets and across long pauses" {
+    let c = VoiceRtpClock.new(std.u32.MAX - 959)
+    assert c.next(960, 0)? == std.u32.MAX - 959
+    c.sent()
+    assert c.next(960, 20 * MS)? == 0
+    let paused = VoiceRtpClock.new(std.u32.MAX - 1060)
+    assert paused.next(960, 0)? == std.u32.MAX - 1060
+    paused.sent()
+    assert paused.next(960, 60 * MS)? == 1819
+    let long = VoiceRtpClock.new(0)
+    assert long.next(120, 0)? == 0
+    long.sent()
+    assert long.next(120, std.u64.MAX)? == 1_847_729_192
+}
+
+test "RTP rejects invalid packet lengths and backwards time without advancing" {
+    let c = VoiceRtpClock.new(0)
+    assert c.next(960, SECOND)? == 0
+    c.sent()
+    let invalid: [u64; 5] = [0, 119, 121, 5880, std.u64.MAX]
+    for samples in invalid {
+        assert (try c.next(samples, 2 * SECOND)).is_err()
+    }
+    assert (try c.next(960, SECOND - 1)).is_err()
+    assert c.next(960, 2 * SECOND)? == 48_000
+}

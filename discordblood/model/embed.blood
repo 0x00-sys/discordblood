@@ -2,7 +2,7 @@ namespace discordblood
 
 pub const EMBED_MEDIA_IS_ANIMATED: u64 = 1 << 5
 
-/// Sending an embed keeps only the URLs of its images and omits audio, video, type and flags.
+/// Sending an embed keeps only the URLs of its images and omits Discord's preview fields.
 pub struct Embed {
     pub kind: str = "",
     pub title: str = "",
@@ -18,6 +18,7 @@ pub struct Embed {
     pub audio: Option<EmbedAudio> = .None,
     pub flags: u64 = 0,
     pub fields: Vec<EmbedField> = [],
+    pub components: Vec<MessageComponent> = [],
 }
 
 @derive(std.Json)
@@ -93,6 +94,7 @@ priv struct EmbedPayload {
     @std.Json(omit_empty) audio: Option<EmbedAudio> = .None,
     @std.Json(omit_empty) flags: Option<u64> = .None,
     @std.Json(omit_empty) fields: Vec<EmbedField> = [],
+    @std.Json(omit_empty) components: Vec<MessageComponent> = [],
 }
 
 @derive(std.Json)
@@ -143,7 +145,7 @@ impl std.Json for Embed {
             kind: data.kind, title: data.title, description: data.description, url: data.url,
             timestamp: data.timestamp, color: data.color, footer: data.footer, author: data.author,
             thumbnail: data.thumbnail, image: data.image, video: data.video, audio: data.audio,
-            flags: data.flags ?? 0, fields: data.fields,
+            flags: data.flags ?? 0, fields: data.fields, components: data.components,
         }
     }
 

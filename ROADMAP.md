@@ -73,6 +73,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Read message interaction metadata and resolved command targets
 - [x] Preserve string and integer nonces on incoming messages
 - [x] Read embed media details, including audio, video and dimensions
+- [x] Read nested components in link previews without sending them back
 - [x] Read server incident timestamps for raids, DM spam and restrictions
 - [x] Read unusual DM activity expiry without rejecting members on malformed dates
 - [x] Read forum tags, layout and default reactions from channels
@@ -157,7 +158,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 ### Channels and messages
 
 - [x] Search server messages with filters and pagination
-- [ ] Search channel threads by name, tags and archive state
+- [x] Search channel threads by name, tags and archive state
 - [x] Return index progress and retry delay for HTTP 202 from either search
 - [ ] Follow announcement channels
 - [ ] Crosspost announcement messages
@@ -165,7 +166,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [ ] Set and clear voice channel status
 - [x] Fetch voice states and edit stage suppression and requests to speak
 - [x] Read back channel video quality, forum defaults and thread message totals
-- [ ] Add and remove invite target users individually and in bulk
+- [x] Add and remove invite target users individually and in bulk
 - [ ] Create invites with a CSV target list and reject conflicting inline IDs
 - [ ] Download or replace an invite's target list and check import status
 - [ ] Accept raw and percent-encoded reaction emoji without double encoding
@@ -178,7 +179,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 ### Commands and interactions
 
 - [x] List command permissions in a server and fetch them for one command
-- [ ] Edit one command's permissions with an OAuth2 bearer token
+- [x] Edit one command's permissions with an OAuth2 bearer token
 - [ ] Register Activity entry point handlers and respond with an Activity launch
 - [ ] Request a locale and read localized command, option and choice text
 - [ ] Return callback data when an interaction uses `with_response=true`
@@ -192,7 +193,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Change the bot's username and set or clear its avatar and banner
 - [ ] Fetch avatars, server icons and splashes from the CDN without credentials
 - [x] Read the current OAuth2 authorization with a bearer token
-- [ ] Fetch OpenID Connect user info and public keys
+- [x] Fetch OpenID Connect user info and public keys
 - [ ] List the authorized user's connections
 - [ ] Fetch the authorized user's membership in a server
 - [ ] List the current user's application entitlements by SKU and consumption state
@@ -216,7 +217,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 - [ ] Discover the Gateway URL without a bot token
 - [ ] Send raw request bodies with an explicit content type
-- [ ] Expose HTTP status, Discord code and retry delay as typed error fields
+- [x] Expose HTTP status, Discord code and retry delay as typed error fields
 - [ ] Cancel individual requests during rate limit waits, retries and HTTP calls
 - [ ] Set response size limits per request and report oversized replies separately
 - [ ] Set retry limits per request and allow callers to opt out of 429 retries
@@ -296,7 +297,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [ ] Require a working transport backend before accepting the negotiated mode or consuming queued audio
 - [ ] Keep bounded Opus queues across reconnects and release them on leave
 - [ ] Skip the receive queue and reader when deafened
-- [ ] Advance RTP timestamps across pauses and wraparound
+- [x] Advance RTP timestamps across pauses and wraparound
 - [x] Parse RTP source lists and header extensions without passing extension data to Opus
 - [ ] Report persistent unknown speakers and decryption failures per SSRC without flooding logs
 
