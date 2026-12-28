@@ -3,7 +3,7 @@ namespace discordblood
 test "channel messages use the bot's mentions without changing the caller's payload" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let defaults = AllowedMentions { users: [Id { value: 7 }], replied_user: true }
-        let b = Bot.new("test", Options { intents: 0, allowed_mentions: defaults.clone() })
+        let b = Bot.new("test", Options { intents: 0, allowed_mentions: defaults })
         defer b.close()
         let channel = Id { value: 3 }
         let id = Id { value: 4 }

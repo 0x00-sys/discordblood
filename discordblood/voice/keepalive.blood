@@ -1,6 +1,7 @@
 namespace discordblood
 
 /// Keep one timer across UDP replacements. All times are monotonic nanoseconds.
+@derive(Copy)
 pub struct VoiceKeepalive {
     priv generation: u64 = 0,
     priv fd: i32 = -1,
@@ -8,6 +9,7 @@ pub struct VoiceKeepalive {
     priv sequence: u64 = 0,
 }
 
+@derive(Copy)
 pub struct VoiceKeepaliveSocket {
     priv socket: view std.os.Fd,
     priv generation: u64,

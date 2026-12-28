@@ -29,6 +29,7 @@ pub struct StickerPack {
 @derive(std.Json)
 priv struct StickerPacks { sticker_packs: Vec<StickerPack> }
 
+@derive(Copy)
 pub enum StickerFormat { Png, Apng, Gif, Lottie }
 
 pub struct StickerCreate {

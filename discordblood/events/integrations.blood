@@ -1,6 +1,6 @@
 namespace discordblood
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct GuildIntegrationsUpdate { pub guild_id: Id }
 
 @derive(std.Json)
@@ -9,7 +9,7 @@ pub struct IntegrationChange {
     @std.Json(flatten) pub integration: Integration,
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct IntegrationDelete {
     pub id: Id,
     pub guild_id: Id,

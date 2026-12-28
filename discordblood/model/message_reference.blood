@@ -1,6 +1,6 @@
 namespace discordblood
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct MessageReference {
     @std.Json(rename: "type")
     pub kind: u64 = 0,

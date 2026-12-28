@@ -1,5 +1,15 @@
 namespace stress
 
+test "stress needs both a passing verdict and a written summary" {
+    provide { std.sys.Stdio.Null } {
+        assert report("ok", true) == 0
+        assert report("failed", false) == 1
+    }
+    provide { std.sys.Stdio.BrokenPipe } {
+        assert report("ok", true) == 1
+    }
+}
+
 test "stress requires every scheduled send even when all dispatches arrived" {
     assert all_posts_sent(2, 8000, 800, 20)
     assert !all_posts_sent(2, 8000, 800, 19)

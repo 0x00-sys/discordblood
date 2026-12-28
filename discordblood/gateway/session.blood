@@ -78,7 +78,7 @@ pub fn Session.login_sent(mut s: Session, now: u64) {
 
 /// Handles one frame. `jitter` is any random number: it spreads the first heartbeats of many shards.
 pub fn Session.receive(mut s: Session, text: str, now: u64, jitter: u64, token: std.Redacted<str>) -> Step {
-    let f = std.json.decode<Frame>(text) catch { _ => return .Reconnect { reason: "unreadable frame" } }
+    let f = std.json.decode<Frame>(text) catch { std.json.Bad { .. } => return .Reconnect { reason: "unreadable frame" } }
     if s.startup is .Waiting(_) { s.login_sent(now) }
     match f.op {
         0 => s.dispatch(f),
@@ -99,7 +99,7 @@ pub fn Session.receive(mut s: Session, text: str, now: u64, jitter: u64, token: 
 }
 
 priv fn Session.hello(mut s: Session, json: str, now: u64, jitter: u64, token: std.Redacted<str>) -> Step {
-    let h = std.json.decode<Hello>(json) catch { _ => return .Reconnect { reason: "unreadable hello" } }
+    let h = std.json.decode<Hello>(json) catch { std.json.Bad { .. } => return .Reconnect { reason: "unreadable hello" } }
     let ms = h.heartbeat_interval
     // 0 would send without end, and a huge one would overflow.
     if ms == 0 || ms > std.u64.MAX / MS / 4 { return .Reconnect { reason: "invalid heartbeat interval" } }
@@ -120,7 +120,7 @@ priv fn Session.dispatch(mut s: Session, f: Frame) -> Step {
     }
     let seq = f.s ?? 0
     if name == "READY" {
-        let r = std.json.decode<Ready>(f.d) catch { _ => return .Reconnect { reason: "unreadable READY" } }
+        let r = std.json.decode<Ready>(f.d) catch { std.json.Bad { .. } => return .Reconnect { reason: "unreadable READY" } }
         if r.session_id.is_empty() { return .Reconnect { reason: "READY without a session" } }
         s.resume = .Some(Resume { id: r.session_id.clone(), seq, url: if is_gateway(r.resume_gateway_url) { r.resume_gateway_url.clone() } else { "" } })
     } else if s.resume is .Some(old) && f.s.is_some() {
@@ -190,7 +190,7 @@ priv fn identify_frame(s: Session, token: std.Redacted<str>, compress: bool, lar
 
 /// The token goes to this address, so it must be Discord's, and encrypted.
 pub fn is_gateway(url: str) -> bool {
-    let u = std.url.parse(url) catch { _ => return false }
+    let u = std.url.parse(url) catch { std.Malformed { .. } => return false }
     let host = std.text.lower(u.host)
     u.scheme == "wss" && (host == "discord.gg" || host.ends_with(".discord.gg")) && u.userinfo.is_empty()
 }
