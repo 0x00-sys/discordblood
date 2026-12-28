@@ -70,12 +70,8 @@ priv fn voice_move_update(mut r: VoiceRecoveryState, e: Event, now: u64) -> Opti
         "VOICE_SERVER_UPDATE" => {
             let .Ok(server) = try std.json.decode<VoiceServerUpdate>(e.json) else { return .None }
             if server.guild_id != r.guild { return .None }
-            r.server = .None
-            let .Some(endpoint) = server.endpoint else { return .None }
-            if voice_gateway_url(endpoint).is_none() || server.token.is_empty() || server.token == r.token.expose() {
-                return .None
-            }
-            r.server = .Some(VoiceServer { endpoint: endpoint.clone(), token: std.Redacted.new(move server.token) })
+            r.server = if server.token == r.token.expose() { .None } else { valid_voice_server(server) }
+            if r.server.is_none() { return .None }
         },
         _ => return .None,
     }

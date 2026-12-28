@@ -1,0 +1,126 @@
+namespace discordblood
+
+priv fn remember_poll(b: Bot, counts: str, finalized: bool = false) {
+    let json = r#"{"id":"1","channel_id":"2","guild_id":"3","content":"pick","extra":42,"poll":{"question":{"text":"Which?"},"answers":[{"answer_id":7,"poll_media":{}},{"answer_id":9,"poll_media":{}}],"allow_multiselect":true,"layout_type":1,"results":{"is_finalized":"#
+    json.push("$finalized,\"answer_counts\":$counts}}}")
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json })
+}
+
+priv fn poll_vote(b: Bot, action: str, user: u64, answer: u64 = 7) {
+    cache_event(b, Event { shard: 0, name: "MESSAGE_POLL_VOTE_$action",
+        json: "{\"message_id\":\"1\",\"channel_id\":\"2\",\"guild_id\":\"3\",\"user_id\":\"$user\",\"answer_id\":$answer}" })
+}
+
+priv fn vote_counts(b: Bot) -> Vec<PollAnswerCount> {
+    let .Some(m) = b.cached_message(Id { value: 1 }) else { assert false; return [] }
+    let .Some(poll) = move m.poll else { assert false; return [] }
+    let .Some(results) = move poll.results else { assert false; return [] }
+    results.answer_counts
+}
+
+test "poll votes update only the selected answer and ignore duplicate bot votes" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "READY", json: r#"{"user":{"id":"5"}}"# })
+    remember_poll(b, r#"[{"id":9,"count":4,"me_voted":false}, {"id":7,"count":2,"me_voted":false,"extra":11}]"#)
+    let before = vote_counts(b)
+    poll_vote(b, "ADD", 6)
+    assert vote_counts(b)[1].count == 3 && !vote_counts(b)[1].me_voted
+    poll_vote(b, "ADD", 5)
+    poll_vote(b, "ADD", 5)
+    let added = vote_counts(b)
+    assert added[1].count == 4 && added[1].me_voted
+    poll_vote(b, "REMOVE", 6)
+    assert vote_counts(b)[1].count == 3 && vote_counts(b)[1].me_voted
+    poll_vote(b, "REMOVE", 5)
+    poll_vote(b, "REMOVE", 5)
+    let after = vote_counts(b)
+    assert after.len() == 2 && after[1].count == 2 && !after[1].me_voted
+    assert after[0].id == 9 && after[0].count == 4 && !after[0].me_voted
+    assert before[1].count == 2 && !before[1].me_voted && added[1].count == 4
+    let .Some(record) = b.cache.with({ mut c => c.entries.get_cloned(.Message(Id { value: 1 })) }) else { assert false; return }
+    assert record.json.contains(r#""extra":42"#) && record.json.contains(r#""extra":11"#)
+    assert b.cached_message(Id { value: 1 }) is .Some(m) && m.content == "pick"
+}
+
+test "poll votes create missing counts only on adds and never underflow" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "READY", json: r#"{"user":{"id":"5"}}"# })
+    remember_poll(b, "[ ]")
+    poll_vote(b, "REMOVE", 6)
+    poll_vote(b, "ADD", 6, 8)
+    assert vote_counts(b).is_empty()
+    poll_vote(b, "ADD", 5, 9)
+    poll_vote(b, "ADD", 6)
+    let counts = vote_counts(b)
+    assert counts.len() == 2 && counts[0].id == 9 && counts[0].count == 1 && counts[0].me_voted
+    assert counts[1].id == 7 && counts[1].count == 1 && !counts[1].me_voted
+    poll_vote(b, "REMOVE", 6)
+    poll_vote(b, "REMOVE", 6)
+    assert vote_counts(b)[1].count == 0
+    remember_poll(b, r#"[{"id":7,"count":0,"me_voted":true}]"#)
+    poll_vote(b, "REMOVE", 5)
+    assert vote_counts(b)[0].count == 0 && !vote_counts(b)[0].me_voted
+}
+
+test "poll votes leave missing and finalized results alone" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    let id = Id { value: 1 }
+    poll_vote(b, "ADD", 6)
+    assert b.cached_message(id).is_none()
+    remember(b, 1)
+    poll_vote(b, "ADD", 6)
+    assert b.cached_message(id) is .Some(m) && m.poll.is_none()
+    cache_event(b, Event { shard: 0, name: "MESSAGE_UPDATE", json:
+        r#"{"id":"1","channel_id":"2","poll":{"question":{},"answers":[{"answer_id":7,"poll_media":{}}],"allow_multiselect":false,"layout_type":1}}"# })
+    poll_vote(b, "ADD", 6)
+    assert b.cached_message(id) is .Some(m) && m.poll is .Some(p) && p.results.is_none()
+    remember_poll(b, r#"[{"id":7,"count":1,"me_voted":false}]"#, true)
+    poll_vote(b, "REMOVE", 6)
+    poll_vote(b, "ADD", 6, 9)
+    assert vote_counts(b).len() == 1 && vote_counts(b)[0].count == 1
+}
+
+test "poll votes ignore malformed events, foreign messages and unlisted answers" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    remember_poll(b, r#"[{"id":7,"count":2,"me_voted":false},{"id":8,"count":1,"me_voted":false}]"#)
+    poll_vote(b, "ADD", 6, 8)
+    for json in [
+        r#"{"message_id":"1","channel_id":"2","answer_id":7}"#,
+        r#"{"message_id":"1","channel_id":"4","user_id":"6","answer_id":7}"#,
+        r#"{"message_id":"4","channel_id":"2","user_id":"6","answer_id":7}"#,
+        r#"{"message_id":"1","channel_id":"2","guild_id":"4","user_id":"6","answer_id":7}"#,
+    ] {
+        cache_event(b, Event { shard: 0, name: "MESSAGE_POLL_VOTE_ADD", json: json.clone() })
+    }
+    cache_event(b, Event { shard: 1, name: "MESSAGE_POLL_VOTE_ADD", json:
+        r#"{"message_id":"1","channel_id":"2","user_id":"6","answer_id":7}"# })
+    let counts = vote_counts(b)
+    assert counts.len() == 2 && counts[0].count == 2 && counts[1].count == 1
+}
+
+test "poll votes in DMs stop at the largest count" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json:
+        r#"{"id":"1","channel_id":"2","poll":{"question":{},"answers":[{"answer_id":7,"poll_media":{}}],"allow_multiselect":false,"layout_type":1,"results":{"is_finalized":false,"answer_counts":[{"id":7,"count":18446744073709551614,"me_voted":false}]}}}"# })
+    for user in 1..3 {
+        cache_event(b, Event { shard: 0, name: "MESSAGE_POLL_VOTE_ADD", json:
+            "{\"message_id\":\"1\",\"channel_id\":\"2\",\"user_id\":\"$user\",\"answer_id\":7}" })
+        assert vote_counts(b)[0].count == std.u64.MAX
+    }
+}
+
+test "poll votes keep the thread parent after the cached thread is evicted" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":"2","type":12,"guild_id":"3","parent_id":"4"}"# })
+    remember_poll(b, "[]")
+    poll_vote(b, "ADD", 6)
+    assert vote_counts(b)[0].count == 1
+    cache_event(b, Event { shard: 0, name: "CHANNEL_DELETE", json: r#"{"id":"4","guild_id":"3"}"# })
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+}

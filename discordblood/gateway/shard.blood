@@ -16,9 +16,11 @@ priv fn run_shard(b: Bot, id: u64, count: u64, pace: u64, url: str) needs { Io, 
 }
 
 priv fn drain_held(b: Bot, move held: Option<Pending>) {
-    // Workers keep draining until every shard has returned.
-    if move held is .Some(Pending { index, event }) && b.events.view_linear()[index].send(move event).is_err() {
-        let _ = b.give_up("event queue closed before the shard stopped")
+    // A defer shields a blocked send from shard cancellation while workers drain.
+    defer {
+        if move held is .Some(Pending { index, event }) && b.events.view_linear()[index].send(move event).is_err() {
+            let _ = b.give_up("event queue closed before the shard stopped")
+        }
     }
 }
 
@@ -96,7 +98,7 @@ priv fn connect_once(b: Bot, mut s: Session, mut held: Option<Pending>, url: str
     let end = serve(b, mut s, mut held, mut conn, pace)
     // Discord invalidates the session on 1000.
     let code: u16 = if b.quit.is_set() { 1000 } else { 4000 }
-    conn.close(.Status { code, reason: "" }, 1000)
+    defer conn.close(.Status { code, reason: "" }, 1000)
     end
 }
 

@@ -21,7 +21,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 ### Shards and dispatch
 
 - [x] Run selected shards while keeping the full shard count
-- [ ] Cancel gateway connection setup when the bot stops
+- [x] Cancel gateway connection setup when the bot stops
 - [x] Set the initial presence in Identify
 - [x] Set the large server threshold in Identify
 - [x] Pace Identify writes per token and bucket from the end of each write
@@ -42,15 +42,15 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 - [ ] Choose which record types use the shared cache
 - [ ] Give handlers the previous cached message on edit or deletion
-- [ ] Update last message IDs for messages and new forum or media posts
+- [x] Update last message IDs for messages and new forum or media posts
 - [x] Update or clear the last pin time on CHANNEL_PINS_UPDATE
 - [x] Sync active threads for the parents named in THREAD_LIST_SYNC or the whole server
 - [x] Evict archived threads and children of deleted channels
 - [x] Track thread membership changes, including removal of the bot
 - [x] Cache presences from server events and member chunks without clearing omitted user fields
 - [x] Track normal and burst reactions, including removals by emoji and duplicate bot events
-- [ ] Apply poll votes to known answers when results are cached
-- [ ] Refresh cached emoji and sticker lists from server events
+- [x] Apply poll votes to known answers when results are cached
+- [x] Refresh cached emoji and sticker lists from server events
 - [ ] Track soundboard changes and full list replacements
 - [ ] Track stage instances from server creation through deletion
 - [ ] Track scheduled events and preserve attendance counts across partial updates
@@ -80,7 +80,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Read forum tags, layout and default reactions from channels
 - [x] Decode rich presence activities with timestamps, assets and application IDs
 - [x] Build avatar URLs with server, user and default avatar fallbacks
-- [ ] Resolve mentions in message text without revealing hidden channels
+- [x] Resolve mentions in message text without revealing hidden channels
 - [x] Use the highest colored role, preferring the older role on ties
 - [x] Calculate member and message author permissions from one consistent cache snapshot
 - [x] Distinguish the bot's denied access from unknown permissions for others in hidden channels
@@ -261,12 +261,12 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`
 - [ ] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
 - [x] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE
-- [ ] Handle DAVE transitions when people join or leave
+- [x] Handle DAVE transitions when people join or leave
 - [ ] Rejoin the group after an invalid MLS commit or welcome
 - [ ] Complete the join only when the requested channel has a secure voice connection
 - [ ] Resume voice and process missed messages while keeping the UDP connection and DAVE session
 - [ ] Start a fresh join if the session has expired
-- [ ] Move channels with a fresh session even if the server address stays the same
+- [x] Move channels with a fresh session even if the server address stays the same
 - [x] Request a channel leave and cancel pending joins
 - [ ] Cancel voice reconnects when leaving the channel
 - [x] Signal speaking before audio and send five frames of silence before stopping

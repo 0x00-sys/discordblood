@@ -8,8 +8,17 @@ test "a stopped shard hands the last event to a draining worker in order" {
         let sent = b.events.view_linear()[0].try_send(Event { shard: 0, name: "LAST", json: "{}" })
         let .Err(.Full { item }) = move sent else { assert false; return }
         b.stop()
+        let sent_last = std.sync.WaitFlag.new()
+        defer sent_last.close()
         scope {
-            let shard = fork { drain_held(b, .Some(Pending { index: 0, event: item.clone() })) }
+            let shard = fork {
+                scope {
+                    std.tasks.scope_token().cancel()
+                    drain_held(b, .Some(Pending { index: 0, event: item.clone() }))
+                    sent_last.notify_all()
+                }
+            }
+            assert !sent_last.wait_timeout(10 * MS)
             let first = try b.events.view_linear()[0].recv()
             shard.join_ok()
             assert first is .Ok(event) && event.name == "FIRST"

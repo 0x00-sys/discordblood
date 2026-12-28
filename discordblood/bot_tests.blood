@@ -73,6 +73,29 @@ test "a batch starts with one event while the queue is still open" {
     assert calls == 1
 }
 
+test "a cancelled caller keeps the worker available for the last dispatch" {
+    provide { std.tasks.PoolTasks } {
+        let events: std.sync.Channel<Event> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move events)
+        let done = std.sync.WaitFlag.new()
+        defer done.close()
+        scope {
+            let worker = fork {
+                scope {
+                    std.tasks.scope_token().cancel()
+                    let last = queued_event(events)
+                    done.notify_all()
+                    last
+                }
+            }
+            assert !done.wait_timeout(10 * MS)
+            assert events.try_send(Event { shard: 0, name: "LAST", json: "{}" }).is_ok()
+            std.sync.Channel.close(events)
+            assert worker.join_ok() is .Some(event) && event.name == "LAST"
+        }
+    }
+}
+
 test "a closed queue drains in bounded batches including the last partial batch" {
     let events: std.sync.Channel<Event> = std.sync.Channel.new(67)
     defer std.sync.Channel.release(move events)
