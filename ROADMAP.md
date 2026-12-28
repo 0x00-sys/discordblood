@@ -255,6 +255,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Separate OAuth2 route and global limits by access token while respecting shared resource limits
 - [x] Honor absolute rate limit resets using the server date to account for clock skew
 - [x] Apply 429 headers, including global scope, before reading a slow or oversized body
+- [x] Keep response headers safe to use from workers with the live HTTP client
 - [x] Track separate rate limits for webhook execution and message edits by webhook ID
 - [x] Share unauthenticated global limits across bots without blocking authenticated requests
 - [x] Give interaction followups and edits short-lived limits per token without storing raw tokens

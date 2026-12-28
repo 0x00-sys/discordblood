@@ -117,8 +117,8 @@ priv fn send_request(b: Bot, limits: std.sync.Mutex<Limits>, q: http.ClientReque
     let tries: u64 = 0
     while !b.quit.is_set() && !std.tasks.scope_cancelled() {
         if !b.wait_turn(limits, route, user) { break }
-        let received = std.cell.Cell.new(ResponseHead {})
-        let sent = provide { RateLimitCall(limits, route, user, received) } { try http.Call.execute(q) }
+        let head = ResponseHead {}
+        let sent = try read_response(q, limits, route, user, mut head)
         tries += 1
         let retry = tries <= options.max_retries.to_u64()
         let oversized = false
@@ -131,7 +131,6 @@ priv fn send_request(b: Bot, limits: std.sync.Mutex<Limits>, q: http.ClientReque
             .Err(_) => {
                 if !route.is_empty() { limits.with { mut l => finish_scoped(mut l, route, std.sys.Clock.now(), Answer {}, user) } }
                 if std.tasks.scope_cancelled() { break }
-                let head = received.get()
                 if head.status.is_some() {
                     fail Error { reason: "incomplete Discord response", status: head.status, retry_after: head.retry_after }
                 }
