@@ -60,6 +60,8 @@ bot.run_batches { events =>
 
 Combine [gateway intents](discordblood/gateway/intents.blood) with `|` in `Options.intents`. The ping bot uses `discordblood.INTENT_GUILD_MESSAGES | discordblood.INTENT_MESSAGE_CONTENT`. Enable Message Content in the Discord Developer Portal first.
 
+Call `bot.set_presence(discordblood.Presence { status: "idle" })?` before or during a run. To show a game, set `activities: [discordblood.Activity { name: "Chess" }]`. Each connected shard sends the latest update when Discord's rate limit allows. An empty list clears activities.
+
 To use the library, add it to the `deps` in your `package.blood`. The example's [package.blood](examples/ping/package.blood) and [workspace.blood](workspace.blood) show the permissions it needs.
 
 ```rust

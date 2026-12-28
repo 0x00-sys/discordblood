@@ -108,6 +108,7 @@ priv fn Bot.give_up(b: Bot, reason: str) -> bool {
 
 priv fn serve(b: Bot, mut s: Session, mut held: Option<Event>, mut conn: http.WsConn, pace: u64) -> End needs { Io } {
     let login_at: Option<u64> = .None
+    let presence = PresenceWindow {}
     while !b.quit.is_set() {
         let now = std.sys.Clock.now()
         match s.tick(now) {
@@ -118,6 +119,9 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Event>, mut conn: http.Ws
         if login_at is .Some(at) && now >= at {
             login_at = .None
             if !say(mut conn, s.identify(b.token)) { return .Lost("could not send Identify") }
+        }
+        if s.ready && next_presence(b, mut presence, now) is .Some(frame) {
+            if !say(mut conn, frame) { return .Lost("could not update presence") }
         }
         let waiting = std.mem.replace(mut held, .None)
         if move waiting is .Some(e) {
