@@ -1,0 +1,79 @@
+namespace discordblood
+
+pub trait VoiceDaveEncryptor {
+    /// True only when the current DAVE epoch can encrypt outbound audio.
+    fn ready_for_audio(b: Self) -> bool;
+    /// Return the complete DAVE frame, including the supplemental data and marker.
+    fn encrypt_frame(mut b: Self, ssrc: u32, opus: [u8]) -> Option<Vec<u8>>;
+}
+
+pub struct VoiceOpusSender {
+    priv speaking: VoiceSpeakingSender,
+    priv clock: VoiceRtpClock,
+    priv sequence: u16 = 0,
+    priv held: Vec<u8> = [],
+}
+
+@derive(Copy, Eq, Show)
+pub enum VoiceSendStep { Idle, NotReady, WaitUntil(u64), Speaking, Sent }
+
+/// Use one sender per stream as the sole consumer of the outgoing queue.
+pub fn VoiceOpusSender.new(ssrc: u32, flags: u32 = SPEAKING_MICROPHONE) -> VoiceOpusSender fails { Error } {
+    if ssrc == 0 { fail Error { reason: "invalid voice SSRC" } }
+    VoiceOpusSender { speaking: VoiceSpeakingSender.with_flags(ssrc, flags)?, clock: VoiceRtpClock.new(0) }
+}
+
+priv fn dave_audio_frame(media: [u8], opus_len: u64) -> bool {
+    let n = media.len()
+    // Opus has no clear ranges. The trailer includes an 8-byte tag and a 1 to 5 byte nonce.
+    n >= opus_len + 12 && n <= opus_len + 16 && media[n - 3].to_u64() == n - opus_len &&
+        media[n - 2] == 0xfa && media[n - 1] == 0xfa
+}
+
+/// Call again after Speaking or Sent. WaitUntil uses monotonic nanoseconds. Pass the connected discovery socket.
+pub fn VoiceOpusSender.send<D: ?Discard + VoiceDaveEncryptor, B: ?Discard + VoiceTransportBackend>(
+    mut s: VoiceOpusSender, mut g: VoiceDaveGateway<D>, mut transport: VoiceTransportSession<B>,
+    queues: VoiceOpusQueues, socket: std.os.Fd) -> VoiceSendStep needs { Io } fails { Error } {
+    if g.gateway.conn.phase() is .Closed || g.gateway.recovery.action.is_some() {
+        fail Error { reason: "voice gateway closed" }
+    }
+    if g.version == 0 || !g.backend.ready_for_audio() || !transport.ready() { return .NotReady }
+    if s.speaking.ssrc != transport.ssrc { fail Error { reason: "voice sender SSRC mismatch" } }
+    let step = transport.next(mut s.speaking, !s.held.is_empty() || queues.audio_ready())
+    if step is .Nothing { return .Idle }
+    if step is .Send(text) {
+        if !say(mut g.gateway.conn, text) { fail Error { reason: "could not send voice speaking update" } }
+        s.speaking.sent()
+        return .Speaking
+    }
+    let due = voice_rtp_due_at(s.clock)
+    if std.sys.Clock.now() < due { return .WaitUntil(due) }
+    let opus = if step is .Silence(bytes) {
+        bytes[..].to_vec()
+    } else if !s.held.is_empty() {
+        std.mem.take(mut s.held)
+    } else {
+        queues.take_frame() catch {
+            std.sync.ChannelClosed {} => fail Error { reason: "voice queue closed" }
+        }
+    }
+    let .Some(samples) = opus_samples(opus) else {
+        fail Error { reason: "invalid Opus packet" }
+    }
+    errdefer { if step is .Audio { s.held = move opus } }
+    let .Some(media) = g.backend.encrypt_frame(s.speaking.ssrc, opus) else {
+        fail Error { reason: "DAVE encryption failed" }
+    }
+    if !dave_audio_frame(media, opus.len()) { fail Error { reason: "invalid DAVE audio frame" } }
+    let timestamp = s.clock.next(samples, std.sys.Clock.now())?
+    let .Some(packet) = transport.seal(s.sequence, timestamp, media) else {
+        fail Error { reason: "voice transport encryption failed" }
+    }
+    std.sys.Net.send(socket, packet) catch {
+        std.sys.IoError { .. } => fail Error { reason: "voice UDP write failed" }
+    }
+    s.clock.sent()
+    s.sequence = s.sequence.wrapping_add(1)
+    s.speaking.sent()
+    .Sent
+}
