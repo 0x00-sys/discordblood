@@ -1,15 +1,22 @@
 namespace discordblood
 
-/// Create bots with [[IdentifyLimiter.bot]] to share Identify limits across runs and shard selections.
+/// Bots created with [[IdentifyLimiter.bot]] share Identify limits per token and unauthenticated REST limits per IP.
 pub struct IdentifyLimiter {
+    anonymous: std.sync.Shared<std.sync.Mutex<Limits>>,
     buckets: std.sync.Shared<std.sync.Mutex<Vec<IdentifyBucket>>>,
 }
 
 pub fn IdentifyLimiter.new() -> IdentifyLimiter {
-    IdentifyLimiter { buckets: std.sync.Shared.new_mutex<Vec<IdentifyBucket>>([]) }
+    IdentifyLimiter {
+        buckets: std.sync.Shared.new_mutex<Vec<IdentifyBucket>>([]),
+        anonymous: std.sync.Shared.new_mutex(Limits.new()),
+    }
 }
 
-pub fn IdentifyLimiter.close(move limiter: IdentifyLimiter) { limiter.buckets.release_mutex() }
+pub fn IdentifyLimiter.close(move limiter: IdentifyLimiter) {
+    limiter.buckets.release_mutex()
+    limiter.anonymous.release_mutex()
+}
 
 @derive(Copy, Eq)
 priv struct IdentifyKey { token_hash: [u8; 32], pace: u64, bucket: u64 }

@@ -159,7 +159,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Add audit log reasons for member edits, kicks, bans, pruning and role changes
 - [x] Add audit log reasons for channels, permission overwrites, voice status, announcement follows and bot-authenticated webhooks
 - [x] Add audit log reasons for bulk message deletion, pins, threads, invites and forum posts, including uploads
-- [ ] Add audit log reasons for server emojis, stickers and soundboard sounds, including sticker uploads
+- [x] Add audit log reasons for server emojis, stickers and soundboard sounds, including sticker uploads
 
 ### Channels and messages
 
@@ -234,7 +234,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Honor absolute rate limit resets using the server date to account for clock skew
 - [x] Apply 429 headers, including global scope, before reading a slow or oversized body
 - [x] Track separate rate limits for webhook execution and message edits by webhook ID
-- [ ] Share unauthenticated global limits across bots without blocking authenticated requests
+- [x] Share unauthenticated global limits across bots without blocking authenticated requests
 - [ ] Give interaction followups and edits short-lived limits per token without storing raw tokens
 
 ## Gateway
@@ -267,10 +267,10 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
 - [x] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE
 - [x] Handle DAVE transitions when people join or leave
-- [ ] Rejoin the group after an invalid MLS commit or welcome
+- [x] Rejoin the group after an invalid MLS commit or welcome
 - [x] Complete the join only when the requested channel has a secure voice connection
 - [x] Resume voice and process missed messages while keeping the UDP connection and DAVE session
-- [ ] Start a fresh join if the session has expired
+- [x] Start a fresh join if the session has expired
 - [x] Move channels with a fresh session even if the server address stays the same
 - [x] Request a channel leave and cancel pending joins
 - [ ] Cancel voice reconnects when leaving the channel

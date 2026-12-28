@@ -17,7 +17,7 @@ test "webhook routes ignore secrets and query strings and separate message opera
         let edit = MessageEdit { content: .Some("updated") }
         let _ = b.edit_webhook_message(id, token, Id { value: 40 }, edit)?
         let now = std.sys.Clock.now()
-        b.anonymous.with { mut l =>
+        b.logins.anonymous.with_mutex { mut l =>
             assert l.buckets.len() == 2 && l.buckets.contains("/webhooks/20/messages")
             assert l.take("/webhooks/20", now) is .Wait(_)
             assert l.take("/webhooks/20/messages", now) == .Go
@@ -43,7 +43,7 @@ test "webhook uploads and token management reuse the same two routes without bot
         let _ = b.execute_webhook_with_files(id, token, MessageSend {}, files)?
         let _ = b.edit_webhook_message_with_files(id, token, Id { value: 40 }, MessageEdit {}, [], files)?
         b.delete_webhook_with_token(id, token)?
-        b.anonymous.with { mut l =>
+        b.logins.anonymous.with_mutex { mut l =>
             assert l.buckets.len() == 2
             assert l.buckets.contains("/webhooks/20") && l.buckets.contains("/webhooks/20/messages")
         }

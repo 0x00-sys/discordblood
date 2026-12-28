@@ -36,21 +36,28 @@ test "guild emoji creation and edits distinguish unchanged, replaced, empty and 
         let path = "/api/v10/guilds/10/emojis"
         http.ClientStubCtrl.on_post(path, 201, r#"{"id":"20","name":"wave","roles":["30"]}"#)
         http.ClientStubCtrl.on_patch("$path/20", 200, r#"{"id":"20","name":"hello"}"#)
+        http.ClientStubCtrl.on_delete("$path/20", 204, "")
         let data = EmojiCreate { name: "wave", format: .Gif, image: [71, 73, 70] }
-        let created = b.create_guild_emoji(guild, data, [Id { value: 30 }])?
+        let created = b.create_guild_emoji(guild, data, [Id { value: 30 }], "new wave")?
         assert created.roles[0].value == 30
-        let renamed = b.edit_guild_emoji(guild, created.id, GuildEmojiEdit { name: .Some("hello") })?
+        let renamed = b.edit_guild_emoji(guild, created.id, GuildEmojiEdit { name: .Some("hello") }, "fix name")?
         assert renamed.name == "hello"
         let _ = b.edit_guild_emoji(guild, created.id, GuildEmojiEdit { roles: .Set([Id { value: 31 }, Id { value: 32 }]) })?
         let _ = b.edit_guild_emoji(guild, created.id, GuildEmojiEdit { roles: .Set([]) })?
         let _ = b.edit_guild_emoji(guild, created.id, GuildEmojiEdit { roles: .Clear })?
+        b.delete_guild_emoji(guild, created.id, "duplicate #2")?
         let seen = http.ClientStubCtrl.requests()
-        assert seen.len() == 5
+        assert seen.len() == 6
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("new%20wave")
+        assert seen[1].headers.get("x-audit-log-reason") == .Some("fix%20name")
+        assert seen[2].headers.get("x-audit-log-reason").is_none()
+        assert seen[5].headers.get("x-audit-log-reason") == .Some("duplicate%20%232")
         assert seen[0].body is .Json { data: body } && body == r#"{"name":"wave","image":"data:image/gif;base64,R0lG","roles":["30"]}"#
         assert seen[1].body is .Json { data: body } && body == r#"{"name":"hello"}"#
         assert seen[2].body is .Json { data: body } && body == r#"{"roles":["31","32"]}"#
         assert seen[3].body is .Json { data: body } && body == r#"{"roles":[]}"#
         assert seen[4].body is .Json { data: body } && body == r#"{"roles":null}"#
+        assert seen[5].body.is_empty()
         assert b.limits.with { mut l => l.buckets.len() == 1 && l.buckets.contains("/guilds/10/emojis") }
     }
 }
