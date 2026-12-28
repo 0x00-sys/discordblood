@@ -18,30 +18,6 @@ pub struct ThreadCreate {
 }
 
 @derive(std.Json)
-pub struct ForumMessage {
-    @std.Json(omit_empty) pub content: str = "",
-    @std.Json(omit_empty) pub embeds: Vec<Embed> = [],
-    @std.Json(omit_empty) pub sticker_ids: Vec<Id> = [],
-    @std.Json(omit_empty) pub flags: Option<u64> = .None,
-    pub allowed_mentions: AllowedMentions = AllowedMentions {},
-}
-
-@derive(std.Json)
-pub struct ForumPostCreate {
-    pub name: str,
-    pub message: ForumMessage,
-    @std.Json(omit_empty) pub applied_tags: Vec<Id> = [],
-    @std.Json(omit_empty) pub auto_archive_duration: Option<u64> = .None,
-    @std.Json(omit_empty) pub rate_limit_per_user: Option<u64> = .None,
-}
-
-@derive(std.Json)
-pub struct ForumPost {
-    @std.Json(flatten) pub thread: Channel,
-    pub message: Message,
-}
-
-@derive(std.Json)
 pub struct ThreadEdit {
     @std.Json(omit_empty) pub name: Option<str> = .None,
     @std.Json(omit_empty) pub archived: Option<bool> = .None,
@@ -91,21 +67,6 @@ pub fn Bot.create_thread(b: Bot, channel: Id, data: ThreadCreate) -> Channel nee
     if data.kind != 12 && data.invitable.is_some() { fail Error { reason: "only private threads accept invitable" } }
     let path = "/channels/$channel/threads"
     b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<Channel>()?
-}
-
-/// Creates a post in a forum or media channel.
-pub fn Bot.create_forum_post(b: Bot, channel: Id, data: ForumPostCreate) -> ForumPost needs { Io } fails { Error } {
-    check_thread_name(data.name)?
-    check_thread_settings(data.auto_archive_duration, data.rate_limit_per_user)?
-    if data.applied_tags.len() > 5 { fail Error { reason: "a thread can have at most 5 tags" } }
-    if data.message.content.is_empty() && data.message.embeds.is_empty() && data.message.sticker_ids.is_empty() {
-        fail Error { reason: "a post needs content, embeds or stickers" }
-    }
-    if data.message.content.char_count() > 2000 { fail Error { reason: "post content exceeds 2000 characters" } }
-    if data.message.embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
-    if data.message.sticker_ids.len() > 3 { fail Error { reason: "a message can have at most 3 stickers" } }
-    let path = "/channels/$channel/threads"
-    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<ForumPost>()?
 }
 
 pub fn Bot.edit_thread(b: Bot, thread: Id, edit: ThreadEdit) -> Channel needs { Io } fails { Error } {

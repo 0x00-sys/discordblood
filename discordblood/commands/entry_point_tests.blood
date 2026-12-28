@@ -1,0 +1,76 @@
+namespace discordblood
+
+test "entry point text limits count characters including in translations" {
+    let entry = Command { kind: COMMAND_PRIMARY_ENTRY_POINT, name: std.text.repeat("é", 32), description: std.text.repeat("é", 100) }
+    check_entry_point(.None, entry)?
+    assert !std.json.encode(entry).contains("handler")
+    entry.name.push("a")
+    assert (try check_entry_point(.None, entry)).is_err()
+    entry.name = "Play"
+    entry.description.push("a")
+    assert (try check_entry_point(.None, entry)).is_err()
+    entry.description = ""
+    assert (try check_entry_point(.None, entry)).is_err()
+    entry.description = "Play now"
+    let names: Map<str, str> = Map.new()
+    names.insert("fr", "")
+    entry.name_localizations = .Some(names)
+    assert (try check_entry_point(.None, entry)).is_err()
+    let edit = CommandEdit { handler: .Some(COMMAND_HANDLER_APP), description: .Some("") }
+    assert (try check_entry_edit(.None, edit)).is_err()
+    edit.description = .None
+    let descriptions: Map<str, str> = Map.new()
+    descriptions.insert("fr", std.text.repeat("é", 101))
+    edit.description_localizations = .Set(descriptions)
+    assert (try check_entry_edit(.None, edit)).is_err()
+}
+
+test "launch an Activity from an entry point or component with optional callback data" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("fake-bot", Options { intents: 0 })
+        defer bot.close()
+        let entry = read_interaction(r#"{"id":"11","application_id":"22","token":"fake.token","type":2,
+            "data":{"id":"3","name":"Launch","type":4}}"#)?
+        assert entry.command is .Some(command) && command.kind == COMMAND_PRIMARY_ENTRY_POINT
+        let button = read_interaction(r#"{"id":"12","application_id":"22","token":"fake.token","type":3,
+            "data":{"custom_id":"play","component_type":2}}"#)?
+        http.ClientStubCtrl.on(.Post, .Target { target: "/api/v10/interactions/11/fake.token/callback" }, 204, "")
+        http.ClientStubCtrl.on(.Post, .Target { target: "/api/v10/interactions/12/fake.token/callback?with_response=true" }, 200, r#"{
+            "interaction":{"id":"12","type":3,"activity_instance_id":"abc:123"},
+            "resource":{"type":12,"activity_instance":{"id":"abc:123"}}
+        }"#)
+        bot.launch_activity(entry)?
+        let result = bot.launch_activity_with_callback(button)?
+        assert result.interaction.activity_instance_id == .Some("abc:123")
+        let resource = result.resource.get()?
+        assert resource.kind == 12 && resource.activity_instance.get()?.id == "abc:123"
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        for request in seen {
+            assert request.headers.get("authorization").is_none()
+            assert request.body == .Json { data: r#"{"type":12}"# }
+        }
+        assert bot.limits.with({ mut limits => limits.buckets.len() == 0 })
+    }
+}
+
+test "Activity launches accept modal submissions and reject other interaction types before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("fake-bot", Options { intents: 0 })
+        defer bot.close()
+        let i = reply_interaction()?
+        check_activity_launch(i)?
+        let invalid: Vec<u64> = [1, 4, 91]
+        for kind in invalid {
+            i.kind = kind
+            assert (try bot.launch_activity(i)).is_err()
+            assert (try bot.launch_activity_with_callback(i)).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        let modal = read_interaction(r#"{"id":"11","application_id":"22","token":"fake.token","type":5,
+            "data":{"custom_id":"play","components":[]}}"#)?
+        http.ClientStubCtrl.on_post("/api/v10/interactions/11/fake.token/callback", 204, "")
+        bot.launch_activity(modal)?
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}

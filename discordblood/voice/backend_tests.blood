@@ -1,0 +1,178 @@
+namespace discordblood
+
+priv linear struct TransportSpy {
+    supported: VoiceModes = VoiceModes { xchacha20_poly1305: true },
+    accept: bool = true,
+    online: bool = true,
+    lose_mode: bool = false,
+    configured: str = "",
+    sealed: Option<Vec<u8>> = .None,
+    opened: Option<Vec<u8>> = .None,
+    nonce: Vec<u8> = [],
+    header: Vec<u8> = [],
+    input: Vec<u8> = [],
+}
+
+impl VoiceTransportBackend for TransportSpy {
+    fn modes(b: Self) -> VoiceModes { b.supported }
+
+    fn setup(mut b: Self, mode: str, key: [u8]) -> bool {
+        assert b.configured.is_empty()
+        assert key.len() == 32 && key[31] == 255
+        for i in 0..31 { assert key[i] == i.to_u8() }
+        b.configured = mode.clone()
+        if b.lose_mode { b.supported.xchacha20_poly1305 = false }
+        b.accept
+    }
+
+    fn ready(b: Self, mode: str) -> bool { b.online && b.configured == mode }
+
+    fn seal(mut b: Self, nonce: [u8], header: [u8], plaintext: [u8]) -> Option<Vec<u8>> {
+        b.nonce = nonce.to_vec()
+        b.header = header.to_vec()
+        b.input = plaintext.to_vec()
+        b.sealed.clone()
+    }
+
+    fn open(mut b: Self, nonce: [u8], header: [u8], ciphertext: [u8]) -> Option<Vec<u8>> {
+        b.nonce = nonce.to_vec()
+        b.header = header.to_vec()
+        b.input = ciphertext.to_vec()
+        b.opened.clone()
+    }
+
+    fn close(move b: Self) { let TransportSpy { .. } = b }
+}
+
+priv fn select_spy(mut s: VoiceTransportSession<TransportSpy>) {
+    assert s.receive(voice_ready(BOTH_MODES)) is .Discover { .. }
+    assert s.discovered(std.sys.SocketAddr.localhost(1234)) is .Send(_)
+    assert !s.ready()
+}
+
+test "voice backend requires XChaCha and checks availability again before selection and setup" {
+    let absent = VoiceTransportSession.new(TransportSpy { supported: VoiceModes { aes256_gcm: true } })
+    assert absent.receive(voice_ready(BOTH_MODES)) is .Rejoin { .. }
+    absent.close()
+    for before_selection in [true, false] {
+        let s = VoiceTransportSession.new(TransportSpy { supported: VoiceModes { xchacha20_poly1305: true, aes256_gcm: true } }, 1)
+        assert s.receive(voice_ready(BOTH_MODES)) is .Discover { .. }
+        let addr = std.sys.SocketAddr.localhost(1234)
+        if !before_selection { assert s.discovered(addr) is .Send(_) }
+        s.backend.supported.aes256_gcm = false
+        if before_selection { assert s.discovered(addr) is .Rejoin { .. } }
+        assert s.receive(voice_description(VOICE_AES)) is .Rejoin { .. }
+        assert s.backend.configured.is_empty() && !s.ready()
+        s.close()
+    }
+}
+
+test "voice backend never sees an invalid description or accepts a replacement key" {
+    for frame in [voice_description(VOICE_AES), voice_description(VOICE_XCHACHA, "[1]"), voice_description(VOICE_XCHACHA, VOICE_TEST_KEY, 2)] {
+        let s = VoiceTransportSession.new(TransportSpy {}, 1)
+        select_spy(mut s)
+        assert s.receive(frame) is .Rejoin { .. }
+        assert s.backend.configured.is_empty() && !s.ready()
+        s.close()
+    }
+    let s = VoiceTransportSession.new(TransportSpy {}, 1)
+    select_spy(mut s)
+    assert s.receive(voice_description(VOICE_XCHACHA)) is .Described { .. }
+    assert s.ready()
+    assert s.receive(voice_description(VOICE_XCHACHA)) is .Rejoin { .. }
+    assert !s.ready()
+    assert s.seal(0, 0, b"abc").is_none() && s.backend.input.is_empty()
+    s.close()
+}
+
+test "voice backend refuses failed or incomplete setup and leaves queued audio alone" {
+    for failure in ["rejected", "offline", "lost mode"] {
+        let s = VoiceTransportSession.new(TransportSpy {
+            accept: failure != "rejected", online: failure != "offline", lose_mode: failure == "lost mode",
+        }, 1)
+        let sender = VoiceSpeakingSender.new(std.u32.MAX)
+        assert s.next(mut sender, true) == .Nothing
+        select_spy(mut s)
+        assert s.next(mut sender, true) == .Nothing
+        assert s.receive(voice_description(VOICE_XCHACHA)) == .Rejoin { reason: "voice transport setup failed" }
+        assert s.backend.configured == VOICE_XCHACHA
+        s.backend.online = true
+        s.backend.supported.xchacha20_poly1305 = true
+        assert !s.ready()
+        assert s.next(mut sender, true) == .Nothing
+        assert s.receive(voice_description(VOICE_XCHACHA)) is .Rejoin { .. }
+        let queued = b"abc".to_vec()
+        assert s.seal(1, 2, queued).is_none()
+        assert queued.view_of().eq(b"abc") && s.backend.input.is_empty()
+        s.close()
+    }
+}
+
+test "voice backend gates the speaking sender and holds audio when the provider stops working" {
+    let s = VoiceTransportSession.new(TransportSpy {}, 1)
+    select_spy(mut s)
+    assert s.receive(voice_description(VOICE_XCHACHA)) is .Described { .. }
+    let wrong = VoiceSpeakingSender.new(7)
+    assert s.next(mut wrong, true) == .Nothing
+    let sender = VoiceSpeakingSender.new(std.u32.MAX)
+    assert s.next(mut sender, true) is .Send(_)
+    sender.sent()
+    s.backend.online = false
+    assert s.next(mut sender, true) == .Nothing
+    s.backend.online = true
+    s.backend.supported.xchacha20_poly1305 = false
+    assert s.next(mut sender, true) == .Nothing
+    s.backend.supported.xchacha20_poly1305 = true
+    assert s.next(mut sender, true) == .Audio
+    assert s.seal(1, 2, b"abc").is_none()
+    assert !s.ready() && s.next(mut sender, true) == .Nothing
+    s.close()
+}
+
+test "voice backend passes RTP header and padded nonce to the selected provider across resume" {
+    for aes in [true, false] {
+        let modes = VoiceModes { xchacha20_poly1305: true, aes256_gcm: aes }
+        let mode = if aes { VOICE_AES } else { VOICE_XCHACHA }
+        let s = VoiceTransportSession.new(TransportSpy { supported: modes, sealed: .Some(b"fixed test response".to_vec()) }, 1)
+        select_spy(mut s)
+        assert s.receive(voice_description(mode)) == .Described { dave_version: 1 }
+        assert s.backend.configured == mode && s.ready()
+        let .Some(wire) = s.seal(0x1234, 0x01020304, b"abc") else { s.close(); assert false; return }
+        assert s.backend.header.view_of().eq(b"\x80\x78\x12\x34\x01\x02\x03\x04\xff\xff\xff\xff")
+        assert s.backend.input.view_of().eq(b"abc")
+        let nonce = std.bytes.Bytes.zeroed(if aes { 12 } else { 24 })
+        assert s.backend.nonce.view_of().eq(nonce)
+        let .Some(p) = VoiceRtpPacket.parse(wire) else { s.close(); assert false; return }
+        assert p.header.eq(s.backend.header) && p.nonce_counter == 0
+        assert p.ciphertext.eq(b"fixed test response")
+        assert s.receive(r#"{"op":9,"d":null}"#) == .Nothing
+        assert s.discovered(std.sys.SocketAddr.localhost(1234)) == .Nothing
+        assert s.seal(2, 3, b"abc").is_some()
+        nonce.put_u32_be(0, 1)
+        assert s.backend.nonce.view_of().eq(nonce)
+        s.counter = std.u32.MAX.to_u64()
+        assert s.seal(3, 4, b"abc").is_some()
+        assert !s.ready() && s.seal(4, 5, b"abc").is_none()
+        s.close()
+    }
+}
+
+test "voice backend rejects missing tags and opens only authenticated RTP media" {
+    let s = VoiceTransportSession.new(TransportSpy { sealed: .Some(b"abc".to_vec()) }, 1)
+    let wire = rtp_packet(0x91, b"abcd\xbe\xde\x00\x01", 7)
+    let .Some(p) = VoiceRtpPacket.parse(wire) else { s.close(); assert false; return }
+    assert s.open(p).is_none() && s.backend.input.is_empty()
+    select_spy(mut s)
+    assert s.receive(voice_description(VOICE_XCHACHA)) is .Described { .. }
+    assert s.open(p).is_none()
+    assert p.header.eq(s.backend.header) && p.ciphertext.eq(s.backend.input)
+    let nonce = std.bytes.Bytes.zeroed(24)
+    nonce.put_u32_be(0, 0x87654321)
+    assert s.backend.nonce.view_of().eq(nonce)
+    s.backend.opened = .Some(b"short".to_vec())
+    assert s.open(p).is_none()
+    s.backend.opened = .Some(b"ext!xyz".to_vec())
+    assert s.open(p) == .Some(b"xyz".to_vec())
+    assert s.seal(1, 2, b"abc").is_none() && !s.ready()
+    s.close()
+}

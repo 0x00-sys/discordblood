@@ -4,6 +4,8 @@ pub struct Reply { pub status: u64, pub body: str }
 
 @derive(Copy)
 pub struct RequestOptions {
+    /// Maximum body bytes to buffer. Zero accepts only empty replies.
+    pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
     /// Additional attempts across all failures, including rate limits.
     pub max_retries: u8 = 4,
     /// When false a 429 still pauses the affected routes, but returns immediately.
@@ -87,14 +89,20 @@ priv fn request_body(
         q = q.with_header("X-Discord-Locale", code) catch { _ => fail Error { reason: "invalid Discord locale" } }
     }
     q.body = move payload
+    q.max_response_bytes = options.max_response_bytes
     let tries: u64 = 0
     while !b.quit.is_set() {
         if !route.is_empty() && !b.wait_turn(route, user) { break }
         let sent = try http.Client.execute(q)
         tries += 1
         let retry = tries <= options.max_retries.to_u64()
+        let oversized = false
         let r = match move sent {
             .Ok(r) => r,
+            .Err(.Response { status, headers, kind: .BodyTooLarge { .. }, .. }) => {
+                oversized = true
+                http.ClientResponse { status, headers }
+            },
             .Err(_) => {
                 if !route.is_empty() { b.limits.with { mut l => finish_scoped(mut l, route, std.sys.Clock.now(), Answer {}, user) } }
                 // The client error can include a token in the URL.
@@ -106,11 +114,14 @@ priv fn request_body(
         let (answer, retry_after) = answer_of(r)
         if !route.is_empty() { b.limits.with { mut l => finish_scoped(mut l, route, std.sys.Clock.now(), answer, user) } }
         let status = r.status.to_u64()
+        if oversized {
+            fail Error { reason: "Discord response too large", status: .Some(status), retry_after }
+        }
         if status == 429 && retry && options.retry_on_rate_limit && retry_after is .Some(delay) && delay > 0 {
             if route.is_empty() { let _ = b.quit.wait_timeout(delay) }
             continue
         }
-        if status >= 500 && method is .Get && retry {
+        if retry && retry_server_error(method, status, content_type) {
             let _ = b.quit.wait_timeout(tries * 500 * MS)
             continue
         }

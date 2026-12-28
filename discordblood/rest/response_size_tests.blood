@@ -1,0 +1,44 @@
+namespace discordblood
+
+test "response limits count bytes across chunks and release the route after overflow" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.set_chunk_size(1)
+        http.ClientStubCtrl.on_get("/api/v10/path", 200, "é")
+        let small = RequestOptions { max_response_bytes: 1 }
+        let result = try b.request(.Get, "/path", "GET /path", "", small)
+        assert result is .Err(Error { reason: "Discord response too large", status: .Some(200) })
+        assert http.ClientStubCtrl.request_count() == 1
+        assert http.ClientStubCtrl.open_body_count() == 0
+        let exact = RequestOptions { max_response_bytes: 2 }
+        assert (try b.request(.Get, "/path", "GET /path", "", exact)) is .Ok(Reply { body: "é" })
+    }
+}
+
+test "an oversized rate limit still applies Discord's global cooldown without replaying" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let headers = http.ClientHeaders.new()
+        headers.set("Retry-After", "30") ?? ()
+        headers.set("X-RateLimit-Scope", "global") ?? ()
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Exact { path: "/api/v10/a" }, 429, move headers, [65]))
+        let result = try b.request(.Get, "/a", "GET /a", "", RequestOptions { max_response_bytes: 0 })
+        assert result is .Err(Error { reason: "Discord response too large", status: .Some(429), retry_after: .Some(30000000000) })
+        assert http.ClientStubCtrl.request_count() == 1
+        let now = std.sys.Clock.now()
+        assert b.limits.with({ mut l => l.take("GET /other", now) }) is .Wait(_)
+    }
+}
+
+test "a zero limit accepts a HEAD response with a nonzero content length" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let headers = http.ClientHeaders.new()
+        headers.set("Content-Length", "1000") ?? ()
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Head, .Exact { path: "/api/v10/a" }, 200, move headers, []))
+        assert (try b.request(.Head, "/a", "HEAD /a", "", RequestOptions { max_response_bytes: 0 })) is .Ok(Reply { body: "" })
+    }
+}

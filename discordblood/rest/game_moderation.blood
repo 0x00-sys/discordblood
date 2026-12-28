@@ -1,0 +1,34 @@
+namespace discordblood
+
+pub fn Bot.update_lobby_message_moderation_metadata(
+    b: Bot, lobby: Id, message: Id, metadata: Map<str, str>,
+) needs { Io } fails { Error } {
+    if lobby.value == 0 { fail Error { reason: "invalid lobby ID" } }
+    put_moderation_metadata(b, "/lobbies/$lobby", "/lobbies/:lobby", message, metadata)?
+}
+
+/// Pass the two DM participants in either order.
+pub fn Bot.update_game_direct_message_moderation_metadata(
+    b: Bot, user1: Id, user2: Id, message: Id, metadata: Map<str, str>,
+) needs { Io } fails { Error } {
+    if user1.value == 0 || user2.value == 0 || user1 == user2 {
+        fail Error { reason: "a game direct message needs two distinct user IDs" }
+    }
+    put_moderation_metadata(b, "/partner-sdk/dms/$user1/$user2", "/partner-sdk/dms/:user1/:user2", message, metadata)?
+}
+
+priv fn put_moderation_metadata(
+    b: Bot, path: str, route: str, message: Id, metadata: Map<str, str>,
+) needs { Io } fails { Error } {
+    if message.value == 0 { fail Error { reason: "invalid message ID" } }
+    if !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
+    if metadata.len() > 5 { fail Error { reason: "moderation metadata allows at most 5 keys" } }
+    for key in metadata.keys_view() {
+        if key.char_count() > 1024 { fail Error { reason: "a moderation metadata key exceeds 1024 characters" } }
+    }
+    for value in metadata.values_view() {
+        if value.char_count() > 2000 { fail Error { reason: "a moderation metadata value exceeds 2000 characters" } }
+    }
+    let _ = b.request(.Put, "$path/messages/$message/moderation-metadata",
+        "PUT $route/messages/:message/moderation-metadata", std.json.encode(metadata))?
+}
