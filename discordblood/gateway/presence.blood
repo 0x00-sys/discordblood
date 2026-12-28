@@ -27,7 +27,12 @@ pub struct Presence {
     pub afk: bool = false,
 }
 
-/// Queues the latest presence for all shards, including those still connecting.
+priv struct GatewayPresence {
+    json: str = "",
+    shards: u64,
+}
+
+/// Fresh logins include the latest presence in Identify. Connected shards send an update.
 pub fn Bot.set_presence(b: Bot, p: Presence) fails { Error } {
     match p.status {
         "online" | "idle" | "dnd" | "invisible" | "offline" => (),
@@ -36,20 +41,40 @@ pub fn Bot.set_presence(b: Bot, p: Presence) fails { Error } {
     for a in p.activities {
         if a.name.is_empty() || a.kind > ACTIVITY_COMPETING { fail Error { reason: "invalid activity" } }
     }
-    let frame = "{\"op\":3,\"d\":${std.json.encode(p)}}"
-    if frame.len() > 4096 { fail Error { reason: "presence exceeds 4096 bytes" } }
-    b.presence.with { mut current =>
-        if current != frame {
-            current = frame.clone()
+    let json = std.json.encode(p)
+    let accepted = b.presence.with { mut current =>
+        if current.json != json {
+            if !presence_fits(b, json, current.shards) { return false }
+            current.json = json.clone()
             let _ = b.presence_version.fetch_add(1, .Release)
         }
+        true
     }
+    if !accepted { fail Error { reason: "Identify with presence exceeds 4096 bytes" } }
+}
+
+priv fn presence_fits(b: Bot, json: str, count: u64) -> bool {
+    if json.is_empty() { return true }
+    if json.len() > 4096 { return false }
+    let last = if b.selected is .Ok(ids) && !ids.is_empty() { ids[ids.len() - 1] } else { count - 1 }
+    let s = Session.new(last, count, b.options.intents)
+    identify_frame(s, b.token, b.options.compress, json).len() <= 4096
 }
 
 priv struct PresenceWindow {
     version: u64 = 0,
     sent: Vec<u64> = [],
     oldest: u64 = 0,
+}
+
+priv fn Bot.presence_snapshot(b: Bot, mut w: PresenceWindow) -> str {
+    let (version, json) = b.presence.with { mut current => (b.presence_version.load(.Relaxed), current.json.clone()) }
+    w.version = version
+    json
+}
+
+priv fn shard_identify(b: Bot, s: Session, mut w: PresenceWindow) -> str {
+    identify_frame(s, b.token, b.options.compress, b.presence_snapshot(mut w))
 }
 
 priv fn next_presence(b: Bot, mut w: PresenceWindow, now: u64) -> Option<str> {
@@ -61,7 +86,5 @@ priv fn next_presence(b: Bot, mut w: PresenceWindow, now: u64) -> Option<str> {
     } else {
         w.sent.push(now)
     }
-    let (version, frame) = b.presence.with { mut current => (b.presence_version.load(.Relaxed), current.clone()) }
-    w.version = version
-    .Some(frame)
+    .Some("{\"op\":3,\"d\":${b.presence_snapshot(mut w)}}")
 }

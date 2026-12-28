@@ -1,0 +1,42 @@
+namespace discordblood
+
+@derive(std.Json)
+priv struct CachedPresence {
+    status: str = "",
+    activities: Vec<RichActivity> = [],
+    client_status: Map<str, str> = Map.new(),
+}
+
+pub fn Bot.cached_presence(b: Bot, guild: Id, user: Id) -> Option<PresenceUpdate> {
+    let (entry, account) = b.cache.with { mut c =>
+        (c.entries.get_cloned(.Presence { guild, user }), c.member_users.get_cloned(user))
+    }
+    let .Some(record) = move entry else { return .None }
+    let .Some(current) = move account else { return .None }
+    let .Ok(p) = try std.json.decode<CachedPresence>(record.json) else { return .None }
+    .Some(PresenceUpdate {
+        guild_id: guild, user: move current.account, status: move p.status,
+        activities: move p.activities, client_status: move p.client_status,
+    })
+}
+
+priv fn cache_presence(
+    mut c: Cache, shard: u64, parent: Option<Id>, item: std.json.Cursor,
+    expected: Option<Id> = .None, batch: Map<Id, User> = Map.new(),
+) {
+    try {
+        let guild = if item.get_field("guild_id")? is .Some(field) { field.decode<Id>()? } else { parent ?? return }
+        if (parent ?? guild) != guild { return }
+        let user = merge_user(c, item.field("user")?, batch)?
+        if (expected ?? user.id) != user.id { return }
+        let key = CacheKey.Presence { guild, user: user.id }
+        let p = item.decode<CachedPresence>()?
+        if p.status != "offline" && c.entries.get_view(key) is .Some(old) {
+            let previous = std.json.decode<CachedPresence>(old.json)?
+            if item.get_field("status")?.is_none() { p.status = move previous.status }
+            if item.get_field("activities")?.is_none() { p.activities = move previous.activities }
+            if item.get_field("client_status")?.is_none() { p.client_status = move previous.client_status }
+        }
+        cache_user_record(mut c, key, user, Record { shard, guild: .Some(guild), channel: .None, json: std.json.encode(p) })
+    } catch { std.json.Bad { .. } => return }
+}
