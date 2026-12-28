@@ -136,6 +136,8 @@ Use `bot.cached_guild(id)` for server metadata, `bot.cached_channel(id)` for a c
 
 Use `bot.cached_user(id)` for a user from Ready, a user update or a member record. Use `bot.cached_member(guild, user)` for a server membership. Each takes one slot. Enable the Guild Members intent for membership updates. A cache miss tells you nothing about whether a user belongs to a server.
 
+Use `bot.cached_voice_state(guild, user)` for a user's voice state. Enable the Guild Voice States intent for updates. Each connected user takes one `.VoiceState` slot per server. The lookup returns `None` after a disconnect or eviction.
+
 ## Voice
 
 Voice signaling and recovery have been tested with local peers and test backends. Encrypted audio has not been verified on Discord.
