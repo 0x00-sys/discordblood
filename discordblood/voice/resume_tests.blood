@@ -1,0 +1,363 @@
+namespace discordblood
+
+const VOICE_RESUMED: str = r#"{"op":9,"seq":0,"d":null}"#
+
+priv fn resume_socket(mut pending: Option<http.WsConn>, url: str) -> Result<http.WsConn, Error> {
+    if url != "wss://voice.discord.media/?v=8" { return .Err(Error { reason: "wrong voice address" }) }
+    let .Some(conn) = pending.take() else { return .Err(Error { reason: "duplicate voice dial" }) }
+    .Ok(move conn)
+}
+
+priv fn check_resume_frames(mut peer: http.Socket, deadline: u64, expected: Vec<http.WsMessage>) needs { Io } fails { Error } {
+    loop {
+        let line = peer.read_line_str(4096, deadline) catch { _ => fail Error { reason: "missing upgrade" } }
+        let .Some(line) = line else { fail Error { reason: "missing header" } }
+        if line.is_empty() { break }
+    }
+    let rx = std.bytes.Bytes.new()
+    for message in expected {
+        loop {
+            match http.ws_decode_frame(rx, 4096) {
+                .Incomplete => {
+                    let n = peer.read(mut rx, 4096, deadline) catch { _ => fail Error { reason: "missing voice write" } }
+                    if n == 0 { fail Error { reason: "unexpected EOF" } }
+                },
+                .Frame { frame, consumed } => {
+                    let valid = match message {
+                        .Text(text) => frame.opcode == 1 && frame.payload == std.bytes.of_str(text),
+                        .Binary(bytes) => frame.opcode == 2 && frame.payload == bytes,
+                    }
+                    if !valid || !frame.fin || !frame.masked { fail Error { reason: "unexpected voice write" } }
+                    rx.consume(consumed)
+                    break
+                },
+                _ => fail Error { reason: "invalid voice write" },
+            }
+        }
+    }
+}
+
+test "voice resume acknowledges text, binary and wrapped sequences and delivers replay in order" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let frames = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut frames, true, 1, VOICE_HELLO, .None)
+        http.ws_encode_frame_into(mut frames, true, 1, r#"{"op":2,"seq":42}"#, .None)
+        let (conn, peer) = fake_voice_gateway(deadline, frames)?
+        defer peer.close_before(deadline)
+        let g = identify_voice(move conn, Id { value: 123 }, Id { value: 456 }, "s\"1", std.Redacted.new("fake\\token"), VoiceSinks.new(), 0)?
+        defer g.close()
+        assert (try g.resume("voice.discord.media", { _ => () })).is_err()
+        g.media_sink_wants(VoiceMediaSinkWants { any: 80 })?
+        assert g.next_message(deadline)? == .Some(.Text(VOICE_HELLO))
+        assert g.next_message(deadline)?.is_some()
+        let loss = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut loss, true, 8, b"\x0f\xafprivate", .None)
+        peer.write_all(loss, deadline)?
+        let .Err(err) = try g.next_message(deadline) else { assert false; return }
+        assert err.code == .Some(4015) && g.recovery() == .Some(.Resume)
+        let speaking = r#"{"op":5,"seq":65535,"d":{"speaking":1,"ssrc":7}}"#
+        let acks: Vec<i64> = [42, 258]
+        for i in 0..2 {
+            frames.clear()
+            http.ws_encode_frame_into(mut frames, true, 1, VOICE_HELLO, .None)
+            http.ws_encode_frame_into(mut frames, true, 1, speaking, .None)
+            http.ws_encode_frame_into(mut frames, true, 1, VOICE_RESUMED, .None)
+            http.ws_encode_frame_into(mut frames, true, 2, b"\x01\x02\xff", .None)
+            let (fresh, remote) = fake_voice_gateway(deadline, frames)?
+            defer remote.close_before(deadline)
+            let pending: Option<http.WsConn> = .Some(move fresh)
+            defer { if move pending is .Some(unused) { unused.abort() } }
+            let seen: Vec<http.WsMessage> = []
+            resume_voice(mut g, "voice.discord.media:80", { message => seen.push(message.clone()) },
+                { url => resume_socket(mut pending, url) })?
+            assert seen == [.Text(VOICE_HELLO), .Text(speaking.clone()), .Text(VOICE_RESUMED)]
+            assert g.heartbeat.seq_ack() == 0 && g.recovery().is_none()
+            assert g.next_message(deadline)? == .Some(.Binary([1, 2, 255]))
+            assert g.media_sinks().frame == .Some(r#"{"op":15,"d":{"any":80}}"#)
+            g.media_sink_wants(VoiceMediaSinkWants { any: 80 })?
+            let request = r#"{"op":7,"d":{"server_id":"123","session_id":"s\"1","token":"fake\\token","seq_ack":ACK}}"#
+            check_resume_frames(mut remote, deadline, [
+                .Text(request.replace("ACK", "${acks[i]}")),
+                .Text("{\"op\":3,\"d\":{\"t\":${i + 2},\"seq_ack\":${acks[i]}}}"),
+                .Text(r#"{"op":15,"d":{"any":80}}"#),
+            ])?
+            remote.write_all(loss, deadline)?
+            assert (try g.next_message(deadline)).is_err()
+            assert g.recovery() == .Some(.Resume)
+        }
+    }
+}
+
+test "voice DAVE resume keeps the backend and processes MLS on both sides of Resumed once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let frames = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut frames, true, 1, voice_description(VOICE_XCHACHA), .None)
+        http.ws_encode_frame_into(mut frames, true, 2, b"\xff\xfe\x19\x09", .None)
+        let (conn, peer) = fake_voice_gateway(deadline, frames)?
+        defer peer.close_before(deadline)
+        let c = dave_credentials()
+        let closed = std.sync.Shared.new_mutex<Vec<u16>>([])
+        defer closed.release_mutex()
+        let gateway = identify_voice(move conn, c.guild_id, c.user_id, c.session_id, c.token, VoiceSinks.new(), 2)?
+        let g = VoiceDaveGateway { gateway, backend: TestDave { version: 2, closed: closed.share() }, version: 2 }
+        defer g.close()
+        assert g.next_message(deadline)?.is_some()
+        assert g.next_message(deadline)?.is_some()
+        frames.clear()
+        http.ws_encode_frame_into(mut frames, true, 8, b"\x0f\xaf", .None)
+        peer.write_all(frames, deadline)?
+        assert (try g.next_message(deadline)).is_err()
+        frames.clear()
+        http.ws_encode_frame_into(mut frames, true, 2, b"\xff\xff\x1b\x00\x01\x07", .None)
+        http.ws_encode_frame_into(mut frames, true, 1, VOICE_RESUMED, .None)
+        http.ws_encode_frame_into(mut frames, true, 2, b"\x00\x01\x1e\x00\x02\x08", .None)
+        let (fresh, remote) = fake_voice_gateway(deadline, frames)?
+        defer remote.close_before(deadline)
+        let pending: Option<http.WsConn> = .Some(move fresh)
+        defer { if move pending is .Some(unused) { unused.abort() } }
+        let seen: Vec<http.WsMessage> = []
+        resume_dave_voice(mut g, c.endpoint, { message => seen.push(message.clone()) },
+            { url => resume_socket(mut pending, url) })?
+        assert seen == [.Binary([255, 255, 27, 0, 1, 7]), .Text(VOICE_RESUMED)]
+        assert g.dave_version() == .Some(1) && g.backend.versions == [1] && g.backend.senders == [[9]]
+        assert g.backend.proposals_seen == [[0, 1, 7]] && g.backend.welcomes.is_empty()
+        assert g.next_message(deadline)? == .Some(.Binary([0, 1, 30, 0, 2, 8]))
+        assert g.backend.welcomes == [(2, [8])] && closed.with_mutex({ seen => seen.is_empty() })
+        check_resume_frames(mut remote, deadline, [
+            .Text(r#"{"op":7,"d":{"server_id":"123","session_id":"session","token":"fake","seq_ack":65534}}"#),
+            .Binary([28, 254, 0, 9]),
+            .Text(r#"{"op":23,"d":{"transition_id":2}}"#),
+        ])?
+        assert g.backend.prepared == [(2, 1)]
+        frames.clear()
+        http.ws_encode_frame_into(mut frames, true, 8, b"\x0f\xaf", .None)
+        remote.write_all(frames, deadline)?
+        assert (try g.next_message(deadline)).is_err()
+        g.backend.reject = true
+        frames.clear()
+        http.ws_encode_frame_into(mut frames, true, 2, b"\x00\x02\x19private", .None)
+        http.ws_encode_frame_into(mut frames, true, 1, VOICE_RESUMED, .None)
+        let (bad, reject) = fake_voice_gateway(deadline, frames)?
+        defer reject.close_before(deadline)
+        let retry: Option<http.WsConn> = .Some(move bad)
+        defer { if move retry is .Some(unused) { unused.abort() } }
+        let .Err(err) = try resume_dave_voice(mut g, c.endpoint, { message => seen.push(message.clone()) },
+            { url => resume_socket(mut retry, url) }) else { assert false; return }
+        assert err.reason == "DAVE backend rejected MLS message" && seen.len() == 2
+        assert g.failed && g.gateway.conn.is_none() && g.recovery() == .Some(.Rejoin)
+        let .Err(again) = try g.resume(c.endpoint, { _ => () }) else { assert false; return }
+        assert again.reason == "DAVE session failed"
+    }
+}
+
+priv fn disconnected_voice() -> VoiceGateway {
+    let recovery = voice_recovery()
+    let _ = voice_closed(mut recovery, .Some(4015), 0)
+    VoiceGateway { conn: .None, session_id: "session", heartbeat: VoiceHeartbeat.new(), recovery, sinks: VoiceSinks.new() }
+}
+
+test "voice resume refuses other hosts and stops after dial or write failure" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for endpoint in ["secret@voice.discord.media", "voice.discord.media"] {
+            let g = disconnected_voice()
+            defer g.close()
+            let .Err(err) = try g.resume(endpoint, { _ => () }) else { assert false; return }
+            if endpoint == "voice.discord.media" {
+                assert err.reason == "voice gateway connect failed: DNS lookup failed"
+            } else {
+                assert err.reason == "invalid voice gateway endpoint"
+            }
+            assert g.recovery() == .Some(.Rejoin) && g.conn.is_none()
+        }
+        let g = disconnected_voice()
+        defer g.close()
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let frames = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut frames, true, 8, b"\x03\xe8", .None)
+        let (conn, peer) = fake_voice_gateway(deadline, frames)?
+        defer peer.close_before(deadline)
+        assert (try conn.next_event(deadline)) is .Ok(.Some(.Closed(_)))
+        let pending: Option<http.WsConn> = .Some(move conn)
+        defer { if move pending is .Some(unused) { unused.abort() } }
+        let .Err(err) = try resume_voice(mut g, "voice.discord.media", { _ => () },
+            { url => resume_socket(mut pending, url) }) else { assert false; return }
+        assert err.reason == "could not send voice Resume" && g.conn.is_none()
+        assert g.recovery() == .Some(.Rejoin)
+    }
+}
+
+test "voice resume rejects invalid replies, keeps close decisions and closes the socket" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let cases = [
+            r#"{"op":9,"d":"private"}"#, r#"{"op":9}"#, r#"{"op":2}"#, r#"{"op":4}"#, "private",
+            "4006", "4017", "4014", "4022",
+        ]
+        for item in cases {
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let frames = std.bytes.Bytes.new()
+            if item.starts_with("40") {
+                let payload = std.bytes.Bytes.new()
+                payload.push_u16_be(std.num.parse_u16(item)?)
+                payload.push_str("private")
+                http.ws_encode_frame_into(mut frames, true, 8, payload, .None)
+            } else {
+                http.ws_encode_frame_into(mut frames, true, 1, item, .None)
+            }
+            let upgrade = item == "4022"
+            let initial = if upgrade { frames.len() } else { 0 }
+            let (conn, peer) = fake_voice_gateway(deadline, frames.view_of()[0..initial])?
+            defer peer.close_before(deadline)
+            let pending: Option<http.WsConn> = .Some(move conn)
+            defer { if move pending is .Some(unused) { unused.abort() } }
+            if !upgrade { peer.write_all(frames, deadline)? }
+            let g = disconnected_voice()
+            defer g.close()
+            let seen: u64 = 0
+            let .Err(err) = try resume_voice(mut g, "voice.discord.media", { _ => seen += 1 },
+                { url => resume_socket(mut pending, url) }) else { assert false; return }
+            assert !err.reason.contains("private") && seen == 0 && g.conn.is_none()
+            if item.starts_with("40") { assert err.reason == "voice gateway closed with code $item" }
+            match item {
+                "4017" | "4022" => assert g.recovery() == .Some(.Stop),
+                "4014" => assert g.recovery() is .Some(.WaitForMove { .. }),
+                _ => assert g.recovery() == .Some(.Rejoin),
+            }
+            assert (try g.next_message(deadline)).is_err()
+            assert (try g.resume("voice.discord.media", { _ => () })).is_err()
+            if !upgrade {
+                check_resume_frames(mut peer, deadline, [
+                    .Text(r#"{"op":7,"d":{"server_id":"123","session_id":"session","token":"old","seq_ack":-1}}"#),
+                ])?
+            }
+            let rx = std.bytes.Bytes.new()
+            while peer.read(mut rx, 4096, deadline)? > 0 {}
+        }
+    }
+}
+
+test "voice heartbeat loss allows resume and retires the old socket even on failure" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let frames = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut frames, true, 1, VOICE_HELLO, .None)
+        let (conn, peer) = fake_voice_gateway(deadline, frames)?
+        defer peer.close_before(deadline)
+        let c = dave_credentials()
+        let g = identify_voice(move conn, c.guild_id, c.user_id, c.session_id, c.token, VoiceSinks.new(), 0)?
+        defer g.close()
+        assert g.next_message(deadline)? == .Some(.Text(VOICE_HELLO))
+        g.heartbeat.deadline = 0
+        let .Err(err) = try g.next_message(deadline) else { assert false; return }
+        assert err.reason == "missed voice heartbeat ACK" && g.recovery() == .Some(.Resume)
+        assert (try g.resume(c.endpoint, { _ => () })).is_err()
+        assert g.conn.is_none() && g.recovery() == .Some(.Rejoin)
+        let rx = std.bytes.Bytes.new()
+        while peer.read(mut rx, 4096, deadline)? > 0 {}
+    }
+}
+
+test "voice replay cannot extend the wait for Resumed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let frames = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut frames, true, 1, r#"{"op":5,"seq":1}"#, .None)
+        http.ws_encode_frame_into(mut frames, true, 1, VOICE_RESUMED, .None)
+        let (conn, peer) = fake_voice_gateway(deadline, frames)?
+        defer peer.close_before(deadline)
+        let pending: Option<http.WsConn> = .Some(move conn)
+        defer { if move pending is .Some(unused) { unused.abort() } }
+        let g = disconnected_voice()
+        defer g.close()
+        provide { std.sys.Clock.Test } {
+            let .Err(err) = try resume_voice(mut g, "voice.discord.media", { _ =>
+                std.sys.Clock.Test.advance(std.time.nanos(10 * SECOND))
+            }, { url => resume_socket(mut pending, url) }) else { assert false; return }
+            assert err.reason == "voice resume timed out"
+            assert g.heartbeat.seq_ack() == 1 && g.conn.is_none() && g.recovery() == .Some(.Rejoin)
+        }
+    }
+}
+
+test "voice participant replay keeps the speaker map and delivers membership before MLS" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let frames = std.bytes.Bytes.new()
+        let join = r#"{"op":11,"seq":1,"d":{"user_ids":["2","3"]}}"#
+        let speaking = r#"{"op":5,"seq":2,"d":{"user_id":"3","ssrc":7,"speaking":5}}"#
+        http.ws_encode_frame_into(mut frames, true, 1, join, .None)
+        http.ws_encode_frame_into(mut frames, true, 1, speaking, .None)
+        http.ws_encode_frame_into(mut frames, true, 2, b"\x00\x03\x19\x42", .None)
+        http.ws_encode_frame_into(mut frames, true, 1, r#"{"op":9,"d":null}"#, .None)
+        let (conn, peer) = fake_voice_gateway(deadline, frames)?
+        defer peer.close_before(deadline)
+        let pending: Option<http.WsConn> = .Some(move conn)
+        defer { if move pending is .Some(unused) { unused.abort() } }
+        let g = VoiceDaveGateway { gateway: disconnected_voice(), backend: ParticipantSpy {}, version: 1 }
+        defer g.close()
+        let s = VoiceSpeakers.new()
+        let _ = receive_dave_participants(mut s, Id { value: 456 }, mut g.backend, r#"{"op":11,"d":{"user_ids":["2"]}}"#)?
+        s.receive(r#"{"op":5,"d":{"user_id":"2","ssrc":6,"speaking":1}}"#)?
+        let updates: Vec<VoiceSpeakingUpdate> = []
+        resume_voice_participants(mut g, "voice.discord.media", mut s, { _, update =>
+            if update is .Some(event) { updates.push(event) }
+        }, { url => resume_socket(mut pending, url) })?
+        assert g.backend.calls == ["add 2", "add 3", "sender"]
+        assert s.lookup(6) == .Some(Id { value: 2 }) && s.lookup(7) == .Some(Id { value: 3 })
+        assert updates == [VoiceSpeakingUpdate { user_id: Id { value: 3 }, ssrc: 7, flags: 5 }]
+        frames.clear()
+        http.ws_encode_frame_into(mut frames, true, 8, b"\x03\xe8", .None)
+        peer.write_all(frames, deadline)?
+    }
+}
+
+test "voice resume reannounces speaking and keeps the UDP socket, RTP sequence and transport nonce" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let (conn, peer) = fake_voice_gateway(deadline, [])?
+        defer peer.close_before(deadline)
+        let g = send_gateway(move conn)?
+        defer g.close()
+        let t = send_transport()
+        defer t.close()
+        let q = VoiceOpusQueues.new(true)
+        defer q.release()
+        let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move server)
+        std.sys.Net.set_nonblocking(server, true)?
+        let client = std.sys.dial_udp(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+        defer std.sys.Net.close_quiet(move client)
+        let s = VoiceOpusSender.new(std.u32.MAX, SPEAKING_PRIORITY)?
+        assert q.send([0x80, 1, 2]).is_ok()
+        assert s.send(mut g, mut t, q, client)? == .Speaking
+        provide { std.sys.Clock.Test } {
+            assert s.send(mut g, mut t, q, client)? == .Sent
+            expect_sent(server, 0, 0, 0)?
+        }
+        let frames = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut frames, true, 8, b"\x0f\xaf", .None)
+        peer.write_all(frames, deadline)?
+        assert (try g.next_message(deadline)).is_err()
+        assert !g.dave_ready()
+        assert q.send([0x80, 3, 4]).is_ok()
+        frames.clear()
+        http.ws_encode_frame_into(mut frames, true, 1, VOICE_RESUMED, .None)
+        let (fresh, remote) = fake_voice_gateway(deadline, frames)?
+        defer remote.close_before(deadline)
+        let pending: Option<http.WsConn> = .Some(move fresh)
+        defer { if move pending is .Some(unused) { unused.abort() } }
+        resume_dave_voice(mut g, "voice.discord.media", { _ => () }, { url => resume_socket(mut pending, url) })?
+        assert g.dave_ready() && t.ready()
+        assert s.send(mut g, mut t, q, client)? == .Speaking && q.audio_ready()
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.nanos(2_500_000))
+            assert s.send(mut g, mut t, q, client)? == .Sent
+            expect_sent(server, 1, 120, 1)?
+        }
+        assert g.backend.frames == [[0x80, 1, 2], [0x80, 3, 4]]
+        frames.clear()
+        http.ws_encode_frame_into(mut frames, true, 8, b"\x03\xe8", .None)
+        remote.write_all(frames, deadline)?
+    }
+}

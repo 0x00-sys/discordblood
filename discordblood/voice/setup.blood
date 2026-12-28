@@ -30,7 +30,7 @@ pub fn VoiceSetup.connect(s: VoiceSetup, c: VoiceCredentials, sinks: VoiceSinks 
     let g = VoiceGateway.connect(c.guild_id, c.user_id, c.session_id, c.endpoint, c.token, sinks) catch {
         e => { s.check()?; fail e },
     }
-    errdefer g.conn.abort()
+    errdefer abort_voice_socket(move g.conn)
     s.check()?
     move g
 }
@@ -44,7 +44,7 @@ pub fn VoiceSetup.connect_dave<B: ?Discard + VoiceDaveBackend>(s: VoiceSetup, c:
     }
     errdefer {
         let VoiceDaveGateway { gateway, backend, .. } = move g
-        gateway.conn.abort()
+        abort_voice_socket(move gateway.conn)
         VoiceDaveBackend.close(move backend)
     }
     s.check()?
