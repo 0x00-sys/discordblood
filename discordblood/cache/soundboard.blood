@@ -1,0 +1,75 @@
+namespace discordblood
+
+pub fn Bot.cached_soundboard_sound(b: Bot, id: Id) -> Option<SoundboardSound> {
+    cached<SoundboardSound>(b, .SoundboardSound(id))
+}
+
+priv fn stale_sounds(c: Cache, e: Event, guild: Id) -> bool {
+    let .Some(sequence) = e.sequence else { return false }
+    let .Some(size) = c.guild_sizes.get_view(guild) else { return false }
+    size.shard == e.shard && size.sound_sequence is .Some(last) && sequence <= last
+}
+
+priv fn remember_sound_sequence(mut c: Cache, e: Event, guild: Id) {
+    if e.sequence.is_some() {
+        let _ = c.guild_sizes.modify(guild) { mut size => if size.owners > 0 { size.sound_sequence = e.sequence } }
+    }
+}
+
+priv fn valid_sound(guild: Id, sound: SoundboardSound) -> bool {
+    guild.value != 0 && sound.sound_id.value != 0 && (sound.guild_id ?? guild) == guild &&
+        sound.volume >= 0.0 && sound.volume <= 1.0
+}
+
+priv fn prepare_sounds(c: Cache, guild: Id, mut sounds: Vec<SoundboardSound>) -> bool {
+    let ids = Set.new<Id>()
+    for sound in mut sounds {
+        if !valid_sound(guild, sound) || !ids.insert(sound.sound_id) { return false }
+        if c.entries.get_view(.SoundboardSound(sound.sound_id)) is .Some(old) && old.guild != .Some(guild) { return false }
+        sound.guild_id = .Some(guild)
+    }
+    true
+}
+
+priv fn forget_sounds(mut c: Cache, guild: Id) {
+    forget(mut c) { key, item => key is .SoundboardSound(_) && item.guild == .Some(guild) }
+}
+
+priv fn cache_sound(mut c: Cache, shard: u64, sound: SoundboardSound) {
+    cache_put(mut c, .SoundboardSound(sound.sound_id), Record {
+        shard, guild: sound.guild_id, channel: .None, json: std.json.encode(sound),
+    })
+}
+
+priv fn cache_sound_list(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let list = std.json.decode<SoundboardSoundsEvent>(e.json)?
+    let guild = list.guild_id
+    if guild.value == 0 || guild_cache_shard(c, guild) != .Some(e.shard) || stale_sounds(c, e, guild) { return }
+    if !prepare_sounds(c, guild, mut list.soundboard_sounds) { return }
+    forget_sounds(mut c, guild)
+    for sound in list.soundboard_sounds { cache_sound(mut c, e.shard, sound) }
+    remember_sound_sequence(mut c, e, guild)
+}
+
+@derive(Copy, std.Json)
+priv struct SoundChange { guild_id: Id, sound_id: Id }
+
+priv fn cache_sound_event(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let change = std.json.decode<SoundChange>(e.json)?
+    let guild = change.guild_id
+    if guild.value == 0 || change.sound_id.value == 0 || guild_cache_shard(c, guild) != .Some(e.shard) { return }
+    if stale_sounds(c, e, guild) { return }
+    let key = CacheKey.SoundboardSound(change.sound_id)
+    let previous = c.entries.get_view(key)
+    if previous is .Some(old) && (old.shard != e.shard || old.guild != .Some(guild)) { return }
+    if e.name == "GUILD_SOUNDBOARD_SOUND_DELETE" {
+        cache_remove(mut c, key)
+    } else {
+        let sound = if e.name == "GUILD_SOUNDBOARD_SOUND_UPDATE" && previous is .Some(old) {
+            std.json.decode<SoundboardSound>(merge_fields(old.json, e.json)?)?
+        } else { std.json.decode<SoundboardSound>(e.json)? }
+        if !valid_sound(guild, sound) || sound.sound_id != change.sound_id || sound.guild_id != .Some(guild) { return }
+        cache_sound(mut c, e.shard, sound)
+    }
+    remember_sound_sequence(mut c, e, guild)
+}

@@ -4,16 +4,6 @@ pub fn Bot.cached_scheduled_event(b: Bot, id: Id) -> Option<ScheduledEvent> {
     cached<ScheduledEvent>(b, .ScheduledEvent(id))
 }
 
-priv fn scheduled_guild_shard(c: Cache, guild: Id) -> Option<u64> {
-    if guild_cache_shard(c, guild) is .Some(shard) { return .Some(shard) }
-    if !c.guild_sizes.contains(guild) { return .None }
-    let owner: Option<u64> = .None
-    c.entries.for_each { key, item =>
-        if key is .ScheduledEvent(_) && item.guild == .Some(guild) { owner = .Some(item.shard) }
-    }
-    owner
-}
-
 priv fn valid_event_channel(c: Cache, event: ScheduledEvent, shard: Option<u64>) -> bool {
     let .Some(id) = event.channel_id else { return true }
     if id.value == 0 { return false }
@@ -60,7 +50,7 @@ priv fn cache_scheduled_event(mut c: Cache, e: Event) fails { std.json.Bad } {
         if e.name == "GUILD_SCHEDULED_EVENT_UPDATE" { std.json.decode<ScheduledEvent>(merge_fields(old.json, e.json)?)? }
         else { std.json.decode<ScheduledEvent>(e.json)? }
     } else {
-        if e.name == "GUILD_SCHEDULED_EVENT_DELETE" || scheduled_guild_shard(c, change.guild_id) != .Some(e.shard) { return }
+        if e.name == "GUILD_SCHEDULED_EVENT_DELETE" || guild_cache_shard(c, change.guild_id) != .Some(e.shard) { return }
         std.json.decode<ScheduledEvent>(e.json)?
     }
     if valid_event_channel(c, event, .Some(e.shard)) { cache_scheduled(mut c, e.shard, event) }
