@@ -1,0 +1,19 @@
+namespace discordblood
+
+pub fn Event.previous_stage_instance(e: Event) -> Option<StageInstance> {
+    if e.name != "STAGE_INSTANCE_UPDATE" && e.name != "STAGE_INSTANCE_DELETE" { return .None }
+    let .Some(old) = e.previous else { return .None }
+    try std.json.decode<StageInstance>(old.json)
+}
+
+pub fn Event.previous_scheduled_event(e: Event) -> Option<ScheduledEvent> {
+    if e.name != "GUILD_SCHEDULED_EVENT_UPDATE" && e.name != "GUILD_SCHEDULED_EVENT_DELETE" { return .None }
+    let .Some(old) = e.previous else { return .None }
+    try std.json.decode<ScheduledEvent>(old.json)
+}
+
+pub fn Event.previous_soundboard_sound(e: Event) -> Option<SoundboardSound> {
+    if e.name != "GUILD_SOUNDBOARD_SOUND_UPDATE" && e.name != "GUILD_SOUNDBOARD_SOUND_DELETE" { return .None }
+    let .Some(old) = e.previous else { return .None }
+    try std.json.decode<SoundboardSound>(old.json)
+}
