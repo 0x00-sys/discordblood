@@ -17,7 +17,7 @@ A Discord library for Blood. It should be small, fast, and hard to use wrong.
 | `discordblood/cache/` | Shared record limit, type selection and event snapshots |
 | `discordblood/voice/` | Joins, recovery, UDP, Opus queues and encryption interfaces |
 | `examples/` | Small bots |
-| `stress/` | A bot and a fake Discord that breaks connections |
+| `stress/` | A bot and local Discord peer for gateway faults and HTTP scenarios |
 | `bench/` | Comparison with the discordgo fork |
 | `ROADMAP.md` | What to build next |
 
@@ -70,6 +70,8 @@ Check public struct literals from an example package. A private field blocks con
 For cache changes, test disabled caching, selected types and eviction. Queue a later change before reading a previous value.
 
 For `cache/voice_states.blood`, test the same user in two servers. A null `channel_id` disconnects the user in one server. An omitted `channel_id` keeps the cached channel.
+
+Run the [local scenario](README.md#test-against-fake-discord) for changes to `stress/scenario.blood` or `stress/fake/scenario.go`. Use only the fixed fake credentials. Leave `SCENARIO` unset for the fault and stress run.
 
 New logic needs a test that would fail without it. Keep protocol logic free of I/O so its tests are instant.
 

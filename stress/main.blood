@@ -1,4 +1,3 @@
-/// Runs a bot against stress/fake.go, and checks that it lost nothing.
 namespace stress
 
 pub fn main() -> u8 {
@@ -13,6 +12,7 @@ pub fn main() -> u8 {
 fn number(name: str, or: u64) -> u64 needs { std.sys.Env } { std.num.parse_u64(std.sys.Env.var(name) ?? "") ?? or }
 
 fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
+    if std.sys.Env.var("SCENARIO") == .Some("1") { return scenario() }
     let shards = number("SHARDS", 4)
     let each = number("EVENTS", 50_000)
     let workers = number("WORKERS", 16)
