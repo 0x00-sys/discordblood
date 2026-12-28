@@ -1,0 +1,5 @@
+namespace discordblood
+
+pub fn Event.application_command_permissions_update(e: Event) -> Option<GuildCommandPermissions> fails { Error } {
+    e.decode<GuildCommandPermissions>("APPLICATION_COMMAND_PERMISSIONS_UPDATE")?
+}

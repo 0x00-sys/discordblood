@@ -1,0 +1,33 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct AutoModerationActionExecution {
+    pub guild_id: Id,
+    pub action: AutoModerationAction,
+    pub rule_id: Id,
+    pub rule_trigger_type: u64,
+    pub user_id: Id,
+    pub channel_id: Option<Id> = .None,
+    pub message_id: Option<Id> = .None,
+    pub alert_system_message_id: Option<Id> = .None,
+    /// Discord requires the message content intent for content and matched_content.
+    pub content: Option<str> = .None,
+    pub matched_keyword: Option<str> = .None,
+    pub matched_content: Option<str> = .None,
+}
+
+pub fn Event.auto_moderation_rule_create(e: Event) -> Option<AutoModerationRule> fails { Error } {
+    e.decode<AutoModerationRule>("AUTO_MODERATION_RULE_CREATE")?
+}
+
+pub fn Event.auto_moderation_rule_update(e: Event) -> Option<AutoModerationRule> fails { Error } {
+    e.decode<AutoModerationRule>("AUTO_MODERATION_RULE_UPDATE")?
+}
+
+pub fn Event.auto_moderation_rule_delete(e: Event) -> Option<AutoModerationRule> fails { Error } {
+    e.decode<AutoModerationRule>("AUTO_MODERATION_RULE_DELETE")?
+}
+
+pub fn Event.auto_moderation_action_execution(e: Event) -> Option<AutoModerationActionExecution> fails { Error } {
+    e.decode<AutoModerationActionExecution>("AUTO_MODERATION_ACTION_EXECUTION")?
+}

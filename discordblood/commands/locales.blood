@@ -1,0 +1,86 @@
+namespace discordblood
+
+@derive(std.Json)
+priv struct CommandOptionPayload {
+    @std.Json(rename: "type") kind: u64,
+    name: str,
+    description: str,
+    @std.Json(omit_empty) name_localized: Option<str> = .None,
+    @std.Json(omit_empty) name_localizations: Option<Map<str, str>> = .None,
+    @std.Json(omit_empty) description_localized: Option<str> = .None,
+    @std.Json(omit_empty) description_localizations: Option<Map<str, str>> = .None,
+    @std.Json(omit_empty) required: Option<bool> = .None,
+    @std.Json(omit_empty) choices: Vec<CommandChoice> = [],
+    @std.Json(omit_empty) options: Vec<CommandOption> = [],
+    @std.Json(omit_empty) channel_types: Vec<u64> = [],
+    @std.Json(omit_empty) min_value: Option<f64> = .None,
+    @std.Json(omit_empty) max_value: Option<f64> = .None,
+    @std.Json(omit_empty) min_length: Option<u64> = .None,
+    @std.Json(omit_empty) max_length: Option<u64> = .None,
+    @std.Json(omit_empty) autocomplete: Option<bool> = .None,
+    @std.Json(omit_empty) file_types: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct CommandChoicePayload {
+    name: str,
+    @std.Json(omit_empty) name_localized: Option<str> = .None,
+    @std.Json(omit_empty) name_localizations: Option<Map<str, str>> = .None,
+    value: ChoiceValue,
+}
+
+impl std.Json for CommandOption {
+    fn to_json(o: Self, mut out: [u8], mut at: u64) {
+        let payload = CommandOptionPayload {
+            kind: o.kind, name: o.name.clone(), description: o.description.clone(),
+            name_localizations: o.name_localizations.clone(), description_localizations: o.description_localizations.clone(),
+            required: o.required, choices: o.choices.clone(), options: o.options.clone(), channel_types: o.channel_types.clone(),
+            min_value: o.min_value, max_value: o.max_value, min_length: o.min_length, max_length: o.max_length,
+            autocomplete: o.autocomplete, file_types: o.file_types.clone(),
+        }
+        std.Json.to_json(payload, mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let o: CommandOptionPayload = std.Json.from_json_at(bytes, mut at, depth)?
+        CommandOption {
+            kind: o.kind, name: o.name, description: o.description,
+            name_localized: o.name_localized, description_localized: o.description_localized,
+            name_localizations: o.name_localizations, description_localizations: o.description_localizations,
+            required: o.required, choices: o.choices, options: o.options, channel_types: o.channel_types,
+            min_value: o.min_value, max_value: o.max_value, min_length: o.min_length, max_length: o.max_length,
+            autocomplete: o.autocomplete, file_types: o.file_types,
+        }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "command option", found: .Missing }
+    }
+}
+
+impl std.Json for CommandChoice {
+    fn to_json(c: Self, mut out: [u8], mut at: u64) {
+        std.Json.to_json(CommandChoicePayload {
+            name: c.name.clone(), name_localizations: c.name_localizations.clone(), value: c.value.clone(),
+        }, mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let c: CommandChoicePayload = std.Json.from_json_at(bytes, mut at, depth)?
+        CommandChoice {
+            name: c.name, name_localized: c.name_localized, name_localizations: c.name_localizations, value: c.value,
+        }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "command choice", found: .Missing }
+    }
+}

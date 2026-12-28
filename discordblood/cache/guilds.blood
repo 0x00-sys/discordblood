@@ -28,6 +28,10 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     let g = std.json.decode<Guild>(e.json)?
     let guild = g.id
     if g.unavailable { mark_unavailable(mut c, guild, e.shard)?; return }
+    let threads: Vec<ChannelChange> = []
+    if e.name == "GUILD_CREATE" && !g.threads.is_empty() {
+        threads = std.json.Cursor.new(e.json).field("threads")?.decode<Vec<ChannelChange>>()?
+    }
     if e.name == "GUILD_CREATE" && c.guild_sizes.contains(guild) {
         forget(mut c) { _, item => item.guild == .Some(guild) }
     }
@@ -40,7 +44,13 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     } else {
         for member in g.members { cache_member(mut c, e.shard, guild, member) }
         for channel in g.channels { cache_channel(mut c, e.shard, .Some(guild), channel) }
-        for thread in g.threads { cache_channel(mut c, e.shard, .Some(guild), thread) }
+        for i in 0..g.threads.len() {
+            let thread = g.threads[i]
+            cache_channel(mut c, e.shard, .Some(guild), thread)
+            if threads.get_view(i) is .Some(entry) && entry.id == thread.id {
+                cache_embedded_member(mut c, e.shard, guild, thread, entry.raw_member)
+            }
+        }
         g.channels = []
         g.threads = []
         g.members = []
