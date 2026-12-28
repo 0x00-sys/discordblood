@@ -102,3 +102,33 @@ test "voice discovery rejects UDP replies from another port and times out" {
         assert elapsed >= 25 * MS && elapsed < 2 * SECOND
     }
 }
+
+test "closing voice setup interrupts discovery without closing the caller's UDP socket" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move server)
+        std.sys.Net.set_nonblocking(server, true)?
+        let client = std.sys.dial_udp(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+        defer std.sys.Net.close_quiet(move client)
+        let local = std.sys.SocketAddr.localhost(std.sys.Net.local_port(client)?)
+        with_voice_setup { setup =>
+            scope {
+                let worker = fork { try discover_voice_address(client, 0x89abcdef, 5 * SECOND) }
+                let ready = try voice_test_readable(server)
+                let start = std.sys.Clock.now()
+                setup.close()
+                let result = worker.join_ok()
+                assert ready is .Ok(true)
+                assert result is .Err(std.sys.IoError { kind: .Other { code }, .. }) && code == std.os.ECANCELED
+                assert std.sys.Clock.now() - start < 2 * SECOND
+                assert (try discover_voice_address(client, 1, SECOND)).is_err()
+            }
+        }
+        let request = std.bytes.Bytes.new()
+        assert std.sys.Net.recv_from(server, mut request, 74)?.addr == local
+        assert request.view_of().eq(discovery_request(0x89abcdef).view_of())
+        assert (try std.sys.Net.recv_from(server, mut request, 74)) is .Err(std.sys.IoError { kind: .WouldBlock, .. })
+        assert std.sys.Net.send_to(server, local, discovery_reply("203.0.113.10", 4242))? == 74
+        assert discover_voice_address(client, 0x89abcdef, SECOND)? == std.sys.SocketAddr.parse("203.0.113.10:4242")?
+    }
+}
