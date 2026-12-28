@@ -1,0 +1,47 @@
+namespace discordblood
+
+test "rate limited member requests expose fractional seconds, guild and optional nonce" {
+    let event = Event { shard: 2, name: "RATE_LIMITED", json: r#"{
+        "opcode":8,"retry_after":2.5,"meta":{"guild_id":"9007199254740993","nonce":"members"}
+    }"# }
+    let .Some(limit) = event.rate_limited()? else { assert false; return }
+    assert limit.opcode == 8 && limit.retry_after == 2.5
+    assert limit.meta.guild_id == .Some(Id { value: 9007199254740993 })
+    assert limit.meta.nonce == .Some("members")
+
+    event.json = r#"{"opcode":8,"retry_after":1,"meta":{"guild_id":"7"}}"#
+    let .Some(other) = event.rate_limited()? else { assert false; return }
+    assert other.retry_after == 1.0 && other.meta.nonce.is_none()
+}
+
+test "rate limits keep future opcodes and raw request metadata" {
+    let json = r#"{"opcode":900,"retry_after":0,"meta":{"future":[1,2]},"extra":true}"#
+    let event = Event { shard: 1, name: "RATE_LIMITED", json: json.clone() }
+    let .Some(limit) = event.rate_limited()? else { assert false; return }
+    assert limit.opcode == 900 && limit.retry_after == 0.0
+    assert limit.meta.guild_id.is_none() && limit.meta.nonce.is_none()
+    assert event.json == json
+}
+
+test "rate limits skip unrelated events without parsing" {
+    let event = Event { shard: 0, name: "FUTURE_EVENT", json: "not JSON" }
+    assert event.rate_limited()?.is_none()
+}
+
+test "malformed rate limits fail without changing the raw event" {
+    for json in [
+        "not JSON",
+        r#"{"retry_after":1,"meta":{}}"#,
+        r#"{"opcode":8,"meta":{"guild_id":"7"}}"#,
+        r#"{"opcode":8,"retry_after":-1,"meta":{"guild_id":"7"}}"#,
+        r#"{"opcode":8,"retry_after":1e999,"meta":{"guild_id":"7"}}"#,
+        r#"{"opcode":8,"retry_after":1}"#,
+        r#"{"opcode":8,"retry_after":1,"meta":{}}"#,
+        r#"{"opcode":8,"retry_after":1,"meta":{"guild_id":"bad"}}"#,
+        r#"{"opcode":8,"retry_after":1,"meta":{"guild_id":"7","nonce":4}}"#,
+    ] {
+        let event = Event { shard: 2, name: "RATE_LIMITED", json: json.clone() }
+        assert (try event.rate_limited()) is .Err(Error { reason: "unreadable event payload" })
+        assert event.json == json && event.name == "RATE_LIMITED" && event.shard == 2
+    }
+}

@@ -11,7 +11,7 @@ priv fn cached_thread_parent(ch: Channel) -> ThreadParent {
 @derive(Copy, std.Json)
 priv struct ArchiveState { archived: bool = false }
 
-@derive(Copy, std.Json)
+@derive(std.Json)
 priv struct ChannelChange {
     id: Id,
     guild_id: Option<Id> = .None,
@@ -19,6 +19,8 @@ priv struct ChannelChange {
     @std.Json(rename: "type")
     kind: Option<u64> = .None,
     thread_metadata: Option<ArchiveState> = .None,
+    @std.Json(rename: "member", raw: true)
+    raw_member: str = "",
 }
 
 priv fn in_channel_scope(item: Record, guild: Option<Id>, shard: u64) -> bool {
@@ -54,6 +56,9 @@ priv fn cache_thread_event(mut c: Cache, e: Event) fails { std.json.Bad } {
             std.json.decode<Channel>(merge_fields(old.json, e.json)?)?
         } else { std.json.decode<Channel>(e.json)? }
         cache_channel(mut c, e.shard, guild, thread)
+        if guild is .Some(server) {
+            cache_embedded_member(mut c, e.shard, server, thread, change.raw_member)
+        }
         return
     }
     let channels = Set.new<Id>()
@@ -73,6 +78,7 @@ priv struct ThreadListSync {
     guild_id: Id,
     channel_ids: std.FieldPatch<Vec<Id>> = .Unchanged,
     threads: Vec<Channel>,
+    members: std.FieldPatch<Vec<GatewayThreadMember>> = .Unchanged,
 }
 
 priv fn sync_threads(mut c: Cache, e: Event) fails { std.json.Bad } {
@@ -84,7 +90,9 @@ priv fn sync_threads(mut c: Cache, e: Event) fails { std.json.Bad } {
         for id in ids { let _ = parents.insert(id) }
     }
     if !all && parents.len() == 0 { return }
+    let incoming = Set.new<Id>()
     for thread in sync.threads {
+        if !incoming.insert(thread.id) { return }
         if (thread.guild_id ?? guild) != guild || cached_thread_parent(thread) is .NotThread { return }
         if !all && !(thread.parent_id is .Some(id) && parents.contains(id)) { return }
         if c.entries.get_view(.Channel(thread.id)) is .Some(old) {
@@ -92,7 +100,19 @@ priv fn sync_threads(mut c: Cache, e: Event) fails { std.json.Bad } {
             if old.thread_parent is .Known(p) && (thread.parent_id ?? p) != p { return }
         }
     }
+    let members = Map.new<Id, ThreadMember>()
+    if sync.members is .Clear { return }
+    if sync.members is .Set(current) {
+        for entry in current {
+            let id = entry.id ?? return
+            if !incoming.contains(id) || members.contains(id) { return }
+            let .Some(m) = thread_membership(entry, id, guild, c.bot_id) else { return }
+            members.insert(id, move m)
+        }
+    }
     let stale = Set.new<Id>()
+    let bot = c.bot_id
+    let replace_members = sync.members is .Set(_)
     forget(mut c) { key, item =>
         let scoped = item.guild == .Some(guild) && match item.thread_parent {
             .NotThread => false,
@@ -100,7 +120,11 @@ priv fn sync_threads(mut c: Cache, e: Event) fails { std.json.Bad } {
             .Known(id) => all || parents.contains(id),
         }
         if scoped && item.channel is .Some(id) { let _ = stale.insert(id) }
-        scoped && key is .Channel(_)
+        scoped && match key {
+            .Channel(_) => true,
+            .ThreadMember { user, .. } => replace_members && bot == .Some(user),
+            _ => false,
+        }
     }
     for thread in sync.threads {
         if thread.thread_metadata is .Some(meta) && meta.archived { let _ = stale.insert(thread.id) }
@@ -109,5 +133,9 @@ priv fn sync_threads(mut c: Cache, e: Event) fails { std.json.Bad } {
     forget_channels(mut c, stale, .Some(guild), e.shard)
     for thread in sync.threads {
         cache_channel(mut c, e.shard, .Some(guild), thread)
+        if thread.thread_metadata is .Some(meta) && meta.archived { continue }
+        if members.get_view(thread.id) is .Some(m) {
+            cache_thread_member(mut c, e.shard, guild, cached_thread_parent(thread), m)
+        }
     }
 }

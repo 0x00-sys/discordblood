@@ -38,6 +38,8 @@ pub struct MessageEdit {
     pub components: Option<Vec<ActionRow>> = .None,
     /// Switching to v2 clears legacy content and cannot be reversed.
     pub components_v2: Option<Vec<MessageComponent>> = .None,
+    /// Omit to keep all attachments. List IDs to keep or pass .Some([]) to remove all.
+    pub attachments: Option<Vec<Id>> = .None,
     pub flags: Option<u64> = .None,
     pub allowed_mentions: AllowedMentions = AllowedMentions {},
 }
@@ -72,6 +74,7 @@ priv fn check_message_send(data: MessageSend, files: Vec<Upload> = [], interacti
 }
 
 priv fn check_message_edit(data: MessageEdit, files: Vec<Upload> = [], retained: bool = true) fails { Error } {
+    if data.attachments is .Some(ids) { check_attachment_ids(ids, 0)? }
     let v2 = data.components_v2.is_some() || is_v2(data.flags)
     if v2 {
         if data.content is .Some(content) && !content.is_empty() { fail Error { reason: "v2 messages cannot include content" } }
@@ -81,7 +84,8 @@ priv fn check_message_edit(data: MessageEdit, files: Vec<Upload> = [], retained:
         }
         if data.components_v2 is .Some(layout) {
             if data.components.is_some() { fail Error { reason: "put all rows in components_v2" } }
-            if !layout.is_empty() { check_layout(layout, files, retained)? }
+            let keep = if data.attachments is .Some(ids) { !ids.is_empty() } else { retained }
+            if !layout.is_empty() { check_layout(layout, files, keep)? }
             return
         }
     }
@@ -162,12 +166,14 @@ priv struct EditPayload {
     allowed_mentions: AllowedMentions = AllowedMentions {},
     @std.Json(omit_empty) sticker_ids: Option<Vec<Id>> = .None,
     @std.Json(omit_empty) poll: Option<Option<PollCreate>> = .None,
+    @std.Json(omit_empty) attachments: Option<Vec<AttachmentRequest>> = .None,
 }
 
 priv fn edit_payload(edit: MessageEdit, webhook: bool = false) -> EditPayload {
     let payload = EditPayload {
         flags: v2_flags(edit.flags, edit.components_v2.is_some()), allowed_mentions: edit.allowed_mentions.clone(),
     }
+    if edit.attachments is .Some(ids) { payload.attachments = .Some(retained_attachments(ids)) }
     if edit.components_v2.is_some() { payload.components = edit.components_v2.clone() }
     else if edit.components is .Some(rows) { payload.components = .Some(message_components(rows, [])) }
     if is_v2(payload.flags) {
@@ -197,6 +203,11 @@ impl std.Json for MessageEdit {
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
         let data: EditPayload = std.Json.from_json_at(bytes, mut at, depth)?
         let edit = MessageEdit { flags: data.flags, allowed_mentions: data.allowed_mentions }
+        if data.attachments is .Some(attachments) {
+            let ids: Vec<Id> = []
+            for attachment in attachments { ids.push(attachment.id) }
+            edit.attachments = .Some(ids)
+        }
         if data.content is .Some(value) { edit.content = value.clone() }
         if data.embeds is .Some(value) { edit.embeds = value.clone() }
         if is_v2(data.flags) { edit.components_v2 = data.components }

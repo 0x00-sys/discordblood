@@ -37,6 +37,7 @@ pub fn Event.guild_members_chunk(e: Event) -> Option<MemberChunk> fails { Error 
 /// Enqueue a request for the guild's shard. Match chunk events by nonce.
 pub fn Bot.request_members(b: Bot, r: MemberRequest) fails { Error } {
     if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
+    check_request_shard(b, r.guild_id)?
     let item = member_query(r, b.options.intents)?
     let accepted = b.requests.with { mut queue =>
         if queue.pending.len() >= b.options.queue { false }

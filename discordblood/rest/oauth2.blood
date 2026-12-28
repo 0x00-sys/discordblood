@@ -11,6 +11,7 @@ pub struct OAuth2Authorization {
 priv fn bearer_request(
     b: Bot, token: std.Redacted<str>, method: http.Method, path: str, route: str, json: str = "",
 ) -> Reply needs { Io } fails { Error } {
+    if !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
     if token.expose().is_empty() { fail Error { reason: "invalid OAuth2 access token" } }
     for c in token.expose().chars() {
         if c <= 32 || c >= 127 { fail Error { reason: "invalid OAuth2 access token" } }

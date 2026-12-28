@@ -1,0 +1,97 @@
+namespace discordblood
+
+@derive(Copy)
+pub struct VoiceDaveFrame {
+    pub sequence: Option<u16>,
+    pub message: VoiceDaveMessage,
+}
+
+@derive(Copy)
+pub enum VoiceDaveMessage {
+    PrepareTransition { transition_id: u16, protocol_version: u16 },
+    ExecuteTransition { transition_id: u16 },
+    PrepareEpoch { epoch: u64, protocol_version: u16 },
+    ExternalSender([u8]),
+    Proposals([u8]),
+    AnnounceCommit { transition_id: u16, commit: [u8] },
+    Welcome { transition_id: u16, welcome: [u8] },
+}
+
+@derive(Copy, std.Json)
+priv struct DavePrepareTransition { transition_id: u16, protocol_version: u16 }
+
+@derive(Copy, std.Json)
+priv struct DaveExecuteTransition { transition_id: u16 }
+
+@derive(Copy, std.Json)
+priv struct DavePrepareEpoch { epoch: u64, protocol_version: u16 }
+
+/// An unrelated opcode returns None. A malformed DAVE envelope fails without exposing the payload.
+pub fn VoiceDaveFrame.parse_text(text: str) -> Option<VoiceDaveFrame> fails { Error } {
+    let .Ok(frame) = try std.json.decode<VoiceFrame>(text) else { fail Error { reason: "unreadable voice frame" } }
+    if frame.op < 21 || frame.op > 31 { return .None }
+    let message: VoiceDaveMessage = match frame.op {
+        21 => {
+            let .Ok(d) = try std.json.decode<DavePrepareTransition>(frame.d) else {
+                fail Error { reason: "invalid DAVE prepare transition" }
+            }
+            .PrepareTransition { transition_id: d.transition_id, protocol_version: d.protocol_version }
+        },
+        22 => {
+            let .Ok(d) = try std.json.decode<DaveExecuteTransition>(frame.d) else {
+                fail Error { reason: "invalid DAVE execute transition" }
+            }
+            .ExecuteTransition { transition_id: d.transition_id }
+        },
+        24 => {
+            let .Ok(d) = try std.json.decode<DavePrepareEpoch>(frame.d) else {
+                fail Error { reason: "invalid DAVE prepare epoch" }
+            }
+            if d.epoch == 0 { fail Error { reason: "invalid DAVE epoch" } }
+            .PrepareEpoch { epoch: d.epoch, protocol_version: d.protocol_version }
+        },
+        _ => fail Error { reason: "unexpected DAVE text opcode" },
+    }
+    .Some(VoiceDaveFrame { sequence: frame.seq, message })
+}
+
+// The outer list in opcode 27 uses the shortest length encoding from RFC 9420 section 2.1.2.
+priv fn valid_dave_proposals(payload: [u8]) -> bool {
+    if payload.len() < 2 || payload[0] > 1 { return false }
+    let list = payload[1..]
+    match list[0] >> 6 {
+        0 => list[0].to_u64() == list.len() - 1,
+        1 => list.len() >= 2 + 64 && (std.bytes.load_u16_be(list, 0) & 0x3fff).to_u64() == list.len() - 2,
+        2 => list.len() >= 4 + 16384 && (std.bytes.load_u32_be(list, 0) & 0x3fffffff).to_u64() == list.len() - 4,
+        _ => false,
+    }
+}
+
+/// The backend validates the MLS contents. Proposals retain the append or revoke byte.
+pub fn VoiceDaveFrame.parse_binary(frame: [u8]) -> Option<VoiceDaveFrame> from { frame } fails { Error } {
+    if frame.len() < 3 { fail Error { reason: "short binary voice frame" } }
+    let op = frame[2]
+    if op < 21 || op > 31 { return .None }
+    let payload = frame[3..]
+    let message: VoiceDaveMessage = match op {
+        25 => {
+            if payload.is_empty() { fail Error { reason: "empty DAVE external sender" } }
+            .ExternalSender(payload)
+        },
+        27 => {
+            if !valid_dave_proposals(payload) { fail Error { reason: "invalid DAVE proposals" } }
+            .Proposals(payload)
+        },
+        29 | 30 => {
+            if payload.len() < 3 { fail Error { reason: "short DAVE commit or welcome" } }
+            let transition_id = std.bytes.load_u16_be(payload, 0)
+            if op == 29 {
+                .AnnounceCommit { transition_id, commit: payload[2..] }
+            } else {
+                .Welcome { transition_id, welcome: payload[2..] }
+            }
+        },
+        _ => fail Error { reason: "unexpected DAVE binary opcode" },
+    }
+    .Some(VoiceDaveFrame { sequence: .Some(std.bytes.load_u16_be(frame, 0)), message })
+}

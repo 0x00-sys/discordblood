@@ -1,0 +1,44 @@
+namespace discordblood
+
+test "command permission updates keep IDs, overrides and unknown target types" {
+    let json = r#"{
+        "id":"9007199254740993","application_id":"10","guild_id":"20",
+        "permissions":[
+            {"id":"20","type":1,"permission":false},
+            {"id":"30","type":2,"permission":true},
+            {"id":"19","type":3,"permission":false},
+            {"id":"40","type":900,"permission":true,"future":1}
+        ],"future":{"value":true}
+    }"#
+    let event = Event { shard: 2, name: "APPLICATION_COMMAND_PERMISSIONS_UPDATE", json: json.clone() }
+    let .Some(update) = event.application_command_permissions_update()? else { assert false; return }
+    assert update.id.value == 9007199254740993 && update.application_id.value == 10 && update.guild_id.value == 20
+    let targets = update.permissions
+    assert targets.len() == 4
+    assert targets[0].id.value == 20 && targets[0].kind == COMMAND_PERMISSION_ROLE && !targets[0].permission
+    assert targets[1].id.value == 30 && targets[1].kind == COMMAND_PERMISSION_USER && targets[1].permission
+    assert targets[2].id.value == 19 && targets[2].kind == COMMAND_PERMISSION_CHANNEL && !targets[2].permission
+    assert targets[3].id.value == 40 && targets[3].kind == 900 && targets[3].permission
+    assert event.json == json
+}
+
+test "command permission updates can clear application defaults" {
+    let event = Event { shard: 0, name: "APPLICATION_COMMAND_PERMISSIONS_UPDATE", json: r#"{
+        "id":"10","application_id":"10","guild_id":"20","permissions":[]
+    }"# }
+    let .Some(update) = event.application_command_permissions_update()? else { assert false; return }
+    assert update.id == update.application_id && update.id.value == 10 && update.permissions.is_empty()
+}
+
+test "command permission updates skip unrelated events and leave malformed payloads intact" {
+    let event = Event { shard: 2, name: "FUTURE_EVENT", json: "not JSON" }
+    assert event.application_command_permissions_update()?.is_none()
+    event.name = "APPLICATION_COMMAND_PERMISSIONS_UPDATE"
+    let json = r#"{
+        "id":"30","application_id":"10","guild_id":"20",
+        "permissions":[{"id":"invalid","type":1,"permission":false}]
+    }"#
+    event.json = json.clone()
+    assert (try event.application_command_permissions_update()) is .Err(Error { reason: "unreadable event payload" })
+    assert event.json == json && event.name == "APPLICATION_COMMAND_PERMISSIONS_UPDATE" && event.shard == 2
+}

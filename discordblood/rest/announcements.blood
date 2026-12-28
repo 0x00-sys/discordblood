@@ -14,3 +14,8 @@ pub fn Bot.follow_announcement_channel(b: Bot, source: Id, target: Id) -> Follow
     let body = FollowTarget { webhook_channel_id: target }
     b.request(.Post, path, "POST $path", std.json.encode(body))?.decode<FollowedChannel>()?
 }
+
+pub fn Bot.crosspost_message(b: Bot, channel: Id, message: Id) -> Message needs { Io } fails { Error } {
+    let path = "/channels/$channel/messages"
+    b.request(.Post, "$path/$message/crosspost", "POST $path/:id/crosspost", "")?.decode<Message>()?
+}
