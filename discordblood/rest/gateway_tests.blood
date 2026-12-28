@@ -1,0 +1,49 @@
+namespace discordblood
+
+test "public gateway discovery works without a token and adds a missing slash" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/gateway", 200, r#"{"url":"wss://gateway.discord.gg"}"#)
+        assert b.gateway_url()? == "wss://gateway.discord.gg/"
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1 && seen[0].body == .Empty && seen[0].headers.get("authorization").is_none()
+    }
+}
+
+test "public gateway discovery skips bot credentials and rate limit buckets" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/gateway", 200, r#"{"url":"wss://gateway.discord.gg/"}"#)
+        assert b.gateway_url()? == "wss://gateway.discord.gg/"
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1 && seen[0].headers.get("authorization").is_none()
+        assert b.limits.with { mut l => l.buckets.is_empty() }
+    }
+}
+
+test "public gateway discovery rejects malformed replies and untrusted URLs" {
+    for body in [
+        "{", "{}", r#"{"url":null}"#, r#"{"url":""}"#, r#"{"url":"ws://gateway.discord.gg"}"#,
+        r#"{"url":"wss://gateway.discord.gg.example.org"}"#, r#"{"url":"wss://secret@gateway.discord.gg"}"#,
+        r#"{"url":"wss:gateway.discord.gg"}"#, r#"{"url":"wss://gateway.discord.gg/#secret"}"#,
+    ] {
+        provide { RestTestHost, http.Client.Stub(.empty()) } {
+            let b = Bot.new("", Options { intents: 0 })
+            defer b.close()
+            http.ClientStubCtrl.on_get("/api/v10/gateway", 200, body)
+            let .Err(err) = try b.gateway_url() else { assert false; return }
+            assert err.status == .Some(200) && !err.reason.contains("secret")
+        }
+    }
+}
+
+test "public gateway discovery preserves query values" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/gateway", 200, r#"{"url":"wss://gateway.discord.gg/?v=10"}"#)
+        assert b.gateway_url()? == "wss://gateway.discord.gg/?v=10"
+    }
+}

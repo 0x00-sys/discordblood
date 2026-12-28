@@ -112,6 +112,7 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
     let query_at: u64 = 0
     while !b.quit.is_set() {
         let now = std.sys.Clock.now()
+        if held.is_some() { s.paused() }
         match s.tick(now) {
             .Send(text) => if !say(mut conn, text) { return .Lost("could not send heartbeat") },
             .Reconnect { reason } => return .Lost(reason),
@@ -120,6 +121,7 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
         if login_at is .Some(at) && now >= at {
             login_at = .None
             if !say(mut conn, s.identify(b.token, b.options.compress)) { return .Lost("could not send Identify") }
+            s.login_sent(std.sys.Clock.now())
         }
         if s.ready && next_presence(b, mut presence, now) is .Some(frame) {
             if !say(mut conn, frame) { return .Lost("could not update presence") }
@@ -142,7 +144,6 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
         if move waiting is .Some(e) {
             if (try b.offer(move e)) is .Err(back) {
                 held = .Some(back)
-                s.paused()
                 let _ = b.quit.wait_timeout(2 * MS)
                 continue
             }
@@ -167,9 +168,13 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
             .Closed(.Abnormal) => return .Lost("connection lost without a close frame"),
             _ => continue,
         }
+        let awaiting_hello = s.interval == 0
         match s.receive(text, std.sys.Clock.now(), random(), b.token) {
             .Nothing => (),
-            .Send(reply) => if !say(mut conn, reply) { return .Lost("could not send gateway reply") },
+            .Send(reply) => {
+                if !say(mut conn, reply) { return .Lost("could not send gateway reply") }
+                if awaiting_hello && s.interval != 0 { s.login_sent(std.sys.Clock.now()) }
+            },
             .Identify => login_at = .Some(b.login_slot(s.shard % pace)),
             .Dispatch { name, json } => {
                 let event = Event { shard: s.shard, name, json }
