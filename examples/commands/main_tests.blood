@@ -1,5 +1,12 @@
 namespace commands
 
+test "bots can suppress mentions or allow a specific user" {
+    let none = discordblood.AllowedMentions {}
+    let one = discordblood.AllowedMentions { users: [discordblood.Id { value: 7 }] }
+    assert std.json.encode(none) == r#"{"parse":[],"replied_user":false}"#
+    assert std.json.encode(one) == r#"{"parse":[],"users":["7"],"replied_user":false}"#
+}
+
 test "created replies privately only to the registered command in the test server" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(.empty()) } {
         let bot = discordblood.Bot.new("test", discordblood.Options { intents: 0 })

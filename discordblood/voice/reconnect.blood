@@ -2,25 +2,23 @@ namespace discordblood
 
 pub struct VoiceReconnect {
     priv bot: view Bot,
-    priv generation: u64,
     priv credentials: VoiceCredentials,
 }
 
 /// Take this when the connection opens, before scheduling any retries. Leave or a replacement invalidates it.
 pub fn Bot.voice_reconnect(b: view Bot, guild: Id) -> Option<VoiceReconnect> from { b } {
-    let snapshot: Option<(u64, VoiceCredentials)> = b.requests.with { mut q =>
+    let snapshot: Option<VoiceCredentials> = b.requests.with { mut q =>
         let .Some(join) = q.joins.get_view(guild) else { return .None }
-        let .Some(c) = join.issued else { return .None }
-        .Some((join.issued_generation, c.clone()))
+        join.issued.clone()
     }
-    let .Some((generation, credentials)) = snapshot else { return .None }
-    let r = VoiceReconnect { bot: b, generation, credentials }
+    let .Some(credentials) = snapshot else { return .None }
+    let r = VoiceReconnect { bot: b, credentials }
     if !reconnect_current(r) { return .None }
     .Some(move r)
 }
 
 priv fn reconnect_current(r: VoiceReconnect) -> bool {
-    !std.tasks.scope_cancelled() && current_voice_attempt(r.bot, r.generation, r.credentials)
+    !std.tasks.scope_cancelled() && current_voice_attempt(r.bot, r.credentials)
 }
 
 /// Wait until a monotonic deadline in nanoseconds. False cancels the retry.
@@ -34,9 +32,7 @@ pub fn VoiceReconnect.wait_until(r: VoiceReconnect, deadline: u64) -> bool needs
 }
 
 priv fn reconnect_matches(r: VoiceReconnect, g: VoiceGateway) -> bool {
-    let c: view VoiceCredentials = r.credentials
-    g.recovery.guild == c.guild_id && g.recovery.user == c.user_id && g.session_id == c.session_id &&
-        g.recovery.token.expose() == c.token.expose()
+    voice_gateway_matches(g, r.credentials)
 }
 
 priv fn check_reconnect(reconnect: Option<view VoiceReconnect>) fails { Error } {
@@ -46,7 +42,8 @@ priv fn check_reconnect(reconnect: Option<view VoiceReconnect>) fails { Error } 
 /// Retry a full queue with the same handle so a later join cannot inherit this retry.
 pub fn VoiceReconnect.request_rejoin(r: VoiceReconnect, mut g: VoiceGateway) -> bool needs { std.sys.Clock } fails { Error } {
     if !reconnect_matches(r, g) || !reconnect_current(r) { return false }
-    queue_voice_rejoin(mut g, r.bot, .Some(r.generation))?
+    g.issuance = r.credentials.issuance
+    g.request_rejoin(r.bot)?
 }
 
 pub fn VoiceReconnect.request_dave_rejoin<B: ?Discard>(r: VoiceReconnect, mut g: VoiceDaveGateway<B>) -> bool
@@ -55,9 +52,9 @@ pub fn VoiceReconnect.request_dave_rejoin<B: ?Discard>(r: VoiceReconnect, mut g:
 }
 
 // Blood retries empty polls through the TLS handshake and WebSocket upgrade.
-priv layer ReconnectPoll(b: Bot, generation: u64, c: VoiceCredentials): std.sys.Poll needs { std.sys.Poll } {
+priv layer ReconnectPoll(b: Bot, c: VoiceCredentials): std.sys.Poll needs { std.sys.Poll } {
     fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
-        if !current_voice_attempt(b, generation, c) {
+        if !current_voice_attempt(b, c) {
             out.clear()
             fail std.sys.io(.Other { code: std.os.ECANCELED }, "")
         }
@@ -67,7 +64,7 @@ priv layer ReconnectPoll(b: Bot, generation: u64, c: VoiceCredentials): std.sys.
 }
 
 priv fn dial_reconnect(r: VoiceReconnect, url: str) -> Result<http.WsConn, Error> needs { Io } {
-    provide { ReconnectPoll(r.bot, r.generation, r.credentials) } { try dial_voice(url) }
+    provide { ReconnectPoll(r.bot, r.credentials) } { try dial_voice(url) }
 }
 
 pub fn VoiceReconnect.resume(r: VoiceReconnect, mut g: VoiceGateway, replay: http.WsMessage -> ()) needs { Io } fails { Error } {

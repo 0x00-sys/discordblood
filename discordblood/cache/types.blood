@@ -3,7 +3,7 @@ namespace discordblood
 @derive(Copy, Eq)
 pub enum CacheType {
     Message, Guild, Channel, Thread, Role, User, Member, Presence, ThreadMember,
-    Emojis, Stickers, StageInstance, ScheduledEvent, SoundboardSound,
+    Emojis, Stickers, StageInstance, ScheduledEvent, SoundboardSound, VoiceState,
 }
 
 priv fn tracks(c: Cache, kind: CacheType) -> bool {
@@ -31,6 +31,7 @@ priv fn tracks_guild_field(c: Cache, field: str, creating: bool) -> bool {
         "roles" => tracks(c, .Role),
         "members" => creating && tracks_accounts(c),
         "presences" => tracks(c, .Presence),
+        "voice_states" => creating && tracks(c, .VoiceState),
         "emojis" => tracks(c, .Emojis),
         "stickers" => tracks(c, .Stickers),
         "stage_instances" => tracks(c, .StageInstance),
