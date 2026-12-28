@@ -185,6 +185,8 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" \
   blood-toolchain:0.0.25 sh stress/run.sh
 ```
 
+For the fault test, replace `-e SCENARIO=1` with `-e SHARDS=2 -e EVENTS=8000 -e WORKERS=4 -e WORK_US=2000`. Expect 16,000 events and 20 successful sends. The fake counts retries separately. The test fails on lost, duplicate or unreadable events, missed sends, early logins, invalid resumes and broken rate limits.
+
 ## Benchmarks
 
 We ran the same small bot with discordblood and with our Go library, a [discordgo fork](https://github.com/0x00-sys/discordgo). Both got the same simulated traffic over TLS, on the same 3 CPU cores.

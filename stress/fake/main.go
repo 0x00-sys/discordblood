@@ -197,9 +197,14 @@ func main() {
 		fmt.Fprint(w, `{"url":"ws://127.0.0.1:18090/ws","shards":1,"session_start_limit":{"remaining":1000,"max_concurrency":1}}`)
 	})
 	http.HandleFunc("/api/channels/1/messages", messages)
-	http.HandleFunc("/stats", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, "fake: connects=%d identifies=%d too_early=%d resumes=%d bad_resumes=%d drops=%d zombies=%d op7=%d beats=%d posts=%d limited=%d limits_broken=%d\n",
-			connects.Load(), identifies.Load(), early.Load(), resumes.Load(), badResume.Load(), drops.Load(), zombies.Load(), op7.Load(), beats.Load(), posts.Load(), limited.Load(), broken.Load())
-	})
+	http.HandleFunc("/stats", stats)
 	log.Fatal(http.ListenAndServe("127.0.0.1:18090", nil))
+}
+
+func stats(w http.ResponseWriter, _ *http.Request) {
+	if early.Load() != 0 || badResume.Load() != 0 || broken.Load() != 0 {
+		w.WriteHeader(http.StatusInternalServerError)
+	}
+	fmt.Fprintf(w, "fake: connects=%d identifies=%d too_early=%d resumes=%d bad_resumes=%d drops=%d zombies=%d op7=%d beats=%d posts=%d limited=%d limits_broken=%d\n",
+		connects.Load(), identifies.Load(), early.Load(), resumes.Load(), badResume.Load(), drops.Load(), zombies.Load(), op7.Load(), beats.Load(), posts.Load(), limited.Load(), broken.Load())
 }
