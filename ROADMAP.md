@@ -293,6 +293,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [x] Rejoin the group after an invalid MLS commit or welcome
 - [x] Complete the join only when the requested channel has a secure voice connection
 - [x] Resume voice and process missed messages while keeping the UDP connection and DAVE session
+- [x] Verify a failed participant resume keeps speaker mappings and DAVE membership without replay
 - [x] Start a fresh join if the session has expired
 - [x] Move channels with a fresh session even if the server address stays the same
 - [x] Request a channel leave and cancel pending joins
