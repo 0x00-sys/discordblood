@@ -264,7 +264,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [x] Discover the public IP address and port over UDP
 - [x] Select the transport mode once per session and check the session description
 - [ ] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`
-- [ ] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
+- [x] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
 - [x] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE
 - [x] Handle DAVE transitions when people join or leave
 - [x] Rejoin the group after an invalid MLS commit or welcome
