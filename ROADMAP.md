@@ -89,7 +89,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Leave the channel and cancel pending joins and reconnects
 - [ ] Signal speaking before audio and send five frames of silence before stopping
 - [ ] Encrypt and send Opus frames when DAVE is ready, paced by frame duration
-- [ ] Match each audio stream to its speaker and forget it when they leave
+- [x] Match each audio stream to its speaker and forget it when they leave
 - [ ] Receive and decrypt Opus frames for each speaker
 
 ## Before 0.1.0
