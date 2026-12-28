@@ -1,0 +1,38 @@
+namespace discordblood
+
+pub const CONNECTION_VISIBILITY_NONE: u64 = 0
+pub const CONNECTION_VISIBILITY_EVERYONE: u64 = 1
+
+@derive(std.Json)
+pub struct UserConnection {
+    pub id: str,
+    pub name: Option<str>,
+    @std.Json(rename: "type") pub kind: str,
+    pub revoked: Option<bool> = .None,
+    pub integrations: Option<Vec<ConnectionIntegration>> = .None,
+    pub verified: bool,
+    pub friend_sync: bool,
+    pub show_activity: bool,
+    pub two_way_link: bool,
+    pub visibility: u64,
+}
+
+@derive(std.Json)
+pub struct ConnectionIntegration {
+    pub id: str,
+    @std.Json(rename: "type") pub kind: str,
+    pub account: Option<ConnectionAccount> = .None,
+    pub guild: Option<ConnectionGuild> = .None,
+}
+
+@derive(std.Json)
+pub struct ConnectionAccount { pub id: str, pub name: Option<str> }
+
+@derive(std.Json)
+pub struct ConnectionGuild { pub id: Id, pub name: str, pub icon: Option<str> }
+
+/// Pass an OAuth2 access token with the connections scope, without the Bearer prefix.
+pub fn Bot.user_connections(b: Bot, token: std.Redacted<str>) -> Vec<UserConnection> needs { Io } fails { Error } {
+    let path = "/users/@me/connections"
+    bearer_request(b, token, .Get, path, "GET $path")?.decode<Vec<UserConnection>>()?
+}

@@ -1,0 +1,120 @@
+namespace discordblood
+
+test "add and remove lobby members use bot authorization and keep the user ID in the path" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let lobby = Id { value: 17 }
+        let user = Id { value: 19 }
+        let path = "/api/v10/lobbies/17/members"
+        http.ClientStubCtrl.on_put("$path/19", 200, r#"{"id":"19"}"#)
+        http.ClientStubCtrl.on_put("$path/20", 200, r#"{"id":"20","metadata":null,"flags":0,"additional_name":"Blue"}"#)
+        http.ClientStubCtrl.on_delete("$path/19", 204, "")
+
+        let added = b.add_lobby_member(lobby, user)?
+        assert added.id == user && added.flags == 0 && added.additional_name.is_none()
+        let edited = b.add_lobby_member(lobby, Id { value: 20 }, LobbyMemberEdit {
+            metadata: .Clear, flags: .Some(0), additional_name: .Set("Blue"),
+        })?
+        assert edited.id.value == 20 && edited.metadata.is_none() && edited.additional_name == .Some("Blue")
+        b.remove_lobby_member(lobby, user)?
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3
+        for request in seen { assert request.headers.get("authorization") == .Some("Bot test") }
+        assert seen[0].body == .Json { data: "{}" }
+        assert seen[1].body == .Json { data: r#"{"metadata":null,"flags":0,"additional_name":"Blue"}"# }
+        assert seen[2].body == .Empty
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 2 && routes.contains("PUT /lobbies/:lobby/members/:user")
+        assert routes.contains("DELETE /lobbies/:lobby/members/:user")
+    }
+}
+
+test "bulk lobby updates send one array and return only the members Discord included" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/lobbies/17/members/bulk", 200,
+            r#"[{"id":"19","metadata":{"team":"blue"},"flags":1},{"id":"20","flags":0}]"#)
+        let metadata: Map<str, str> = Map.new()
+        metadata.insert("team", "blue")
+        let updated = b.bulk_update_lobby_members(Id { value: 17 }, [
+            LobbyMemberUpdate { id: Id { value: 19 }, metadata: .Set(metadata), flags: .Some(LOBBY_MEMBER_CAN_LINK_LOBBY) },
+            LobbyMemberUpdate { id: Id { value: 20 }, metadata: .Clear, flags: .Some(0), additional_name: .Clear },
+            LobbyMemberUpdate { id: Id { value: 21 }, remove_member: .Some(true) },
+            LobbyMemberUpdate { id: Id { value: 22 } },
+        ])?
+        assert updated.len() == 2 && updated[0].id.value == 19 && updated[1].id.value == 20
+        assert updated[0].flags == LOBBY_MEMBER_CAN_LINK_LOBBY
+        assert updated[0].metadata is .Some(fields) && fields.get("team")? == "blue"
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1 && seen[0].headers.get("authorization") == .Some("Bot test")
+        assert seen[0].body == .Json { data: r#"[{"id":"19","metadata":{"team":"blue"},"flags":1},{"id":"20","metadata":null,"flags":0,"additional_name":null},{"id":"21","remove_member":true},{"id":"22"}]"# }
+        assert b.limits.with({ mut limits => limits.buckets.keys() }) == ["POST /lobbies/:lobby/members/bulk"]
+    }
+}
+
+test "lobby member updates accept the inclusive limits and an empty result" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let lobby = Id { value: 17 }
+        let user = Id { value: 19 }
+        http.ClientStubCtrl.on_put("/api/v10/lobbies/17/members/19", 200, r#"{"id":"19"}"#)
+        http.ClientStubCtrl.on_post("/api/v10/lobbies/17/members/bulk", 200, "[]")
+        let metadata: Map<str, str> = Map.new()
+        metadata.insert("key", std.text.repeat("é", 997))
+        let _ = b.add_lobby_member(lobby, user, LobbyMemberEdit { metadata: .Set(metadata), additional_name: .Set("é") })?
+        let removed = b.bulk_update_lobby_members(lobby, [LobbyMemberUpdate { id: user, remove_member: .Some(true) }])?
+        assert removed.is_empty()
+        let batch: Vec<LobbyMemberUpdate> = []
+        for i in 1..=25 { batch.push(LobbyMemberUpdate { id: Id { value: i } }) }
+        batch[24].additional_name = .Set(std.text.repeat("é", 80))
+        let _ = b.bulk_update_lobby_members(lobby, batch)?
+        assert http.ClientStubCtrl.request_count() == 3
+    }
+}
+
+test "lobby member limits reject invalid updates before sending anything" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let lobby = Id { value: 17 }
+        let id = Id { value: 19 }
+        let batch: Vec<LobbyMemberUpdate> = []
+        assert (try b.bulk_update_lobby_members(lobby, batch)).is_err()
+        for i in 1..=26 { batch.push(LobbyMemberUpdate { id: Id { value: i } }) }
+        assert (try b.bulk_update_lobby_members(lobby, batch)).is_err()
+        let valid = LobbyMemberUpdate { id: Id { value: 20 } }
+        for name in ["", std.text.repeat("é", 81)] {
+            let edit = LobbyMemberEdit { additional_name: .Set(name.clone()) }
+            assert (try b.add_lobby_member(lobby, id, edit)).is_err()
+            let update = LobbyMemberUpdate { id, additional_name: .Set(name.clone()) }
+            assert (try b.bulk_update_lobby_members(lobby, [valid.clone(), update])).is_err()
+        }
+        let metadata: Map<str, str> = Map.new()
+        metadata.insert("key", std.text.repeat("é", 998))
+        assert (try b.add_lobby_member(lobby, id, LobbyMemberEdit { metadata: .Set(metadata.clone()) })).is_err()
+        assert (try b.bulk_update_lobby_members(lobby, [LobbyMemberUpdate { id, metadata: .Set(metadata) }])).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "lobby member requests report invalid replies and Discord errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let lobby = Id { value: 17 }
+        let id = Id { value: 19 }
+        let updates: Vec<LobbyMemberUpdate> = [LobbyMemberUpdate { id }]
+        http.ClientStubCtrl.on_put("/api/v10/lobbies/17/members/19", 200, "{}")
+        http.ClientStubCtrl.on_post("/api/v10/lobbies/17/members/bulk", 200, r#"[{"id":"19"},{}]"#)
+        http.ClientStubCtrl.on_post("/api/v10/lobbies/18/members/bulk", 404, r#"{"code":10013}"#)
+        http.ClientStubCtrl.on_delete("/api/v10/lobbies/17/members/19", 404, r#"{"code":10031}"#)
+        assert (try b.add_lobby_member(lobby, id)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.bulk_update_lobby_members(lobby, updates)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.bulk_update_lobby_members(Id { value: 18 }, updates)) is .Err(Error { reason: "Discord returned HTTP 404 (code 10013)" })
+        assert (try b.remove_lobby_member(lobby, id)) is .Err(Error { reason: "Discord returned HTTP 404 (code 10031)" })
+    }
+}

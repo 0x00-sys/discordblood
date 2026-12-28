@@ -27,6 +27,50 @@ test "member reads restore guild IDs and share routes across users and pages" {
     }
 }
 
+test "OAuth2 membership uses the user's token and restores the requested guild ID" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        http.ClientStubCtrl.on(.Get, .Url { url: "https://discord.com/api/v10/users/@me/guilds/10/member" }, 200,
+            r#"{"user":{"id":"20"},"nick":"A","roles":["5"]}"#)
+        let member = b.oauth2_current_member(guild, std.Redacted.new("fake-access"))?
+        assert member.guild_id == .Some(guild) && member.user is .Some(user) && user.id.value == 20
+        assert member.nick == .Some("A") && member.roles == [Id { value: 5 }]
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1 && seen[0].body == .Empty
+        assert seen[0].headers.get("authorization") == .Some("Bearer fake-access")
+        assert b.limits.with { mut l => l.buckets.contains("Bearer GET /users/@me/guilds/10/member") }
+    }
+}
+
+test "OAuth2 membership rejects invalid credentials and non-Discord servers before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let other = Bot.new("test", Options { intents: 0, api: "https://other.example/api", allow_any_server: true })
+        defer other.close()
+        let guild = Id { value: 10 }
+        assert (try b.oauth2_current_member(guild, std.Redacted.new(""))) is .Err(Error { reason: "invalid OAuth2 access token", .. })
+        assert (try other.oauth2_current_member(guild, std.Redacted.new("fake-access"))) is .Err(Error { reason: "invalid Discord API base", .. })
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "OAuth2 membership rejects missing users and keeps response bodies out of errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("", Options { intents: 0 })
+        defer b.close()
+        let token = std.Redacted.new("fake-access")
+        http.ClientStubCtrl.on_get("/api/v10/users/@me/guilds/10/member", 200, "{}")
+        http.ClientStubCtrl.on_get("/api/v10/users/@me/guilds/11/member", 200, "fake-access")
+        http.ClientStubCtrl.on_get("/api/v10/users/@me/guilds/12/member", 403, r#"{"code":50001,"message":"fake-access"}"#)
+        assert (try b.oauth2_current_member(Id { value: 10 }, token)) is .Err(Error { reason: "missing user in Discord member response", .. })
+        assert (try b.oauth2_current_member(Id { value: 11 }, token)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)", .. })
+        assert (try b.oauth2_current_member(Id { value: 12 }, token)) is .Err(Error { reason: "Discord returned HTTP 403 (code 50001)", .. })
+    }
+}
+
 test "member searches escape query values and leave them out of the route" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("test", Options { intents: 0 })

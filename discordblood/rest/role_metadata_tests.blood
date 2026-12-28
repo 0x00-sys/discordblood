@@ -1,0 +1,146 @@
+namespace discordblood
+
+test "role connection metadata reads translations and preserves unknown types" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/applications/10/role-connections/metadata", 200, r#"[
+            {"type":2,"key":"wins_1","name":"Wins","name_localizations":{"fr":"Victoires","hr":"Pobjede"},
+             "description":"Total wins","description_localizations":{"hr":"Ukupno pobjeda"}},
+            {"type":99,"key":"future","name":"Future","description":"New rule","name_localizations":null}
+        ]"#)
+        http.ClientStubCtrl.on_get("/api/v10/applications/11/role-connections/metadata", 200, "null")
+        let records = b.application_role_connection_metadata(Id { value: 10 })?
+        assert records.len() == 2 && records[0].kind == ROLE_METADATA_INTEGER_GREATER_THAN_OR_EQUAL
+        assert records[0].key == "wins_1" && records[0].name == "Wins" && records[0].description == "Total wins"
+        assert records[0].name_localizations is .Some(names) && names.get("hr")? == "Pobjede" && names.get("fr")? == "Victoires"
+        assert records[0].description_localizations is .Some(text) && text.get("hr")? == "Ukupno pobjeda"
+        assert records[1].kind == 99 && records[1].name_localizations.is_none() && records[1].description_localizations.is_none()
+        assert b.application_role_connection_metadata(Id { value: 11 })?.is_empty()
+        for request in http.ClientStubCtrl.requests() {
+            assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bot test")
+        }
+        let routes = b.limits.with { mut l => l.buckets.keys() }
+        assert routes.len() == 1 && routes.contains("GET /applications/:app/role-connections/metadata")
+    }
+}
+
+test "role connection metadata replaces the whole list and clears it with an empty array" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_put("/api/v10/applications/10/role-connections/metadata", 200,
+            r#"[{"type":99,"key":"result","name":"Result","description":"From Discord"}]"#)
+        http.ClientStubCtrl.on_put("/api/v10/applications/11/role-connections/metadata", 200, "[]")
+        let names = Map.new<str, str>()
+        names.insert("fr", "Victoires")
+        let descriptions = Map.new<str, str>()
+        descriptions.insert("hr", "Ukupno pobjeda")
+        let records = b.update_application_role_connection_metadata(Id { value: 10 }, [
+            ApplicationRoleConnectionMetadata {
+                kind: ROLE_METADATA_INTEGER_EQUAL, key: "wins_1", name: "Wins", name_localizations: .Some(names),
+                description: "Total wins", description_localizations: .Some(descriptions),
+            },
+            ApplicationRoleConnectionMetadata {
+                kind: ROLE_METADATA_BOOLEAN_EQUAL, key: "active", name: "Active", description: "Active player",
+            },
+        ])?
+        assert records.len() == 1 && records[0].kind == 99 && records[0].key == "result"
+        assert b.update_application_role_connection_metadata(Id { value: 11 }, [])?.is_empty()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        for request in seen {
+            assert request.headers.get("authorization") == .Some("Bot test")
+            assert request.body.default_content_type() == .Some("application/json")
+        }
+        assert seen[0].body is .Json { data } &&
+            data == r#"[{"type":3,"key":"wins_1","name":"Wins","name_localizations":{"fr":"Victoires"},"description":"Total wins","description_localizations":{"hr":"Ukupno pobjeda"}},{"type":7,"key":"active","name":"Active","description":"Active player"}]"#
+        assert seen[1].body == .Json { data: "[]" }
+        let routes = b.limits.with { mut l => l.buckets.keys() }
+        assert routes.len() == 1 && routes.contains("PUT /applications/:app/role-connections/metadata")
+    }
+}
+
+test "role connection metadata checks every key, type and record count before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let records: Vec<ApplicationRoleConnectionMetadata> = []
+        for i in 1..=6 {
+            records.push(ApplicationRoleConnectionMetadata { kind: i, key: "$i", name: "N", description: "D" })
+        }
+        assert (try b.update_application_role_connection_metadata(app, records)).is_err()
+        let _ = records.pop()?
+        for key in ["", "A", "a-b", "a b", "é", std.text.repeat("x", 51)] {
+            records[4].key = key.clone()
+            assert (try b.update_application_role_connection_metadata(app, records)).is_err()
+        }
+        records[4].key = std.text.repeat("_", 50)
+        records[4].kind = 0
+        assert (try b.update_application_role_connection_metadata(app, records)).is_err()
+        records[4].kind = 9
+        assert (try b.update_application_role_connection_metadata(app, records)).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+        records[4].kind = ROLE_METADATA_BOOLEAN_NOT_EQUAL
+        http.ClientStubCtrl.on_put("/api/v10/applications/10/role-connections/metadata", 200, "null")
+        assert b.update_application_role_connection_metadata(app, records)?.is_empty()
+    }
+}
+
+test "role connection metadata counts characters in names, descriptions and translations" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let name = std.text.repeat("é", 100)
+        let description = std.text.repeat("ž", 200)
+        let names = Map.new<str, str>()
+        names.insert("fr", name.clone())
+        let descriptions = Map.new<str, str>()
+        descriptions.insert("hr", description.clone())
+        let record = ApplicationRoleConnectionMetadata {
+            kind: ROLE_METADATA_DATETIME_GREATER_THAN_OR_EQUAL, key: "joined", name: name.clone(), description: description.clone(),
+            name_localizations: .Some(names), description_localizations: .Some(descriptions),
+        }
+        for bad in ["", "$name!"] {
+            let invalid = record.clone()
+            invalid.name = bad.clone()
+            assert (try b.update_application_role_connection_metadata(app, [invalid.clone()])).is_err()
+            invalid.name = name.clone()
+            let translations = Map.new<str, str>()
+            translations.insert("fr", bad.clone())
+            invalid.name_localizations = .Some(translations)
+            assert (try b.update_application_role_connection_metadata(app, [invalid.clone()])).is_err()
+        }
+        for bad in ["", "$description!"] {
+            let invalid = record.clone()
+            invalid.description = bad.clone()
+            assert (try b.update_application_role_connection_metadata(app, [invalid.clone()])).is_err()
+            invalid.description = description.clone()
+            let translations = Map.new<str, str>()
+            translations.insert("hr", bad.clone())
+            invalid.description_localizations = .Some(translations)
+            assert (try b.update_application_role_connection_metadata(app, [invalid.clone()])).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_put("/api/v10/applications/10/role-connections/metadata", 200, "[]")
+        let _ = b.update_application_role_connection_metadata(app, [record])?
+    }
+}
+
+test "role connection metadata errors expose status and code without response text" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let path = "/api/v10/applications/10/role-connections/metadata"
+        http.ClientStubCtrl.on_get(path, 200, r#"[{"type":1,"key":"private"}]"#)
+        http.ClientStubCtrl.on_put(path, 403, r#"{"code":50013,"message":"private"}"#)
+        let .Err(bad) = try b.application_role_connection_metadata(app) else { assert false; return }
+        assert bad.status == .Some(200) && bad.code.is_none() && bad.reason == "unreadable Discord response (HTTP 200)"
+        let .Err(denied) = try b.update_application_role_connection_metadata(app, []) else { assert false; return }
+        assert denied.status == .Some(403) && denied.code == .Some(50013)
+        assert denied.reason == "Discord returned HTTP 403 (code 50013)"
+    }
+}
