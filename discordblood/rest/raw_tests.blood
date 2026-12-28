@@ -1,0 +1,33 @@
+namespace discordblood
+
+test "raw requests preserve bytes, content type and route credentials" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/data", 200, "ok")
+        let path = "/data"
+        let mime = "multipart/form-data; boundary=example"
+        let reply = b.request_raw(.Post, path, "POST /data", mime, [255, 0, 13, 10])?
+        assert reply.status == 200 && reply.body == "ok"
+        let _ = b.request_raw(.Post, path, "", "text/csv", [])?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && seen[0].body == .Bytes { data: [255, 0, 13, 10] }
+        assert seen[0].headers.get("content-type") == .Some(mime)
+        assert seen[0].headers.get("authorization") == .Some("Bot test")
+        assert seen[1].headers.get("authorization").is_none()
+        assert seen[1].headers.get("content-type") == .Some("text/csv") && seen[1].body.is_empty()
+        assert b.limits.with { mut l => l.buckets.contains("POST /data") }
+    }
+}
+
+test "raw requests reject missing content types, injected headers and unsafe paths" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        for mime in ["", "  ", "text/csv\r\nX-Key: private"] {
+            assert (try b.request_raw(.Put, "/data", "PUT /data", mime, [])).is_err()
+        }
+        assert (try b.request_raw(.Post, "//other.example", "POST /data", "text/csv", [])).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}

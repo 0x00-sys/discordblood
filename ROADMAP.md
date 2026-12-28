@@ -216,7 +216,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 ### Requests and rate limits
 
 - [ ] Discover the Gateway URL without a bot token
-- [ ] Send raw request bodies with an explicit content type
+- [x] Send raw request bodies with an explicit content type
 - [x] Expose HTTP status, Discord code and retry delay as typed error fields
 - [ ] Cancel individual requests during rate limit waits, retries and HTTP calls
 - [ ] Set response size limits per request and report oversized replies separately
