@@ -40,7 +40,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 ### Events and cache
 
-- [ ] Choose which record types use the shared cache
+- [x] Choose which record types use the shared cache
 - [x] Give handlers the previous cached message on edit or deletion
 - [ ] Give handlers the previous cached member, including its user, on update or removal
 - [ ] Give handlers the previous cached channel or thread on update or deletion, including thread archival
@@ -184,7 +184,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Accept raw and percent-encoded reaction emoji without double encoding
 - [x] Set bot-wide allowed mentions for message sends, edits and uploads. Preserve explicit overrides, including no mentions
 - [x] Apply bot mention defaults and explicit overrides to forum posts and webhooks, including uploads
-- [ ] Apply bot mention defaults and explicit overrides to interaction replies, updates and followups, including uploads
+- [x] Apply bot mention defaults and explicit overrides to interaction replies, updates and followups, including uploads
 - [x] Keep or remove attachments on edits without uploading a file
 - [x] Send and edit webhook messages with files
 - [x] Create forum posts with files or components

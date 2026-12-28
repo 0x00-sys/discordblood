@@ -44,7 +44,7 @@ priv fn cache_sound(mut c: Cache, shard: u64, sound: SoundboardSound) {
 priv fn cache_sound_list(mut c: Cache, e: Event) fails { std.json.Bad } {
     let list = std.json.decode<SoundboardSoundsEvent>(e.json)?
     let guild = list.guild_id
-    if guild.value == 0 || guild_cache_shard(c, guild) != .Some(e.shard) || stale_sounds(c, e, guild) { return }
+    if guild.value == 0 || !accepts_guild_event(c, guild, e.shard) || stale_sounds(c, e, guild) { return }
     if !prepare_sounds(c, guild, mut list.soundboard_sounds) { return }
     forget_sounds(mut c, guild)
     for sound in list.soundboard_sounds { cache_sound(mut c, e.shard, sound) }
@@ -57,7 +57,7 @@ priv struct SoundChange { guild_id: Id, sound_id: Id }
 priv fn cache_sound_event(mut c: Cache, e: Event) fails { std.json.Bad } {
     let change = std.json.decode<SoundChange>(e.json)?
     let guild = change.guild_id
-    if guild.value == 0 || change.sound_id.value == 0 || guild_cache_shard(c, guild) != .Some(e.shard) { return }
+    if guild.value == 0 || change.sound_id.value == 0 || !accepts_guild_event(c, guild, e.shard) { return }
     if stale_sounds(c, e, guild) { return }
     let key = CacheKey.SoundboardSound(change.sound_id)
     let previous = c.entries.get_view(key)

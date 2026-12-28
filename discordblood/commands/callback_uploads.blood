@@ -1,27 +1,30 @@
 namespace discordblood
 
 pub fn Bot.respond_with_files(b: Bot, i: Interaction, data: MessageSend, files: Vec<Upload>) needs { Io } fails { Error } {
-    let _ = upload_callback(b, i, 4, response_message(data, files)?, files, false)?
+    let body = response_message(data, files, b.options.allowed_mentions)?
+    let _ = upload_callback(b, i, 4, body, files, false)?
 }
 
 pub fn Bot.respond_with_files_and_callback(
     b: Bot, i: Interaction, data: MessageSend, files: Vec<Upload>,
 ) -> InteractionCallbackResponse needs { Io } fails { Error } {
-    upload_callback(b, i, 4, response_message(data, files)?, files, true)?.decode<InteractionCallbackResponse>()?
+    let body = response_message(data, files, b.options.allowed_mentions)?
+    upload_callback(b, i, 4, body, files, true)?.decode<InteractionCallbackResponse>()?
 }
 
 /// Include the IDs of previous attachments to retain in keep.
 pub fn Bot.update_component_message_with_files(
     b: Bot, i: Interaction, edit: MessageEdit, keep: Vec<Id>, files: Vec<Upload>,
 ) needs { Io } fails { Error } {
-    let _ = upload_callback(b, i, 7, component_update_data(i, edit, keep, files)?, files, false)?
+    let data = component_update_data(i, edit, b.options.allowed_mentions, keep, files)?
+    let _ = upload_callback(b, i, 7, data, files, false)?
 }
 
 /// Include the IDs of previous attachments to retain in keep.
 pub fn Bot.update_component_message_with_files_and_callback(
     b: Bot, i: Interaction, edit: MessageEdit, keep: Vec<Id>, files: Vec<Upload>,
 ) -> InteractionCallbackResponse needs { Io } fails { Error } {
-    let data = component_update_data(i, edit, keep, files)?
+    let data = component_update_data(i, edit, b.options.allowed_mentions, keep, files)?
     upload_callback(b, i, 7, data, files, true)?.decode<InteractionCallbackResponse>()?
 }
 
