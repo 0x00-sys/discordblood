@@ -155,12 +155,12 @@ priv fn update_cache(mut c: Cache, mut e: Event) fails { std.json.Bad } {
         "GUILD_EMOJIS_UPDATE" if tracks(c, .Emojis) => cache_expression_event(mut c, e)?,
         "GUILD_STICKERS_UPDATE" if tracks(c, .Stickers) => cache_expression_event(mut c, e)?,
         "GUILD_SOUNDBOARD_SOUND_CREATE" | "GUILD_SOUNDBOARD_SOUND_UPDATE" |
-        "GUILD_SOUNDBOARD_SOUND_DELETE" if tracks(c, .SoundboardSound) => cache_sound_event(mut c, e)?,
+        "GUILD_SOUNDBOARD_SOUND_DELETE" if tracks(c, .SoundboardSound) => cache_sound_event(mut c, mut e)?,
         "GUILD_SOUNDBOARD_SOUNDS_UPDATE" | "SOUNDBOARD_SOUNDS" if tracks(c, .SoundboardSound) => cache_sound_list(mut c, e)?,
         "STAGE_INSTANCE_CREATE" | "STAGE_INSTANCE_UPDATE" |
-        "STAGE_INSTANCE_DELETE" if tracks(c, .StageInstance) => cache_stage_event(mut c, e)?,
+        "STAGE_INSTANCE_DELETE" if tracks(c, .StageInstance) => cache_stage_event(mut c, mut e)?,
         "GUILD_SCHEDULED_EVENT_CREATE" | "GUILD_SCHEDULED_EVENT_UPDATE" |
-        "GUILD_SCHEDULED_EVENT_DELETE" if tracks(c, .ScheduledEvent) => cache_scheduled_event(mut c, e)?,
+        "GUILD_SCHEDULED_EVENT_DELETE" if tracks(c, .ScheduledEvent) => cache_scheduled_event(mut c, mut e)?,
         "GUILD_SCHEDULED_EVENT_USER_ADD" |
         "GUILD_SCHEDULED_EVENT_USER_REMOVE" if tracks(c, .ScheduledEvent) => cache_attendance(mut c, e)?,
         "THREAD_LIST_SYNC" if tracks(c, .ThreadMember) => sync_threads(mut c, e)?,
