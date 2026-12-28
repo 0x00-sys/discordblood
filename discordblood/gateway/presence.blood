@@ -1,0 +1,67 @@
+namespace discordblood
+
+pub const ACTIVITY_PLAYING: u64 = 0
+pub const ACTIVITY_STREAMING: u64 = 1
+pub const ACTIVITY_LISTENING: u64 = 2
+pub const ACTIVITY_WATCHING: u64 = 3
+pub const ACTIVITY_CUSTOM: u64 = 4
+pub const ACTIVITY_COMPETING: u64 = 5
+
+@derive(std.Json)
+pub struct Activity {
+    pub name: str,
+    @std.Json(rename: "type")
+    pub kind: u64 = ACTIVITY_PLAYING,
+    @std.Json(omit_empty: true)
+    pub state: Option<str> = .None,
+    @std.Json(omit_empty: true)
+    pub url: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct Presence {
+    pub status: str = "online",
+    pub activities: Vec<Activity> = [],
+    /// Unix milliseconds when the bot went idle.
+    pub since: Option<u64> = .None,
+    pub afk: bool = false,
+}
+
+/// Queues the latest presence for all shards, including those still connecting.
+pub fn Bot.set_presence(b: Bot, p: Presence) fails { Error } {
+    match p.status {
+        "online" | "idle" | "dnd" | "invisible" | "offline" => (),
+        _ => fail Error { reason: "unknown status" },
+    }
+    for a in p.activities {
+        if a.name.is_empty() || a.kind > ACTIVITY_COMPETING { fail Error { reason: "invalid activity" } }
+    }
+    let frame = "{\"op\":3,\"d\":${std.json.encode(p)}}"
+    if frame.len() > 4096 { fail Error { reason: "presence exceeds 4096 bytes" } }
+    b.presence.with { mut current =>
+        if current != frame {
+            current = frame.clone()
+            let _ = b.presence_version.fetch_add(1, .Release)
+        }
+    }
+}
+
+priv struct PresenceWindow {
+    version: u64 = 0,
+    sent: Vec<u64> = [],
+    oldest: u64 = 0,
+}
+
+priv fn next_presence(b: Bot, mut w: PresenceWindow, now: u64) -> Option<str> {
+    if w.version == b.presence_version.load(.Acquire) { return .None }
+    if w.sent.len() == 5 {
+        if now.saturating_sub(w.sent[w.oldest]) < 20 * SECOND { return .None }
+        w.sent[w.oldest] = now
+        w.oldest = (w.oldest + 1) % 5
+    } else {
+        w.sent.push(now)
+    }
+    let (version, frame) = b.presence.with { mut current => (b.presence_version.load(.Relaxed), current.clone()) }
+    w.version = version
+    .Some(frame)
+}

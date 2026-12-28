@@ -1,0 +1,55 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct ThreadMember {
+    /// The thread ID.
+    pub id: Id,
+    pub user_id: Id,
+    pub join_timestamp: str,
+    pub flags: u64,
+    pub member: Option<Member> = .None,
+}
+
+@derive(Copy)
+pub struct ThreadMemberPage {
+    pub after: Option<Id> = .None,
+    pub limit: u64 = 100,
+}
+
+pub fn Bot.join_thread(b: Bot, thread: Id) needs { Io } fails { Error } {
+    let path = "/channels/$thread/thread-members"
+    let _ = b.request(.Put, "$path/@me", "PUT $path/:user", "")?
+}
+
+pub fn Bot.leave_thread(b: Bot, thread: Id) needs { Io } fails { Error } {
+    let path = "/channels/$thread/thread-members"
+    let _ = b.request(.Delete, "$path/@me", "DELETE $path/:user", "")?
+}
+
+pub fn Bot.add_thread_member(b: Bot, thread: Id, user: Id) needs { Io } fails { Error } {
+    let path = "/channels/$thread/thread-members"
+    let _ = b.request(.Put, "$path/$user", "PUT $path/:user", "")?
+}
+
+pub fn Bot.remove_thread_member(b: Bot, thread: Id, user: Id) needs { Io } fails { Error } {
+    let path = "/channels/$thread/thread-members"
+    let _ = b.request(.Delete, "$path/$user", "DELETE $path/:user", "")?
+}
+
+pub fn Bot.thread_member(b: Bot, thread: Id, user: Id, with_member: bool) -> ThreadMember needs { Io } fails { Error } {
+    let path = "/channels/$thread/thread-members"
+    let query = if with_member { "?with_member=true" } else { "" }
+    b.request(.Get, "$path/$user$query", "GET $path/:user", "")?.decode<ThreadMember>()?
+}
+
+/// Discord v10 only paginates with guild member data. Pass None for the unpaged list without it.
+pub fn Bot.thread_members(b: Bot, thread: Id, page: Option<ThreadMemberPage>) -> Vec<ThreadMember> needs { Io } fails { Error } {
+    let path = "/channels/$thread/thread-members"
+    let query = ""
+    if page is .Some(p) {
+        if p.limit < 1 || p.limit > 100 { fail Error { reason: "thread member limit must be 1 to 100" } }
+        query.push("?with_member=true&limit=${p.limit}")
+        if p.after is .Some(user) { query.push("&after=$user") }
+    }
+    b.request(.Get, "$path$query", "GET $path", "")?.decode<Vec<ThreadMember>>()?
+}
