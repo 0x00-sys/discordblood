@@ -21,7 +21,7 @@ pub struct StartLimit {
 }
 
 @derive(Copy, std.Json)
-priv struct Slowdown { retry_after: f64 = 1.0, global: bool = false }
+priv struct Slowdown { retry_after: f64 = 0.0, global: bool = false }
 
 @derive(Copy, std.Json)
 priv struct DiscordError { code: u32 }
@@ -84,11 +84,11 @@ priv fn request_body(
                 continue
             },
         }
-        let answer = answer_of(r)
+        let (answer, retry_after) = answer_of(r)
         if !route.is_empty() { b.limits.with { mut l => l.finish(route, std.sys.Clock.now(), answer) } }
         let status = r.status.to_u64()
-        if status == 429 && tries < 5 {
-            if route.is_empty() { let _ = b.quit.wait_timeout(answer.retry_after ?? SECOND) }
+        if status == 429 && tries < 5 && retry_after is .Some(delay) && delay > 0 {
+            if route.is_empty() { let _ = b.quit.wait_timeout(delay) }
             continue
         }
         if status >= 500 && method is .Get && tries < 5 {
@@ -102,7 +102,7 @@ priv fn request_body(
                 reason.push(" (code ${e.code})")
                 code = .Some(e.code)
             }
-            fail Error { reason, status: .Some(status), code, retry_after: answer.retry_after }
+            fail Error { reason, status: .Some(status), code, retry_after }
         }
         let body = r.text() catch { _ => fail Error { reason: "unreadable answer", status: .Some(status) } }
         return Reply { status, body }
@@ -205,19 +205,22 @@ priv fn Bot.wait_turn(b: Bot, route: str) -> bool needs { std.sys.Clock } {
     false
 }
 
-priv fn answer_of(r: http.ClientResponse) -> Answer {
+priv fn answer_of(r: http.ClientResponse) -> (Answer, Option<u64>) {
     let a = Answer {
         remaining: (try std.num.parse_u64(r.header("x-ratelimit-remaining") ?? "")).ok(),
         reset_after: seconds(r.header("x-ratelimit-reset-after") ?? ""),
     }
-    if r.status.to_u64() != 429 { return a }
-    let body = r.json<Slowdown>() ?? Slowdown {}
+    if r.status != 429 { return (a, .None) }
+    let parsed = (try r.json<Slowdown>()).ok()
+    let body = parsed ?? Slowdown {}
     let wait = seconds(r.header("retry-after") ?? "") ?? 0
     let said = (std.num.clamp(body.retry_after, 0.0, 86400.0) * 1e9).to_u64()
-    Answer {
-        retry_after: .Some(std.num.max(wait, said)),
-        global: body.global || r.header("x-ratelimit-global") == .Some("true"), ..a
-    }
+    let delay = std.num.max(wait, said)
+    let global = body.global || std.text.lower(r.header("x-ratelimit-global") ?? "") == "true" ||
+        std.text.lower(r.header("x-ratelimit-scope") ?? "") == "global"
+    // An edge ban with no delay should slow callers down without replaying the request.
+    let pause = if parsed.is_none() && delay == 0 { 5 * SECOND } else { delay }
+    (Answer { retry_after: .Some(pause), global, ..a }, .Some(delay))
 }
 
 priv fn seconds(text: str) -> Option<u64> {

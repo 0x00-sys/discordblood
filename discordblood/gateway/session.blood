@@ -7,10 +7,14 @@ const MS: u64 = 1_000_000
 
 /// Discord says hello at once. A connection that stays silent this long is dead.
 const HELLO_TIMEOUT: u64 = 20 * SECOND
+const STARTUP_TIMEOUT: u64 = 45 * SECOND
 
 /// What a shard needs to pick up where it left off.
 @derive(Eq, Show)
 pub struct Resume { id: str, seq: u64, url: str }
+
+@derive(Copy)
+priv enum Startup { Idle, Waiting(u64), Paused }
 
 pub struct Session {
     pub shard: u64,
@@ -19,6 +23,7 @@ pub struct Session {
     /// Survives reconnects. `.None` means the next connection logs in from scratch.
     pub resume: Option<Resume> = .None,
     opened_at: u64 = 0,
+    startup: Startup = .Idle,
     /// 0 until Discord has said hello.
     interval: u64 = 0,
     next_beat: u64 = 0,
@@ -61,14 +66,21 @@ pub fn Session.new(shard: u64, shards: u64, intents: u64) -> Session requires sh
 /// Call for each new connection.
 pub fn Session.opened(mut s: Session, now: u64) {
     s.opened_at = now
+    s.startup = .Idle
     s.interval = 0
     s.unacked = .None
     s.ready = false
 }
 
+/// Call when the Identify or Resume write completes.
+pub fn Session.login_sent(mut s: Session, now: u64) {
+    if !s.ready { s.startup = .Waiting(now.saturating_add(STARTUP_TIMEOUT)) }
+}
+
 /// Handles one frame. `jitter` is any random number: it spreads the first heartbeats of many shards.
 pub fn Session.receive(mut s: Session, text: str, now: u64, jitter: u64, token: std.Redacted<str>) -> Step {
     let f = std.json.decode<Frame>(text) catch { _ => return .Reconnect { reason: "unreadable frame" } }
+    if s.startup is .Waiting(_) { s.login_sent(now) }
     match f.op {
         0 => s.dispatch(f),
         1 => s.beat(now),
@@ -113,10 +125,12 @@ priv fn Session.dispatch(mut s: Session, f: Frame) -> Step {
         let r = std.json.decode<Ready>(f.d) catch { _ => return .Reconnect { reason: "unreadable READY" } }
         if r.session_id.is_empty() { return .Reconnect { reason: "READY without a session" } }
         s.resume = .Some(Resume { id: r.session_id.clone(), seq, url: if is_gateway(r.resume_gateway_url) { r.resume_gateway_url.clone() } else { "" } })
+    } else if s.resume is .Some(old) && f.s.is_some() {
+        s.resume = .Some(Resume { seq, ..old.clone() })
+    }
+    if name == "READY" || name == "RESUMED" {
         s.ready = true
-    } else {
-        if name == "RESUMED" { s.ready = true }
-        if s.resume is .Some(old) && f.s.is_some() { s.resume = .Some(Resume { seq, ..old.clone() }) }
+        s.startup = .Idle
     }
     .Dispatch { name, json: f.d.clone() }
 }
@@ -143,13 +157,17 @@ pub fn Session.tick(mut s: Session, now: u64) -> Step {
         return .Nothing
     }
     if s.ack_deadline() is .Some(at) && now >= at { return .Reconnect { reason: "missed heartbeat ACK" } }
+    if s.startup is .Paused { s.login_sent(now) }
+    if s.startup is .Waiting(at) && now >= at { return .Reconnect { reason: "no READY or RESUMED" } }
     if now < s.next_beat { return .Nothing }
     s.beat(now)
 }
 
 pub fn Session.wake_at(s: Session) -> u64 {
     if s.interval == 0 { return s.opened_at + HELLO_TIMEOUT }
-    std.num.min(s.next_beat, s.ack_deadline() ?? s.next_beat)
+    let beat = std.num.min(s.next_beat, s.ack_deadline() ?? s.next_beat)
+    if s.startup is .Waiting(at) { return std.num.min(beat, at) }
+    beat
 }
 
 /// Handles the end of a connection. Returns false if reconnecting can't help, such as with a wrong token.
@@ -182,5 +200,8 @@ pub fn next_delay(previous: u64, connected_for: u64) -> u64 {
     std.num.clamp(previous.saturating_mul(2), SECOND, 600 * SECOND)
 }
 
-/// Call while frames are left unread because the bot is busy. An ACK may be among them, so none counts as missed.
-pub fn Session.paused(mut s: Session) { s.unacked = .None }
+/// Call before each tick while the bot is too busy to read. An ACK or RESUMED may be waiting.
+pub fn Session.paused(mut s: Session) {
+    s.unacked = .None
+    if s.startup is .Waiting(_) { s.startup = .Paused }
+}
