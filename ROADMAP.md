@@ -199,7 +199,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] List the current user's application entitlements by SKU and consumption state
 - [x] Query SKU subscriptions with OAuth2 without supplying a user ID
 - [ ] Read and update application role connection metadata
-- [ ] Read, update and delete the authorized user's role connection
+- [x] Read, update and delete the authorized user's role connection
 - [ ] Look up and unlink application identities, preserving escaped external IDs
 - [ ] Read and update identity profiles without replacing omitted data
 
