@@ -4,7 +4,7 @@ priv fn run_shard(b: Bot, id: u64, count: u64, pace: u64, url: str) needs { Io, 
     let s = Session.new(id, count, b.options.intents)
     let delay: u64 = 0
     // Discord counts a queued frame as received even if the connection drops before we can deliver it.
-    let held: Option<Event> = .None
+    let held: Option<Pending> = .None
     defer { drain_held(b, move held) }
     while !b.quit.is_set() {
         let began = std.sys.Clock.now()
@@ -17,9 +17,9 @@ priv fn run_shard(b: Bot, id: u64, count: u64, pace: u64, url: str) needs { Io, 
     }
 }
 
-priv fn drain_held(b: Bot, move held: Option<Event>) {
+priv fn drain_held(b: Bot, move held: Option<Pending>) {
     // Workers keep draining until every shard has returned.
-    if move held is .Some(event) && b.events.send(move event).is_err() {
+    if move held is .Some(Pending { index, event }) && b.events.view_linear()[index].send(move event).is_err() {
         let _ = b.give_up("event queue closed before the shard stopped")
     }
 }
@@ -80,7 +80,7 @@ priv fn socket_reason(err: http.WsConnError) -> str {
     }
 }
 
-priv fn connect_once(b: Bot, mut s: Session, mut held: Option<Event>, url: str, pace: u64) -> End needs { Io } {
+priv fn connect_once(b: Bot, mut s: Session, mut held: Option<Pending>, url: str, pace: u64) -> End needs { Io } {
     let base = if s.resume is .Some(r) && !r.url.is_empty() { r.url.clone() } else { url.clone() }
     if !b.options.allow_any_server && !is_gateway(base) { return .InvalidGateway }
     let any = b.options.allow_any_server
@@ -106,7 +106,7 @@ priv fn Bot.give_up(b: Bot, reason: str) -> bool {
     false
 }
 
-priv fn serve(b: Bot, mut s: Session, mut held: Option<Event>, mut conn: http.WsConn, pace: u64) -> End needs { Io } {
+priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.WsConn, pace: u64) -> End needs { Io } {
     let login_at: Option<u64> = .None
     let presence = PresenceWindow {}
     let query_at: u64 = 0
@@ -137,7 +137,7 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Event>, mut conn: http.Ws
         let waiting = std.mem.replace(mut held, .None)
         if move waiting is .Some(e) {
             if (try b.offer(move e)) is .Err(back) {
-                held = .Some(back.event)
+                held = .Some(back)
                 s.paused()
                 let _ = b.quit.wait_timeout(2 * MS)
                 continue
@@ -168,7 +168,9 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Event>, mut conn: http.Ws
             .Send(reply) => if !say(mut conn, reply) { return .Lost("could not send gateway reply") },
             .Identify => login_at = .Some(b.login_slot(s.shard % pace)),
             .Dispatch { name, json } => {
-                if (try b.offer(Event { shard: s.shard, name, json })) is .Err(back) { held = .Some(back.event) }
+                let event = Event { shard: s.shard, name, json }
+                let index = event_queue(event, b.events.len_linear())
+                if (try b.offer(Pending { index, event })) is .Err(back) { held = .Some(back) }
             },
             .Reconnect { reason } => return .Lost(reason),
         }
@@ -176,12 +178,13 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Event>, mut conn: http.Ws
     .Stopped
 }
 
-priv struct Full { event: Event }
+priv struct Pending { index: u64, event: Event }
 
-priv fn Bot.offer(b: Bot, move e: Event) fails { Full } {
-    match b.events.try_send(move e) {
+priv fn Bot.offer(b: Bot, move pending: Pending) fails { Pending } {
+    let Pending { index, event } = move pending
+    match b.events.view_linear()[index].try_send(move event) {
         .Ok(_) => (),
-        .Err(.Full { item }) => fail Full { event: item },
+        .Err(.Full { item }) => fail Pending { index, event: item },
         .Err(.Closed { item: _ }) => { let _ = b.give_up("event queue closed before the shard stopped") },
     }
 }

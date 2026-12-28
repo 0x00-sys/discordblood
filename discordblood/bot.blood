@@ -14,6 +14,8 @@ pub struct Options {
     pub workers: u64 = 16,
     /// How many events may wait for a worker. When it is full, shards stop reading, and nothing is lost.
     pub queue: u64 = 1024,
+    /// Route each channel to one worker. Splits the queue among at most `queue` workers.
+    pub ordered: bool = false,
     pub api: str = "https://discord.com/api/v10",
     /// Only for tests: allows a server that isn't Discord, without encryption.
     pub allow_any_server: bool = false,
@@ -27,7 +29,7 @@ impl std.Show for Error { fn show(x: Self, mut s: str) { s.push(x.reason) } }
 pub struct Bot {
     options: Options,
     token: std.Redacted<str>,
-    events: std.sync.Channel<Event>,
+    events: Vec<std.sync.Channel<Event>>,
     limits: std.sync.Mutex<Limits>,
     /// When each login bucket may log in again.
     logins: std.sync.Mutex<Map<u64, u64>>,
@@ -39,7 +41,12 @@ pub struct Bot {
 }
 
 pub fn Bot.new(token: str, options: Options) -> Bot requires options.workers > 0 && options.queue > 0 {
-    let events: std.sync.Channel<Event> = std.sync.Channel.new(options.queue)
+    let count = if options.ordered { std.num.min(options.queue, options.workers) } else { 1 }
+    let events: Vec<std.sync.Channel<Event>> = Vec.new_linear()
+    for i in 0..count {
+        let extra: u64 = if i < options.queue % count { 1 } else { 0 }
+        events.push_linear(move std.sync.Channel.new(options.queue / count + extra))
+    }
     Bot {
         options: options.clone(), token: std.Redacted.new(token.clone()), events,
         limits: std.sync.Mutex.new(Limits.new()), logins: std.sync.Mutex.new(Map.new()),
@@ -51,7 +58,7 @@ pub fn Bot.new(token: str, options: Options) -> Bot requires options.workers > 0
 
 pub fn Bot.close(move b: Bot) {
     let Bot { options: _, token: _, events, limits, logins, presence, presence_version, requests, fatal, quit } = move b
-    std.sync.Channel.release(move events)
+    std.Vec.drain_with(move events) { move q => std.sync.Channel.release(move q) }
     let _ = std.sync.Mutex.into_inner(move limits)
     let _ = std.sync.Mutex.into_inner(move logins)
     let _ = std.sync.Mutex.into_inner(move presence)
@@ -67,12 +74,12 @@ pub fn Bot.stop(b: Bot) { b.quit.notify_all() }
 /// Connects, and calls `on` for each event until [[Bot.stop]]. Runs once. Fails if reconnecting can't help.
 /// Events of one server can be handled at the same time and out of order.
 pub fn Bot.run(b: Bot, on: (Event) -> ()) needs { Io, std.sys.Stdio } fails { Error } {
-    b.run_workers() { while (try b.events.recv()) is .Ok(e) { on(e) } }?
+    b.run_workers() { i => while (try b.events.view_linear()[i].recv()) is .Ok(e) { on(e) } }?
 }
 
 /// Like [[Bot.run]], but each worker takes up to 32 events without waiting for a full batch.
 pub fn Bot.run_batches(b: Bot, on: ([Event]) -> ()) needs { Io, std.sys.Stdio } fails { Error } {
-    b.run_workers() { handle_batches(b.events, on) }?
+    b.run_workers() { i => handle_batches(b.events.view_linear()[i], on) }?
 }
 
 priv fn handle_batches(events: std.sync.Channel<Event>, on: ([Event]) -> ()) {
@@ -89,19 +96,21 @@ priv fn handle_batches(events: std.sync.Channel<Event>, on: ([Event]) -> ()) {
 }
 
 @inline
-priv fn Bot.run_workers(b: Bot, work: () -> ()) needs { Io, std.sys.Stdio } fails { Error } {
+priv fn Bot.run_workers(b: Bot, work: (u64) -> ()) needs { Io, std.sys.Stdio } fails { Error } {
     let g = b.gateway()?
     let count = if b.options.shards == 0 { std.num.max(g.shards, 1) } else { b.options.shards }
     let pace = std.num.max(g.session_start_limit.max_concurrency, 1)
     scope {
         let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
-        for _ in 0..b.options.workers {
-            workers.push_linear(move fork { work() })
+        let n = if b.options.ordered { b.events.len_linear() } else { b.options.workers }
+        for i in 0..n {
+            let index = if b.options.ordered { i } else { 0 }
+            workers.push_linear(move fork { work(index) })
         }
         let shards: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         for id in 0..count { shards.push_linear(move fork { run_shard(b, id, count, pace, g.url) }) }
         std.Vec.drain_with(move shards) { move t => t.join_ok() }
-        std.sync.Channel.close(b.events)
+        for q in b.events.view_linear() { std.sync.Channel.close(q) }
         std.Vec.drain_with(move workers) { move t => t.join_ok() }
     }
     if b.fatal.with({ mut f => f.clone() }) is .Some(reason) { fail Error { reason: reason.clone() } }

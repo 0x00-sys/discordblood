@@ -40,9 +40,9 @@ test "batch workers finish queued events before returning a gateway error" {
         let b = Bot.new("test", Options { intents: 0, workers: 2, queue: 64 })
         defer b.close()
         for i in 0..64 {
-            assert b.events.try_send(Event { shard: 0, name: "NEW_EVENT", json: "$i" }).is_ok()
+            assert b.events.view_linear()[0].try_send(Event { shard: 0, name: "NEW_EVENT", json: "$i" }).is_ok()
         }
-        assert b.events.try_send(Event { shard: 0, name: "EXTRA", json: "{}" }) is .Err(.Full { .. })
+        assert b.events.view_linear()[0].try_send(Event { shard: 0, name: "EXTRA", json: "{}" }) is .Err(.Full { .. })
         let seen: std.sync.Mutex<Set<str>> = std.sync.Mutex.new(Set.new())
         let result = try b.run_batches { batch =>
             seen.with { mut ids => for event in batch { let _ = ids.insert(event.json.clone()) } }
