@@ -76,7 +76,9 @@ priv fn check_sticker(name: Option<str>, description: std.FieldPatch<str>, tags:
     if tags is .Some(t) && (t.is_empty() || t.char_count() > 200) { fail Error { reason: "sticker tags need 1 to 200 characters" } }
 }
 
-pub fn Bot.create_guild_sticker(b: Bot, guild: Id, data: StickerCreate) -> Sticker needs { Io } fails { Error } {
+pub fn Bot.create_guild_sticker(
+    b: Bot, guild: Id, data: StickerCreate, audit_reason: str = "",
+) -> Sticker needs { Io } fails { Error } {
     let desc: std.FieldPatch<str> = if data.description.is_empty() { .Clear } else { .Set(data.description.clone()) }
     check_sticker(.Some(data.name.clone()), desc, .Some(data.tags.clone()))?
     if data.data.is_empty() || data.data.len() > 512 * 1024 { fail Error { reason: "a sticker needs 1 byte to 512 KiB" } }
@@ -97,17 +99,21 @@ pub fn Bot.create_guild_sticker(b: Bot, guild: Id, data: StickerCreate) -> Stick
     body.push_bytes(data.data)
     body.push_str("\r\n--$boundary--\r\n")
     let path = "/guilds/$guild/stickers"
-    let payload = http.ClientBody.Bytes { data: std.bytes.Bytes.into_vec(move body) }
-    request_body(b, .Post, path, "POST $path", move payload, "multipart/form-data; boundary=$boundary")?.decode<Sticker>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request_raw(.Post, path, "POST $path", "multipart/form-data; boundary=$boundary",
+        std.bytes.Bytes.into_vec(move body), options)?.decode<Sticker>()?
 }
 
-pub fn Bot.edit_guild_sticker(b: Bot, guild: Id, id: Id, edit: StickerEdit) -> Sticker needs { Io } fails { Error } {
+pub fn Bot.edit_guild_sticker(
+    b: Bot, guild: Id, id: Id, edit: StickerEdit, audit_reason: str = "",
+) -> Sticker needs { Io } fails { Error } {
     check_sticker(edit.name, edit.description, edit.tags)?
     let path = "/guilds/$guild/stickers"
-    b.request(.Patch, "$path/$id", "PATCH $path/:id", std.json.encode(edit))?.decode<Sticker>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, "$path/$id", "PATCH $path/:id", std.json.encode(edit), options)?.decode<Sticker>()?
 }
 
-pub fn Bot.delete_guild_sticker(b: Bot, guild: Id, id: Id) needs { Io } fails { Error } {
+pub fn Bot.delete_guild_sticker(b: Bot, guild: Id, id: Id, audit_reason: str = "") needs { Io } fails { Error } {
     let path = "/guilds/$guild/stickers"
-    let _ = b.request(.Delete, "$path/$id", "DELETE $path/:id", "")?
+    let _ = b.request(.Delete, "$path/$id", "DELETE $path/:id", "", RequestOptions { audit_reason: audit_reason.clone() })?
 }
