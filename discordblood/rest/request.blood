@@ -135,6 +135,7 @@ priv fn valid_rest_path(path: str) -> bool {
     }
     let reaction = false
     let start: u64 = 1
+    let index: u64 = 0
     loop {
         let end = target.find_from("/", start) ?? target.len()
         let part = target[start..end]
@@ -142,20 +143,49 @@ priv fn valid_rest_path(path: str) -> bool {
         if part.contains("%") {
             let decoded = ""
             std.url.decode_segment(part, mut decoded) catch { std.Malformed { .. } => return false }
-            if !valid_rest_segment(decoded, reaction) { return false }
+            if !valid_rest_segment(decoded, reaction) &&
+                !(identity_slot(target, index) && valid_identity_segment(decoded)) { return false }
         } else if !valid_rest_segment(part, reaction) { return false }
         if end == target.len() { return true }
         reaction = part == "reactions"
         start = end + 1
+        index += 1
     }
 }
 
-priv fn valid_rest_segment(part: str, reaction: bool) -> bool {
+priv fn identity_slot(target: str, index: u64) -> bool {
+    let parts = target.split("/")
+    if parts.len() == 6 && parts[1] == "applications" && parts[3] == "application-identities" {
+        return index == 3 || index == 4
+    }
+    if parts.len() != 8 { return false }
+    if parts[1] == "users" && parts[3] == "application-identities" && parts[7] == "delete" {
+        return index == 4 || index == 5
+    }
+    index == 5 && parts[1] == "applications" && parts[3] == "users" &&
+        parts[5] == "identities" && parts[7] == "profile"
+}
+
+priv fn valid_identity_segment(part: str) -> bool {
+    for sub in part.split("/") {
+        if sub == "." || sub == ".." { return false }
+    }
+    if part.contains("%") {
+        let lower = std.text.ascii_lower_str(part)
+        for bad in ["%00", "%0a", "%0d", "%25", "%2e", "%2f", "%5c"] {
+            if lower.contains(bad) { return false }
+        }
+    }
+    valid_rest_segment(part, false, true)
+}
+
+priv fn valid_rest_segment(part: str, reaction: bool, identity: bool = false) -> bool {
     if part == "." || part == ".." { return false }
     for c in part.chars() {
-        if c < 32 || c == 127 || c == '/' || c == '\\' || c == '?' || c == '%' { return false }
+        if c < 32 || c == 127 || c == '\\' { return false }
+        if !identity && (c == '/' || c == '?' || c == '%') { return false }
         // A keycap reaction can start with an escaped number sign.
-        if c == '#' && !reaction { return false }
+        if c == '#' && !reaction && !identity { return false }
         // Reject Unicode lookalikes of dots and slashes, as discordgo does.
         if c == 0xff0e || c == 0x2024 || c == 0xfe52 || c == 0x3002 || c == 0xff0f ||
            c == 0x2215 || c == 0x2044 || c == 0x29f8 || c == 0xff3c { return false }

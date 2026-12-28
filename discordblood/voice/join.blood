@@ -58,6 +58,7 @@ pub fn Bot.request_voice_join(b: Bot, r: VoiceJoinRequest) needs { std.sys.Clock
     if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
     if (b.options.intents & INTENT_GUILD_VOICE_STATES) == 0 { fail Error { reason: "missing Guild Voice States intent" } }
     if r.guild_id.value == 0 || r.channel_id.value == 0 { fail Error { reason: "expected a guild and voice channel" } }
+    check_request_shard(b, r.guild_id)?
     let frame = "{\"op\":4,\"d\":${std.json.encode(r)}}"
     let problem: Option<str> = b.requests.with { mut q =>
         let now = std.sys.Clock.now()

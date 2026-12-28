@@ -1,0 +1,65 @@
+namespace discordblood
+
+test "integration accessors skip unrelated payloads without parsing" {
+    let event = Event { shard: 2, name: "FUTURE_EVENT", json: "not JSON" }
+    assert event.guild_integrations_update()?.is_none()
+    assert event.integration_create()?.is_none() && event.integration_update()?.is_none()
+    assert event.integration_delete()?.is_none()
+    assert event.json == "not JSON" && event.shard == 2 && event.name == "FUTURE_EVENT"
+}
+
+test "guild integrations update needs only the guild ID" {
+    let event = Event { shard: 0, name: "GUILD_INTEGRATIONS_UPDATE", json: r#"{"guild_id":"7"}"# }
+    assert event.guild_integrations_update()? is .Some(data) && data.guild_id.value == 7
+    assert event.integration_update()?.is_none()
+}
+
+test "integration create reads the application and scopes without a user" {
+    let json = r#"{"id":"8","name":"Helper","type":"discord","enabled":true,"guild_id":"7",
+        "account":{"id":"9","name":"Helper"},"scopes":["bot","future.scope"],
+        "application":{"id":"9","name":"Helper","icon":null,"description":"Support","bot":{"id":"10"}}}"#
+    let event = Event { shard: 1, name: "INTEGRATION_CREATE", json: json.clone() }
+    let .Some(data) = event.integration_create()? else { assert false; return }
+    assert data.guild_id.value == 7 && data.integration.id.value == 8
+    assert data.integration.user.is_none() && data.integration.role_id.is_none()
+    assert data.integration.application is .Some(app) && app.id.value == 9 &&
+        app.bot is .Some(bot) && bot.id.value == 10
+    assert data.integration.scopes is .Some(scopes) && scopes == ["bot", "future.scope"]
+    assert event.integration_update()?.is_none() && event.json == json
+}
+
+test "integration update keeps external account IDs, unknown kinds and raw fields" {
+    let json = r#"{"guild_id":"7","id":"8","type":"future","name":"Live","enabled":false,
+        "account":{"id":"external-id","name":"Sam"},"role_id":"11","subscriber_count":0,"extra":true}"#
+    let event = Event { shard: 2, name: "INTEGRATION_UPDATE", json: json.clone() }
+    let .Some(data) = event.integration_update()? else { assert false; return }
+    assert data.guild_id.value == 7 && data.integration.id.value == 8
+    assert data.integration.kind == "future" && !data.integration.enabled
+    assert data.integration.account.id == "external-id" && data.integration.role_id == .Some(Id { value: 11 })
+    assert data.integration.subscriber_count == .Some(0) && data.integration.application.is_none()
+    assert event.integration_create()?.is_none() && event.json == json
+}
+
+test "integration delete accepts an optional application ID" {
+    let event = Event { shard: 0, name: "INTEGRATION_DELETE", json: r#"{"id":"8","guild_id":"7"}"# }
+    let .Some(data) = event.integration_delete()? else { assert false; return }
+    assert data.id.value == 8 && data.guild_id.value == 7 && data.application_id.is_none()
+    event.json = r#"{"id":"8","guild_id":"7","application_id":"9"}"#
+    assert event.integration_delete()? is .Some(app) && app.application_id == .Some(Id { value: 9 })
+}
+
+test "malformed integration events preserve the original payload" {
+    let event = Event { shard: 2, name: "GUILD_INTEGRATIONS_UPDATE", json: "{}" }
+    assert (try event.guild_integrations_update()) is .Err(Error { reason: "unreadable event payload" })
+    event.name = "INTEGRATION_CREATE"
+    event.json = r#"{"id":"8","name":"Live","type":"twitch","enabled":true,"account":{"id":"a","name":"Sam"}}"#
+    assert (try event.integration_create()) is .Err(Error { reason: "unreadable event payload" })
+    event.name = "INTEGRATION_UPDATE"
+    event.json = r#"{"guild_id":"7","id":"8"}"#
+    assert (try event.integration_update()) is .Err(Error { reason: "unreadable event payload" })
+    let json = r#"{"id":"8","guild_id":"7","application_id":"private"}"#
+    event.name = "INTEGRATION_DELETE"
+    event.json = json.clone()
+    assert (try event.integration_delete()) is .Err(Error { reason: "unreadable event payload" })
+    assert event.json == json && event.shard == 2 && event.name == "INTEGRATION_DELETE"
+}
