@@ -47,6 +47,42 @@ test "typed events keep new kinds and allow custom payloads" {
     assert event.decode<Message>("FUTURE_EVENT")? is .Some(m) && m.kind == 900
 }
 
+test "guild events set the server ID on each channel, thread and member" {
+    let json = r#"{"id":"7","channels":[{"id":"1","type":0},{"id":"2","type":0,"guild_id":"8"}],"threads":[{"id":"3","type":11,"parent_id":"1"}],"members":[{"user":{"id":"4"}},{"nick":"Bot"}]}"#
+    let event = Event { shard: 0, name: "GUILD_CREATE", json: json.clone() }
+    let .Some(guild) = event.guild_create()? else { assert false; return }
+    assert guild.channels[0].guild_id == .Some(guild.id) && guild.channels[1].guild_id == .Some(guild.id)
+    assert guild.threads[0].guild_id == .Some(guild.id) && guild.threads[0].parent_id == .Some(guild.channels[0].id)
+    assert guild.members[0].guild_id == .Some(guild.id) && guild.members[1].guild_id == .Some(guild.id)
+    assert event.json == json
+    event.name = "GUILD_UPDATE"
+    event.json = r#"{"id":"9","threads":[{"id":"5","type":12}]}"#
+    let .Some(update) = event.guild_update()? else { assert false; return }
+    assert update.threads[0].guild_id == .Some(update.id)
+    assert update.channels.is_empty() && update.members.is_empty()
+}
+
+test "ready uses each guild's own ID and accepts omitted guilds" {
+    let event = Event { shard: 0, name: "READY", json: r#"{"user":{"id":"1"},"application":{"id":"2"}}"# }
+    assert event.ready()? is .Some(empty) && empty.guilds.is_empty()
+    event.json = r#"{"user":{"id":"1"},"application":{"id":"2"},"guilds":[{"id":"3","unavailable":true},{"id":"4","members":[{}]},{"id":"5","channels":[{"id":"6","type":0}]}]}"#
+    let .Some(ready) = event.ready()? else { assert false; return }
+    assert ready.guilds[0].unavailable && ready.guilds[0].members.is_empty()
+    assert ready.guilds[1].members[0].guild_id == .Some(Id { value: 4 })
+    assert ready.guilds[2].channels[0].guild_id == .Some(Id { value: 5 })
+}
+
+test "guild accessors stay lazy and accept unavailable or partial guilds" {
+    let event = Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"7","unavailable":true}"# }
+    assert event.guild_create()? is .Some(guild) && guild.unavailable && guild.channels.is_empty()
+    event.name = "GUILD_UPDATE"
+    event.json = r#"{"id":"7","name":"New"}"#
+    assert event.guild_update()? is .Some(update) && update.name == "New" && update.threads.is_empty()
+    event.json = "{}"
+    assert event.ready()?.is_none() && event.guild_create()?.is_none()
+    assert (try event.guild_update()) is .Err(Error { reason: "unreadable event payload" })
+}
+
 test "gateway deletes expose the affected IDs" {
     let event = Event { shard: 0, name: "MESSAGE_DELETE_BULK", json: r#"{"ids":["1","2"],"channel_id":"3"}"# }
     assert event.message_delete_bulk()? is .Some(bulk) && bulk.ids.len() == 2 && bulk.guild_id.is_none()
