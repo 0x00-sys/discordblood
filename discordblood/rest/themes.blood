@@ -1,0 +1,14 @@
+namespace discordblood
+
+priv fn check_theme(theme: SharedClientTheme) fails { Error } {
+    if theme.colors.is_empty() || theme.colors.len() > 5 { fail Error { reason: "a theme needs 1 to 5 colors" } }
+    let rgb: [u8; 3] = [0; 3]
+    for color in theme.colors {
+        if color.len() != 6 || (std.enc.hex_decode(color, mut rgb) ?? 0) != 3 {
+            fail Error { reason: "a theme color needs six hex digits" }
+        }
+    }
+    if theme.gradient_angle > 360 { fail Error { reason: "theme gradient angle exceeds 360 degrees" } }
+    if theme.base_mix > 100 { fail Error { reason: "theme base mix exceeds 100" } }
+    if theme.base_theme is .Some(base) && base > BASE_THEME_MIDNIGHT { fail Error { reason: "unknown base theme" } }
+}

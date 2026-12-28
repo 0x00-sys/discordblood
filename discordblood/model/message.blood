@@ -27,6 +27,7 @@ pub struct Message {
     pub components: str = "[]",
     pub embeds: Vec<Embed> = [],
     pub poll: Option<Poll> = .None,
+    pub shared_client_theme: Option<SharedClientTheme> = .None,
 }
 
 @derive(std.Json)
@@ -56,6 +57,7 @@ priv struct MessagePayload {
     @std.Json(raw: true) components: str = "[]",
     embeds: Vec<Embed> = [],
     @std.Json(omit_empty) poll: Option<Poll> = .None,
+    @std.Json(omit_empty) shared_client_theme: Option<SharedClientTheme> = .None,
 }
 
 impl std.Json for Message {
@@ -64,11 +66,13 @@ impl std.Json for Message {
             id, channel_id, guild_id, kind, author, member, content, timestamp, edited_timestamp, tts,
             mention_everyone, mentions, mention_roles, attachments, nonce, pinned, flags, webhook_id,
             application_id, message_reference, referenced_message, message_snapshots, components, embeds, poll,
+            shared_client_theme,
         } = message.clone()
         std.Json.to_json(MessagePayload {
             id, channel_id, guild_id, kind, author, member, content, timestamp, edited_timestamp, tts,
             mention_everyone, mentions, mention_roles, attachments, nonce, pinned, flags, webhook_id,
             application_id, message_reference, referenced_message, message_snapshots, components, embeds, poll,
+            shared_client_theme,
         }, mut out, mut at)
     }
 
@@ -84,6 +88,7 @@ impl std.Json for Message {
             id, channel_id, guild_id, kind, author, member, content, timestamp, edited_timestamp, tts,
             mention_everyone, mentions, mention_roles, attachments, nonce, pinned, flags, webhook_id,
             application_id, message_reference, referenced_message, message_snapshots, components, embeds, poll,
+            shared_client_theme,
         } = data
         if member.take() is .Some(m) {
             if m.user.is_none() { m.user = author.clone() }
@@ -94,6 +99,7 @@ impl std.Json for Message {
             id, channel_id, guild_id, kind, author, member, content, timestamp, edited_timestamp, tts,
             mention_everyone, mentions, mention_roles, attachments, nonce, pinned, flags, webhook_id,
             application_id, message_reference, referenced_message, message_snapshots, components, embeds, poll,
+            shared_client_theme,
         }
     }
 

@@ -175,7 +175,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Keep or remove attachments on edits without uploading a file
 - [x] Send and edit webhook messages with files
 - [x] Create forum posts with files or components
-- [ ] Send and read shared client themes
+- [x] Send and read shared client themes
 
 ### Commands and interactions
 
