@@ -1,0 +1,72 @@
+namespace discordblood
+
+priv const STICKER_JSON: str = r#"{"id":"7","name":"wave","type":2,"tags":"hello","format_type":98,"description":null,"available":false,"user":{"id":"4"}}"#
+
+test "stickers and packs use different response shapes" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 7 }
+        let pack = "{\"id\":\"7\",\"name\":\"hi\",\"description\":\"hello\",\"sku_id\":\"9\",\"stickers\":[$STICKER_JSON]}"
+        http.ClientStubCtrl.on_get("/api/v10/stickers/7", 200, STICKER_JSON)
+        http.ClientStubCtrl.on_get("/api/v10/sticker-packs", 200, "{\"sticker_packs\":[$pack]}")
+        http.ClientStubCtrl.on_get("/api/v10/sticker-packs/7", 200, pack)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/7/stickers", 200, "[$STICKER_JSON]")
+        http.ClientStubCtrl.on_get("/api/v10/guilds/7/stickers/7", 200, STICKER_JSON)
+        assert b.sticker(id)?.format_type == 98
+        let packs = b.sticker_packs()?
+        assert packs.len() == 1 && packs[0].stickers[0].id == id
+        assert b.sticker_pack(id)?.sku_id.value == 9
+        assert b.guild_stickers(id)?[0].available == .Some(false)
+        assert b.guild_sticker(id, id)?.user is .Some(u) && u.id.value == 4
+    }
+}
+
+test "guild stickers send a file and three form fields without a message payload" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 7 }
+        let path = "/api/v10/guilds/7/stickers"
+        http.ClientStubCtrl.on_post(path, 201, STICKER_JSON)
+        http.ClientStubCtrl.on_patch("$path/7", 200, STICKER_JSON)
+        http.ClientStubCtrl.on_delete("$path/7", 204, "")
+        let data = StickerCreate { name: "Wave", tags: "hello", format: .Gif, data: [71, 73, 70, 0, 255] }
+        let sticker = b.create_guild_sticker(id, data)?
+        assert sticker.id == id
+        assert b.edit_guild_sticker(id, id, StickerEdit { description: .Clear })?.description.is_none()
+        b.delete_guild_sticker(id, id)?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].headers.get("authorization") == .Some("Bot test")
+        let mime = sent[0].headers.get("content-type") ?? ""
+        let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
+        let expected = std.bytes.Bytes.new()
+        for field in ["name\"\r\n\r\nWave", "description\"\r\n\r\n", "tags\"\r\n\r\nhello"] {
+            expected.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"$field\r\n")
+        }
+        expected.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"sticker.gif\"\r\nContent-Type: image/gif\r\n\r\n")
+        expected.push_bytes(data.data)
+        expected.push_str("\r\n--$boundary--\r\n")
+        assert sent[0].body is .Bytes { data: bytes } && std.bytes.eq(bytes, expected)
+        assert sent[1].body == .Json { data: r#"{"description":null}"# }
+        assert sent[2].body == .Empty
+        assert std.json.encode(StickerEdit {}) == "{}"
+        assert std.json.encode(StickerEdit { description: .Set("Hi") }) == r#"{"description":"Hi"}"#
+    }
+}
+
+test "invalid sticker metadata and file sizes fail locally" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 7 }
+        let data = StickerCreate { name: "Wave", tags: "hello", format: .Png, data: [] }
+        assert (try b.create_guild_sticker(id, data)).is_err()
+        data.data = Vec.filled(512 * 1024 + 1, 0)
+        assert (try b.create_guild_sticker(id, data)).is_err()
+        assert (try b.edit_guild_sticker(id, id, StickerEdit { description: .Set("a") })).is_err()
+        assert (try b.edit_guild_sticker(id, id, StickerEdit { name: .Some("b") })).is_err()
+        assert (try b.edit_guild_sticker(id, id, StickerEdit { tags: .Some(std.text.repeat("a", 201)) })).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}

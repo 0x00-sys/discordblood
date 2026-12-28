@@ -1,0 +1,113 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct Sticker {
+    pub id: Id,
+    pub pack_id: Option<Id> = .None,
+    pub name: str,
+    pub description: Option<str> = .None,
+    pub tags: str,
+    @std.Json(rename: "type") pub kind: u64,
+    pub format_type: u64,
+    pub available: Option<bool> = .None,
+    pub guild_id: Option<Id> = .None,
+    pub user: Option<User> = .None,
+    pub sort_value: Option<u64> = .None,
+}
+
+@derive(std.Json)
+pub struct StickerPack {
+    pub id: Id,
+    pub stickers: Vec<Sticker>,
+    pub name: str,
+    pub sku_id: Id,
+    pub cover_sticker_id: Option<Id> = .None,
+    pub description: str,
+    pub banner_asset_id: Option<Id> = .None,
+}
+
+@derive(std.Json)
+priv struct StickerPacks { sticker_packs: Vec<StickerPack> }
+
+pub enum StickerFormat { Png, Apng, Gif, Lottie }
+
+pub struct StickerCreate {
+    pub name: str,
+    pub description: str = "",
+    pub tags: str,
+    pub format: StickerFormat,
+    pub data: Vec<u8>,
+}
+
+@derive(std.Json)
+pub struct StickerEdit {
+    @std.Json(omit_empty) pub name: Option<str> = .None,
+    @std.Json(omit_empty) pub description: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub tags: Option<str> = .None,
+}
+
+pub fn Bot.sticker(b: Bot, id: Id) -> Sticker needs { Io } fails { Error } {
+    b.request(.Get, "/stickers/$id", "GET /stickers/:id", "")?.decode<Sticker>()?
+}
+
+pub fn Bot.sticker_packs(b: Bot) -> Vec<StickerPack> needs { Io } fails { Error } {
+    b.request(.Get, "/sticker-packs", "GET /sticker-packs", "")?.decode<StickerPacks>()?.sticker_packs
+}
+
+pub fn Bot.sticker_pack(b: Bot, id: Id) -> StickerPack needs { Io } fails { Error } {
+    b.request(.Get, "/sticker-packs/$id", "GET /sticker-packs/:id", "")?.decode<StickerPack>()?
+}
+
+pub fn Bot.guild_stickers(b: Bot, guild: Id) -> Vec<Sticker> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/stickers"
+    b.request(.Get, path, "GET $path", "")?.decode<Vec<Sticker>>()?
+}
+
+pub fn Bot.guild_sticker(b: Bot, guild: Id, id: Id) -> Sticker needs { Io } fails { Error } {
+    let path = "/guilds/$guild/stickers"
+    b.request(.Get, "$path/$id", "GET $path/:id", "")?.decode<Sticker>()?
+}
+
+priv fn check_sticker(name: Option<str>, description: std.FieldPatch<str>, tags: Option<str>) fails { Error } {
+    if name is .Some(n) && (n.char_count() < 2 || n.char_count() > 30) { fail Error { reason: "a sticker name needs 2 to 30 characters" } }
+    if description is .Set(d) && (d.char_count() < 2 || d.char_count() > 100) {
+        fail Error { reason: "a sticker description needs 2 to 100 characters" }
+    }
+    if tags is .Some(t) && (t.is_empty() || t.char_count() > 200) { fail Error { reason: "sticker tags need 1 to 200 characters" } }
+}
+
+pub fn Bot.create_guild_sticker(b: Bot, guild: Id, data: StickerCreate) -> Sticker needs { Io } fails { Error } {
+    let desc: std.FieldPatch<str> = if data.description.is_empty() { .Clear } else { .Set(data.description.clone()) }
+    check_sticker(.Some(data.name.clone()), desc, .Some(data.tags.clone()))?
+    if data.data.is_empty() || data.data.len() > 512 * 1024 { fail Error { reason: "a sticker needs 1 byte to 512 KiB" } }
+    let bytes = std.sys.Random.bytes(24) catch { _ => fail Error { reason: "cannot create upload boundary" } }
+    let boundary = std.enc.hex_str(bytes)
+    let (ext, mime) = match data.format {
+        .Png => ("png", "image/png"),
+        .Apng => ("apng", "image/apng"),
+        .Gif => ("gif", "image/gif"),
+        .Lottie => ("json", "application/json"),
+    }
+    let body = std.bytes.Bytes.new()
+    let prefix = "--$boundary\r\nContent-Disposition: form-data; name="
+    body.push_str("${prefix}\"name\"\r\n\r\n${data.name}\r\n")
+    body.push_str("${prefix}\"description\"\r\n\r\n${data.description}\r\n")
+    body.push_str("${prefix}\"tags\"\r\n\r\n${data.tags}\r\n")
+    body.push_str("${prefix}\"file\"; filename=\"sticker.$ext\"\r\nContent-Type: $mime\r\n\r\n")
+    body.push_bytes(data.data)
+    body.push_str("\r\n--$boundary--\r\n")
+    let path = "/guilds/$guild/stickers"
+    let payload = http.ClientBody.Bytes { data: std.bytes.Bytes.into_vec(move body) }
+    request_body(b, .Post, path, "POST $path", move payload, "multipart/form-data; boundary=$boundary")?.decode<Sticker>()?
+}
+
+pub fn Bot.edit_guild_sticker(b: Bot, guild: Id, id: Id, edit: StickerEdit) -> Sticker needs { Io } fails { Error } {
+    check_sticker(edit.name, edit.description, edit.tags)?
+    let path = "/guilds/$guild/stickers"
+    b.request(.Patch, "$path/$id", "PATCH $path/:id", std.json.encode(edit))?.decode<Sticker>()?
+}
+
+pub fn Bot.delete_guild_sticker(b: Bot, guild: Id, id: Id) needs { Io } fails { Error } {
+    let path = "/guilds/$guild/stickers"
+    let _ = b.request(.Delete, "$path/$id", "DELETE $path/:id", "")?
+}
