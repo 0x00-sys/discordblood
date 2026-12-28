@@ -39,7 +39,7 @@ pub enum Step {
     Send(str),
     /// Log in with a new session. Discord limits how often, so the caller paces this one.
     Identify,
-    Dispatch { name: str, json: str },
+    Dispatch { name: str, json: str, sequence: Option<u64> },
     Reconnect { reason: str },
 }
 
@@ -130,7 +130,7 @@ priv fn Session.dispatch(mut s: Session, f: Frame) -> Step {
         s.ready = true
         s.startup = .Idle
     }
-    .Dispatch { name, json: f.d.clone() }
+    .Dispatch { name, json: f.d.clone(), sequence: f.s }
 }
 
 priv fn Session.beat(mut s: Session, now: u64) -> Step {

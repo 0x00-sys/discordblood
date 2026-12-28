@@ -31,7 +31,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Count presence updates from completed writes
 - [ ] Share one send limit across gateway commands and reserve room for heartbeats
 - [ ] Report shard connections and disconnects to handlers, including terminal close codes
-- [ ] Expose the sequence number of each dispatch
+- [x] Expose the sequence number of each dispatch
 - [ ] Register and remove handlers during dispatch
 - [ ] Keep one-shot handlers safe under concurrent dispatch
 - [x] Decode RATE_LIMITED with the opcode, retry delay and request metadata
@@ -70,7 +70,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Fill in server IDs on nested channels, threads and members in server events
 - [x] Link message members to their authors and server
 - [ ] Recover missing server IDs on message events from cached channels
-- [ ] Read reply targets and forwarded message snapshots
+- [x] Read reply targets and forwarded message snapshots
 - [ ] Read message interaction metadata and resolved command targets
 - [x] Preserve string and integer nonces on incoming messages
 - [x] Read embed media details, including audio, video and dimensions
@@ -173,7 +173,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Accept raw and percent-encoded reaction emoji without double encoding
 - [ ] Set bot-wide allowed mentions and preserve explicit message overrides
 - [x] Keep or remove attachments on edits without uploading a file
-- [ ] Send and edit webhook messages with files
+- [x] Send and edit webhook messages with files
 - [ ] Create forum posts with files or components
 - [ ] Send and read shared client themes
 
@@ -184,7 +184,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [ ] Register Activity entry point handlers and respond with an Activity launch
 - [x] Request a locale and read localized command, option and choice text
 - [x] Return callback data when an interaction uses `with_response=true`
-- [ ] Upload files in interaction callbacks
+- [x] Upload files in interaction callbacks
 - [ ] Upload files in original response edits and followups
 - [ ] Add a poll when completing a deferred reply
 
@@ -225,6 +225,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Set retry limits per request and allow callers to opt out of 429 retries
 - [ ] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
 - [x] Stop retrying 429s without a positive delay. Pause the affected scope for non-JSON replies
+- [x] Separate OAuth2 route and global limits by access token while respecting shared resource limits
 - [ ] Honor absolute rate limit resets using the server date to account for clock skew
 - [ ] Apply 429 headers, including global scope, before reading a slow or oversized body
 - [ ] Track separate rate limits for webhook execution and message edits by webhook ID
