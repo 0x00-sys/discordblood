@@ -58,7 +58,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [ ] Status and activity
 - [ ] Request server members
 - [ ] Compression
-- [ ] Permission calculations
+- [x] Permission calculations
 - [ ] Optional cache, off by default, with a size limit
 
 ## Voice
