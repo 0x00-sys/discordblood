@@ -15,6 +15,36 @@ bot.run { event =>
 }?
 ```
 
+To run the ping bot, use a test server you manage.
+
+1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications). On **Bot**, turn on **Message Content Intent** under **Privileged Gateway Intents** and save.
+2. On **Installation**, enable **Guild Install** and select **Discord Provided Link**. Under **Default Install Settings** for **Guild Install**, add the `bot` scope with **View Channels** and **Send Messages**.
+3. Save, open the install link and choose **Add to Server**. Select your test server and authorize the bot.
+
+With Git and Docker installed, run these commands in Bash or Zsh. The image includes Blood 0.0.25.
+
+```sh
+git clone https://github.com/0x00-sys/discordblood.git
+cd discordblood
+docker build --platform linux/amd64 -t blood-toolchain:0.0.25 docker
+```
+
+Run this from the same directory. When you see `Bot token`, paste the token and press Enter. The prompt hides your input. For a new bot, get the token from **Bot** > **Reset Token** in the portal. Keep it out of commands, logs and Git.
+
+```sh
+docker run --rm -it --init --platform linux/amd64 -v "$PWD:/work" \
+  -v discordblood-cache:/root/.cache/blood blood-toolchain:0.0.25 bash -ec '
+    blood pkg fetch
+    blood build ping.main -o /tmp/ping
+    read -rsp "Bot token: " DISCORD_TOKEN
+    echo
+    export DISCORD_TOKEN
+    exec /tmp/ping
+  '
+```
+
+Once the bot is online, send `!ping` in a server text channel it can see and write in. It should reply `pong`. Press Ctrl+C in the terminal to stop it.
+
 The whole bot is in [examples/ping](examples/ping/main.blood).
 
 Combine [gateway intents](discordblood/gateway/intents.blood) with `|` in `Options.intents`. The ping bot uses `discordblood.INTENT_GUILD_MESSAGES | discordblood.INTENT_MESSAGE_CONTENT`. Enable Message Content in the Discord Developer Portal first.
