@@ -1,0 +1,74 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="2048" height="2048" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">discordblood · Ribbon</title>
+  <defs>
+    <clipPath id="drop"><path clip-rule="evenodd" fill-rule="evenodd" d="
+    M481.8 126.4
+    A36 36 0 0 1 542.2 126.4
+    L769.55 476.94
+    A307 307 0 0 1 677.9 902.32
+    Q665.5 910.3 657.9 897.6
+    L638.2 864.5
+    Q632.6 854.9 642.8 850.4
+    Q666 840.6 683 827.5
+    Q689 822.8 684.4 816.2
+    L675.6 803.9
+    Q671.7 798.5 665 801.9
+    C573 850.7 451 850.7 359 801.9
+    Q352.3 798.5 348.4 803.9
+    L339.6 816.2
+    Q335 822.8 341 827.5
+    Q358 840.6 381.2 850.4
+    Q391.4 854.9 385.8 864.5
+    L366.1 897.6
+    Q358.5 910.3 346.1 902.32
+    A307 307 0 0 1 254.45 476.94
+    Z
+    M462 650 a64 80 0 1 0 -128 0 a64 80 0 1 0 128 0 Z
+    M690 650 a64 80 0 1 0 -128 0 a64 80 0 1 0 128 0 Z"/></clipPath>
+    <clipPath id="cap"><path d="M202 701 Q206.9 684 205.7 665 C198 542 328 506 462 471 S720 400 650 292.6 L625 254 L550 28 H84 V747 Z"/></clipPath>
+    <linearGradient id="base" gradientUnits="userSpaceOnUse" x1="286" y1="638" x2="760" y2="776">
+      <stop offset="0%" stop-color="#af062b"/>
+      <stop offset="15%" stop-color="#c30742"/>
+      <stop offset="35%" stop-color="#b11784"/>
+      <stop offset="54%" stop-color="#8640db"/>
+      <stop offset="74%" stop-color="#5865f2"/>
+      <stop offset="100%" stop-color="#3949fa"/>
+    </linearGradient>
+    <linearGradient id="top" gradientUnits="userSpaceOnUse" x1="456" y1="101" x2="556" y2="426">
+      <stop offset="0%" stop-color="#ff584f"/>
+      <stop offset="34%" stop-color="#fb2335"/>
+      <stop offset="73%" stop-color="#d20925"/>
+      <stop offset="100%" stop-color="#a50029"/>
+    </linearGradient>
+    <radialGradient id="light" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="matrix(257 -68 65 321 770 583)">
+      <stop offset="0%" stop-color="#4f83ff" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#3453fc" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" gradientUnits="userSpaceOnUse" x1="220" y1="655" x2="651" y2="300">
+      <stop offset="0%" stop-color="#ff99c8" stop-opacity="0"/>
+      <stop offset="18%" stop-color="#ff469c" stop-opacity="0.85"/>
+      <stop offset="55%" stop-color="#ff99c8" stop-opacity="1"/>
+      <stop offset="82%" stop-color="#ff469c" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#ff469c" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="f4" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="4"/></filter>
+    <filter id="f14" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="14"/></filter>
+    <filter id="f32" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="32"/></filter>
+    <filter id="f55" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="55"/></filter>
+    <path id="sweep" d="M202 701 Q206.9 684 205.7 665 C198 542 328 506 462 471 S720 400 650 292.6 L625 254" fill="none"/>
+  </defs>
+  <g clip-path="url(#drop)">
+    <rect width="1024" height="1024" fill="url(#base)"/>
+    <rect width="1024" height="1024" fill="url(#light)"/>
+    <use xlink:href="#sweep" stroke="#480032" stroke-width="125" opacity=".69" filter="url(#f55)"/>
+    <use xlink:href="#sweep" stroke="#5e0038" stroke-width="57" opacity=".64" filter="url(#f32)"/>
+    <use xlink:href="#sweep" stroke="#ff0356" stroke-width="25" opacity=".91" filter="url(#f14)"/>
+    <g clip-path="url(#cap)">
+      <rect width="1024" height="1024" fill="url(#top)"/>
+      <use xlink:href="#sweep" stroke="#ff0356" stroke-width="125" opacity=".95" filter="url(#f32)"/>
+      <use xlink:href="#sweep" stroke="#ff469c" stroke-width="32" opacity=".78" filter="url(#f14)"/>
+    </g>
+    <use xlink:href="#sweep" stroke="#ff469c" stroke-width="7" filter="url(#f4)" opacity=".64"/>
+    <use xlink:href="#sweep" stroke="url(#edge)" stroke-width="2.1"/>
+  </g>
+</svg>

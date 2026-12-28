@@ -1,6 +1,12 @@
-# discordblood
+<h1 align="center">
+  <img src=".github/assets/discordblood.svg" width="144" height="144" alt="">
+  <br>
+  discordblood
+</h1>
 
-A Discord library for [Blood](https://blood-lang.org). Small, fast and built for concurrency.
+<p align="center">
+  A Discord library for <a href="https://blood-lang.org">Blood</a>. Small, fast and built for concurrency.
+</p>
 
 > [!WARNING]
 > Early and experimental. It has not run against the real Discord yet, so use a test bot.
