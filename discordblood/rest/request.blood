@@ -42,19 +42,37 @@ pub fn Bot.reply(b: Bot, interaction: u64, token: str, text: str) -> Reply needs
 /// Start `path` with a slash. For `route`, use the method and path with only the channel, server or webhook ID.
 /// An empty route skips the bot's authorization header and rate limit buckets.
 pub fn Bot.request(b: Bot, method: http.Method, path: str, route: str, json: str) -> Reply needs { Io } fails { Error } {
+    let body: http.ClientBody = if json.is_empty() { .Empty } else { .Json { data: json.clone() } }
+    request_body(b, method, path, route, move body, "")?
+}
+
+priv fn request_body(
+    b: Bot, method: http.Method, path: str, route: str, move payload: http.ClientBody, content_type: str,
+) -> Reply needs { Io } fails { Error } {
     if !b.options.allow_any_server && !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
     if !valid_rest_path(path) { fail Error { reason: "invalid Discord API path" } }
+    let q = http.ClientRequest.new(method, "${b.options.api}$path")
+    q = q.with_header("User-Agent", "DiscordBot (discordblood, 0.0.1)") catch { _ => fail Error { reason: "invalid user agent" } }
+    if !route.is_empty() {
+        q = q.with_header("Authorization", "Bot ${b.token.expose()}") catch { _ =>
+            fail Error { reason: "the token has characters that no token has" }
+        }
+    }
+    if !content_type.is_empty() {
+        q = q.with_header("Content-Type", content_type) catch { _ => fail Error { reason: "invalid content type" } }
+    }
+    q.body = move payload
     let tries: u64 = 0
     while !b.quit.is_set() {
         if !route.is_empty() && !b.wait_turn(route) { break }
-        let sent = try b.send(method, path, route, json)
+        let sent = try http.Client.execute(q)
         tries += 1
         let r = match move sent {
             .Ok(r) => r,
-            .Err(e) => {
-                // Nobody knows whether a lost POST arrived, so only a GET is sent again.
+            .Err(_) => {
                 if !route.is_empty() { b.limits.with { mut l => l.finish(route, std.sys.Clock.now(), Answer {}) } }
-                if !(method is .Get) || tries >= 5 { fail e }
+                // The client error can include a token in the URL.
+                if !(method is .Get) || tries >= 5 { fail Error { reason: "no answer from Discord" } }
                 let _ = b.quit.wait_timeout(tries * 500 * MS)
                 continue
             },
@@ -144,18 +162,6 @@ priv fn Bot.wait_turn(b: Bot, route: str) -> bool needs { std.sys.Clock } {
         }
     }
     false
-}
-
-priv fn Bot.send(b: Bot, method: http.Method, path: str, route: str, json: str) -> http.ClientResponse needs { Io } fails { Error } {
-    let built: Result<http.ClientRequest, http.InvalidHeader> = try {
-        let q = http.ClientRequest.new(method, "${b.options.api}$path").with_header("User-Agent", "DiscordBot (discordblood, 0.0.1)")?
-        if !route.is_empty() { q = q.with_header("Authorization", "Bot ${b.token.expose()}")? }
-        if !json.is_empty() { q = q.with_json_body(json) }
-        Result<http.ClientRequest, http.InvalidHeader>.Ok(q)
-    } catch { e => .Err(e) }
-    let .Ok(q) = move built else { fail Error { reason: "the token has characters that no token has" } }
-    // The error can hold the address, and that can hold a token.
-    http.Client.execute(q) catch { _ => fail Error { reason: "no answer from Discord" } }
 }
 
 priv fn answer_of(r: http.ClientResponse) -> Answer {

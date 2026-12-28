@@ -35,6 +35,7 @@ pub struct Bot {
     logins: std.sync.Mutex<Map<u64, u64>>,
     presence: std.sync.Mutex<str>,
     presence_version: std.sync.Atomic<u64>,
+    requests: std.sync.Mutex<MemberRequests>,
     fatal: std.sync.Mutex<Option<str>>,
     quit: std.sync.WaitFlag,
 }
@@ -50,17 +51,19 @@ pub fn Bot.new(token: str, options: Options) -> Bot requires options.workers > 0
         options: options.clone(), token: std.Redacted.new(token.clone()), events,
         limits: std.sync.Mutex.new(Limits.new()), logins: std.sync.Mutex.new(Map.new()),
         presence: std.sync.Mutex.new(""), presence_version: std.sync.Atomic.new(0),
+        requests: std.sync.Mutex.new(MemberRequests {}),
         fatal: std.sync.Mutex.new(.None), quit: std.sync.WaitFlag.new(),
     }
 }
 
 pub fn Bot.close(move b: Bot) {
-    let Bot { options: _, token: _, events, limits, logins, presence, presence_version, fatal, quit } = move b
+    let Bot { options: _, token: _, events, limits, logins, presence, presence_version, requests, fatal, quit } = move b
     std.Vec.drain_with(move events) { move q => std.sync.Channel.release(move q) }
     let _ = std.sync.Mutex.into_inner(move limits)
     let _ = std.sync.Mutex.into_inner(move logins)
     let _ = std.sync.Mutex.into_inner(move presence)
     let _ = std.sync.Atomic.into_inner(move presence_version)
+    let _ = std.sync.Mutex.into_inner(move requests)
     let _ = std.sync.Mutex.into_inner(move fatal)
     std.sync.WaitFlag.close(move quit)
 }

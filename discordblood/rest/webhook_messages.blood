@@ -40,7 +40,7 @@ priv fn webhook_post(data: MessageSend, options: WebhookExecuteOptions) -> str f
     check_message_send(data)?
     if options.thread_name is .Some(name) {
         if options.thread_id.is_some() { fail Error { reason: "choose a thread ID or a new thread name" } }
-        if name.is_empty() || name.char_count() > 100 { fail Error { reason: "a thread name needs 1 to 100 characters" } }
+        check_thread_name(name)?
     } else if !options.applied_tags.is_empty() { fail Error { reason: "thread tags require a new thread" } }
     if options.applied_tags.len() > 5 { fail Error { reason: "a thread can have at most 5 tags" } }
     if options.username is .Some(name) && (name.is_empty() || name.char_count() > 80) {

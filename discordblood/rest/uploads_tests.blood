@@ -1,0 +1,116 @@
+namespace discordblood
+
+test "message uploads put typed metadata and binary files in matching multipart fields" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/channels/3/messages", 200,
+            r#"{"channel_id":"3","id":"4","attachments":[{"id":"5","filename":"a.bin","size":4}]}"#)
+        let files: Vec<Upload> = [
+            Upload { filename: "a.bin", data: [0, 255, 13, 10], description: "a \"quote\"\n", is_spoiler: true },
+            Upload { filename: "b.txt", data: [98], content_type: "text/plain" },
+        ]
+        let data = MessageSend { content: "@everyone", embeds: [Embed { title: "Title" }] }
+        let message = b.create_message_with_files(Id { value: 3 }, data, files)?
+        assert message.attachments[0].id.value == 5 && message.attachments[0].size == 4
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        assert sent[0].headers.get("authorization") == .Some("Bot test")
+        assert b.limits.with({ mut l => l.buckets.contains("POST /channels/3/messages") })
+        let mime = sent[0].headers.get("content-type") ?? ""
+        let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
+        assert !boundary.is_empty()
+        let expected = std.bytes.Bytes.new()
+        expected.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n")
+        expected.push_str(r#"{"content":"@everyone","embeds":[{"title":"Title"}],"tts":false,"enforce_nonce":false,"allowed_mentions":{"parse":[],"replied_user":false},"attachments":[{"id":"0","filename":"a.bin","description":"a \"quote\"\n","is_spoiler":true},{"id":"1","filename":"b.txt"}]}"#)
+        expected.push_str("\r\n--$boundary\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+        expected.push_bytes(files[0].data)
+        expected.push_str("\r\n--$boundary\r\nContent-Disposition: form-data; name=\"files[1]\"; filename=\"b.txt\"\r\nContent-Type: text/plain\r\n\r\nb\r\n--$boundary--\r\n")
+        assert sent[0].body is .Bytes { data: body } && std.bytes.eq(body, expected)
+    }
+}
+
+test "upload edits keep only listed IDs and number new files from zero" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_patch("/api/v10/channels/3/messages/4", 200, r#"{"channel_id":"3","id":"4"}"#)
+        let edit = MessageEdit { content: .Some(""), embeds: .Some([]) }
+        let files: Vec<Upload> = [Upload { filename: "hello.txt", data: [97] }]
+        let message = b.edit_message_with_files(Id { value: 3 }, Id { value: 4 }, edit, [Id { value: 55 }], files)?
+        assert message.id.value == 4
+        assert b.limits.with({ mut l => l.buckets.contains("PATCH /channels/3/messages/:id") })
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        let payload = r#"{"content":"","embeds":[],"allowed_mentions":{"parse":[],"replied_user":false},"attachments":[{"id":"55"},{"id":"0","filename":"hello.txt"}]}"#
+        assert sent[0].body is .Bytes { data } && std.text.from_utf8(data)?.contains(payload)
+    }
+}
+
+test "upload validation rejects header injection and invalid attachment metadata before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 11 }
+        let file = Upload { filename: "a.txt", data: [1] }
+        for name in ["", " ", "a\r\nX-Injected: yes", "a\n", "a\t", "a\"b", "../a", "a\\b", std.text.repeat("x", 1025)] {
+            let bad = Upload { filename: name.clone(), data: [1] }
+            assert (try b.create_message_with_files(id, MessageSend {}, [bad])).is_err()
+        }
+        let bad = Upload { filename: "a.txt", data: [1], content_type: "text/plain\r\nX-Injected: yes" }
+        assert (try b.create_message_with_files(id, MessageSend {}, [bad])).is_err()
+        let long = Upload { filename: "a.txt", data: [1], description: std.text.repeat("é", 1025) }
+        assert (try b.create_message_with_files(id, MessageSend {}, [long])).is_err()
+        assert (try b.create_message_with_files(id, MessageSend {}, [])).is_err()
+        assert (try b.create_message_with_files(id, MessageSend {}, Vec.filled(11, file.clone()))).is_err()
+        assert (try b.edit_message_with_files(id, id, MessageEdit {}, [id], Vec.filled(10, file.clone()))).is_err()
+        assert (try b.edit_message_with_files(id, id, MessageEdit {}, [id, id], [file.clone()])).is_err()
+        assert (try b.edit_message_with_files(id, id, MessageEdit {}, [Id { value: 0 }], [file.clone()])).is_err()
+        let poll = PollCreate { question: PollQuestion { text: "Which?" }, answers: [] }
+        assert (try b.create_message_with_files(id, MessageSend { poll: .Some(poll) }, [file.clone()])).is_err()
+        let embeds = Vec.filled(11, Embed {})
+        assert (try b.create_message_with_files(id, MessageSend { embeds: embeds.clone() }, [file.clone()])).is_err()
+        assert (try b.edit_message_with_files(id, id, MessageEdit { embeds: .Some(embeds) }, [], [file.clone()])).is_err()
+        assert (try b.create_message_with_files(id, MessageSend { sticker_ids: [id, id, id, id] }, [file])).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "ten attachments and 1024 character descriptions are allowed" {
+    let file = Upload { filename: "note.txt", data: [1], description: std.text.repeat("é", 1024) }
+    let attachments = upload_attachments([Id { value: 55 }], Vec.filled(9, file))?
+    assert attachments.len() == 10 && attachments[9].id.value == 8
+}
+
+test "the message size limit includes multipart headers and payload" {
+    let files: Vec<Upload> = [Upload { filename: "a.bin", data: Vec.filled(25 * 1024 * 1024 - 1, 0) }]
+    assert (try multipart("{}", files, "boundary")) is .Err(Error { reason: "message upload exceeds 25 MiB" })
+}
+
+test "uploads retry the same bytes on 429 and never replay uncertain writes" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("secret", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 3 }
+        let files: Vec<Upload> = [Upload { filename: "a.bin", data: [0, 255] }]
+        http.ClientStubCtrl.on_post("/api/v10/channels/3/messages", 429, r#"{"retry_after":0,"message":"secret"}"#)
+        assert (try b.create_message_with_files(id, MessageSend {}, files)) is .Err(Error { reason: "Discord returned HTTP 429" })
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 5
+        for request in sent { assert request == sent[0] }
+        http.ClientStubCtrl.on_patch("/api/v10/channels/3/messages/3", 502, r#"{"code":123,"message":"secret"}"#)
+        assert (try b.edit_message_with_files(id, id, MessageEdit {}, [], files)) is .Err(Error { reason: "Discord returned HTTP 502 (code 123)" })
+        assert (try b.create_message_with_files(Id { value: 4 }, MessageSend {}, files)) is .Err(Error { reason: "no answer from Discord" })
+        assert http.ClientStubCtrl.request_count() == 7
+    }
+}
+
+test "uploads refuse foreign API bases before sending the bot token" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("secret", Options { intents: 0, api: "https://discord.com.example/api/v10" })
+        defer b.close()
+        let files: Vec<Upload> = [Upload { filename: "a.bin", data: [1] }]
+        assert (try b.create_message_with_files(Id { value: 3 }, MessageSend {}, files)) is .Err(Error { reason: "invalid Discord API base" })
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}

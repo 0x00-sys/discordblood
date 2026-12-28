@@ -1,0 +1,100 @@
+namespace discordblood
+
+pub enum MemberFilter { All, Prefix { query: str, limit: u64 }, Users(Vec<Id>) }
+
+pub struct MemberRequest {
+    pub guild_id: Id,
+    pub filter: MemberFilter,
+    pub nonce: str = "",
+    pub presences: bool = false,
+}
+
+@derive(std.Json)
+pub struct MemberChunk {
+    pub guild_id: Id,
+    pub members: Vec<Member>,
+    pub chunk_index: u64,
+    pub chunk_count: u64,
+    pub not_found: Vec<Id> = [],
+    pub presences: Vec<MemberPresence> = [],
+    pub nonce: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct MemberPresence {
+    pub user: User,
+    pub status: str,
+    pub activities: Vec<Activity> = [],
+    pub client_status: Map<str, str> = Map.new(),
+}
+
+pub fn Event.guild_members_chunk(e: Event) -> Option<MemberChunk> fails { Error } {
+    let .Some(chunk) = e.decode<MemberChunk>("GUILD_MEMBERS_CHUNK")? else { return .None }
+    for member in mut chunk.members { member.guild_id = .Some(chunk.guild_id) }
+    .Some(chunk)
+}
+
+priv struct MemberQuery { guild: Id, all: bool, frame: str }
+
+priv struct MemberRequests {
+    pending: Vec<MemberQuery> = [],
+    sent: Map<Id, u64> = Map.new(),
+}
+
+/// Enqueue a request for the guild's shard. Match chunk events by nonce.
+pub fn Bot.request_members(b: Bot, r: MemberRequest) fails { Error } {
+    if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
+    let item = member_query(r, b.options.intents)?
+    let accepted = b.requests.with { mut queue =>
+        if queue.pending.len() >= b.options.queue { false }
+        else { queue.pending.push(item.clone()); true }
+    }
+    if !accepted { fail Error { reason: "member request queue full" } }
+}
+
+priv fn member_query(r: MemberRequest, intents: u64) -> MemberQuery fails { Error } {
+    if r.nonce.len() > 32 { fail Error { reason: "member request nonce exceeds 32 bytes" } }
+    if r.presences && (intents & INTENT_GUILD_PRESENCES) == 0 { fail Error { reason: "missing Guild Presences intent" } }
+    let filter = match r.filter {
+        .All => {
+            if (intents & INTENT_GUILD_MEMBERS) == 0 { fail Error { reason: "missing Guild Members intent" } }
+            r#""query":"","limit":0"#
+        },
+        .Prefix { query, limit } => {
+            if query.is_empty() || limit == 0 || limit > 100 { fail Error { reason: "expected a prefix and a limit of 1 to 100" } }
+            "\"query\":${std.json.encode(query)},\"limit\":$limit"
+        },
+        .Users(ids) => {
+            if ids.is_empty() || ids.len() > 100 { fail Error { reason: "expected 1 to 100 user IDs" } }
+            "\"user_ids\":${std.json.encode(ids)}"
+        },
+    }
+    let frame = "{\"op\":8,\"d\":{\"guild_id\":\"${r.guild_id}\",$filter,\"presences\":${r.presences},\"nonce\":${std.json.encode(r.nonce)}}}"
+    if frame.len() > 4096 { fail Error { reason: "member request exceeds 4096 bytes" } }
+    MemberQuery { guild: r.guild_id, all: r.filter is .All, frame }
+}
+
+priv fn next_query(q: MemberRequests, s: Session, now: u64) -> Option<MemberQuery> {
+    for item in q.pending {
+        if (item.guild.value >> 22) % s.shards != s.shard { continue }
+        if item.all && q.sent.lookup(item.guild) is .Some(at) && now.saturating_sub(at) < 30 * SECOND { continue }
+        return .Some(item.clone())
+    }
+    .None
+}
+
+priv fn query_sent(mut q: MemberRequests, item: MemberQuery, now: u64) {
+    for i in 0..q.pending.len() {
+        if q.pending[i].frame != item.frame { continue }
+        let _ = try q.pending.remove(i)
+        break
+    }
+    if item.all {
+        for guild in q.sent.keys() {
+            if q.sent.lookup(guild) is .Some(at) && now.saturating_sub(at) >= 30 * SECOND {
+                let _ = q.sent.remove(guild)
+            }
+        }
+        q.sent.insert(item.guild, now)
+    }
+}

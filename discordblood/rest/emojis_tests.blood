@@ -1,0 +1,135 @@
+namespace discordblood
+
+test "guild emoji routes share a limit within each guild" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let path = "/api/v10/guilds/10/emojis"
+        http.ClientStubCtrl.on_get(path, 200,
+            r#"[{"id":"20","name":"wave","roles":["30"],"user":{"id":"40"},"require_colons":true,"managed":true,"animated":true,"available":false,"extra":1}]"#)
+        http.ClientStubCtrl.on_get("$path/20", 200, r#"{"id":"20","name":"wave"}"#)
+        http.ClientStubCtrl.on_delete("$path/21", 204, "")
+        http.ClientStubCtrl.on_get("/api/v10/guilds/11/emojis", 200, "[]")
+        let list = b.guild_emojis(guild)?
+        assert list.len() == 1 && list[0].roles[0].value == 30
+        assert list[0].user is .Some(user) && user.id.value == 40
+        assert list[0].require_colons && list[0].managed && list[0].animated && list[0].available == .Some(false)
+        let emoji = b.guild_emoji(guild, list[0].id)?
+        assert emoji.name == "wave" && emoji.user.is_none() && emoji.roles.is_empty() && emoji.available.is_none()
+        b.delete_guild_emoji(guild, Id { value: 21 })?
+        assert b.guild_emojis(Id { value: 11 })?.is_empty()
+        assert b.limits.with { mut l =>
+            l.buckets.len() == 2 && l.buckets.contains("/guilds/10/emojis") && l.buckets.contains("/guilds/11/emojis")
+        }
+        for request in http.ClientStubCtrl.requests() {
+            assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bot test")
+        }
+    }
+}
+
+test "guild emoji creation and edits distinguish unchanged, replaced, empty and null roles" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let path = "/api/v10/guilds/10/emojis"
+        http.ClientStubCtrl.on_post(path, 201, r#"{"id":"20","name":"wave","roles":["30"]}"#)
+        http.ClientStubCtrl.on_patch("$path/20", 200, r#"{"id":"20","name":"hello"}"#)
+        let data = EmojiCreate { name: "wave", format: .Gif, image: [71, 73, 70] }
+        let created = b.create_guild_emoji(guild, data, [Id { value: 30 }])?
+        assert created.roles[0].value == 30
+        let renamed = b.edit_guild_emoji(guild, created.id, GuildEmojiEdit { name: .Some("hello") })?
+        assert renamed.name == "hello"
+        let _ = b.edit_guild_emoji(guild, created.id, GuildEmojiEdit { roles: .Set([Id { value: 31 }, Id { value: 32 }]) })?
+        let _ = b.edit_guild_emoji(guild, created.id, GuildEmojiEdit { roles: .Set([]) })?
+        let _ = b.edit_guild_emoji(guild, created.id, GuildEmojiEdit { roles: .Clear })?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 5
+        assert seen[0].body is .Json { data: body } && body == r#"{"name":"wave","image":"data:image/gif;base64,R0lG","roles":["30"]}"#
+        assert seen[1].body is .Json { data: body } && body == r#"{"name":"hello"}"#
+        assert seen[2].body is .Json { data: body } && body == r#"{"roles":["31","32"]}"#
+        assert seen[3].body is .Json { data: body } && body == r#"{"roles":[]}"#
+        assert seen[4].body is .Json { data: body } && body == r#"{"roles":null}"#
+        assert b.limits.with { mut l => l.buckets.len() == 1 && l.buckets.contains("/guilds/10/emojis") }
+    }
+}
+
+test "application emoji reads unwrap items and keep IDs out of routes" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let path = "/api/v10/applications/10/emojis"
+        http.ClientStubCtrl.on_get(path, 200, r#"{"items":[{"id":"20","name":"wave","user":{"id":"30"}}]}"#)
+        http.ClientStubCtrl.on_get("$path/20", 200, r#"{"id":"20","name":"wave"}"#)
+        http.ClientStubCtrl.on_get("/api/v10/applications/11/emojis/21", 200, r#"{"id":"21","name":"hello"}"#)
+        let list = b.application_emojis(app)?
+        assert list.len() == 1 && list[0].user is .Some(user) && user.id.value == 30
+        assert b.application_emoji(app, list[0].id)?.name == "wave"
+        assert b.application_emoji(Id { value: 11 }, Id { value: 21 })?.name == "hello"
+        assert b.limits.with { mut l =>
+            l.buckets.len() == 2 && l.buckets.contains("GET /applications/:app/emojis") &&
+                l.buckets.contains("GET /applications/:app/emojis/:emoji")
+        }
+    }
+}
+
+test "application emoji writes send no roles and only upload images on creation" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let path = "/api/v10/applications/10/emojis"
+        http.ClientStubCtrl.on_post(path, 201, r#"{"id":"20","name":"wave"}"#)
+        http.ClientStubCtrl.on_patch("$path/20", 200, r#"{"id":"20","name":"hello"}"#)
+        http.ClientStubCtrl.on_delete("$path/20", 204, "")
+        let created = b.create_application_emoji(app, EmojiCreate { name: "wave", format: .Png, image: [251, 255] })?
+        let renamed = b.edit_application_emoji(app, created.id, "hi\"\\\n")?
+        assert renamed.name == "hello"
+        b.delete_application_emoji(app, renamed.id)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3
+        for request in seen { assert request.headers.get("authorization") == .Some("Bot test") }
+        assert seen[0].body is .Json { data } && data == r#"{"name":"wave","image":"data:image/png;base64,+/8="}"#
+        assert seen[1].body is .Json { data } && data == r#"{"name":"hi\"\\\n"}"#
+        assert seen[2].body.is_empty()
+    }
+}
+
+test "emoji image size is checked before base64 encoding and invalid inputs stay local" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 10 }
+        let data = EmojiCreate { name: "hi", format: .Webp, image: Vec.filled(256 * 1024, 0) }
+        http.ClientStubCtrl.on_post("/api/v10/applications/10/emojis", 201, r#"{"id":"20","name":"hi"}"#)
+        assert b.create_application_emoji(id, data)?.id.value == 20
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body is .Json { data: body } && body.contains("data:image/webp;base64,")
+        data.image.push(0)
+        assert (try b.create_guild_emoji(id, data, [])).is_err()
+        data.image.clear()
+        assert (try b.create_application_emoji(id, data)).is_err()
+        assert (try b.edit_guild_emoji(id, id, GuildEmojiEdit { name: .Some("x") })).is_err()
+        assert (try b.edit_application_emoji(id, id, "123456789012345678901234567890123")).is_err()
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "emoji failures keep malformed replies and upload details private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 10 }
+        http.ClientStubCtrl.on_get("/api/v10/applications/10/emojis", 200, r#"{"secret":"private"}"#)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/emojis", 200, r#"[{"id":"private","name":"hi"}]"#)
+        http.ClientStubCtrl.on_post("/api/v10/guilds/10/emojis", 400, r#"{"message":"private image"}"#)
+        http.ClientStubCtrl.on_delete("/api/v10/applications/10/emojis/10", 403, r#"{"code":50013,"message":"private"}"#)
+        assert (try b.application_emojis(id)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.guild_emojis(id)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        let data = EmojiCreate { name: "hi", format: .Jpeg, image: [0] }
+        assert (try b.create_guild_emoji(id, data, [])) is .Err(Error { reason: "Discord returned HTTP 400" })
+        assert (try b.delete_application_emoji(id, id)) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+    }
+}

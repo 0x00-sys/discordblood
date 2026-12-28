@@ -31,9 +31,9 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Message history, deletion and pins
 - [x] Reactions
 - [x] Polls
-- [ ] File uploads
+- [x] File uploads
 - [x] Channels
-- [ ] Threads
+- [x] Threads
 - [x] Thread members
 - [x] Servers
 - [x] Members
@@ -42,7 +42,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Invites
 - [x] Manage webhooks
 - [x] Webhook messages
-- [ ] Emojis
+- [x] Emojis
 - [ ] Stickers
 - [ ] Soundboard
 - [ ] Scheduled events
@@ -56,7 +56,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 ## Gateway
 
 - [x] Status and activity
-- [ ] Request server members
+- [x] Request server members
 - [x] Compression
 - [x] Permission calculations
 
