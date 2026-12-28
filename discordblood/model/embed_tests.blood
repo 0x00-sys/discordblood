@@ -5,5 +5,60 @@ test "embeds omit empty fields and keep explicit black and inline fields" {
     let text = std.json.encode(embed)
     assert text == r#"{"color":0,"fields":[{"name":"One","value":"Two","inline":true}]}"#
     let msg = std.json.decode<Message>(r#"{"id":"7","channel_id":"4","embeds":[{"type":"future","title":"One","new":true}]}"#)?
-    assert msg.embeds[0].title == "One"
+    assert msg.embeds[0].title == "One" && msg.embeds[0].kind == "future"
+    assert msg.embeds[0].audio.is_none() && msg.embeds[0].video.is_none()
+}
+
+test "audio previews expose the track but send only the link" {
+    let msg = std.json.decode<Message>(r#"{"id":"7","channel_id":"4","embeds":[{
+        "type":"audio","url":"https://example.com/song.mp3",
+        "audio":{"url":"https://example.com/song.mp3","proxy_url":"https://proxy.example/song.mp3",
+            "content_type":"audio/mpeg","description":"Song","future":true}
+    }]}"#)?
+    let embed = msg.embeds[0]
+    let .Some(audio) = embed.audio else { assert false; return }
+    assert embed.kind == "audio" && audio.url == .Some("https://example.com/song.mp3")
+    assert audio.proxy_url == "https://proxy.example/song.mp3"
+    assert audio.content_type == .Some("audio/mpeg") && audio.description == .Some("Song")
+    assert std.json.encode(embed) == r#"{"url":"https://example.com/song.mp3"}"#
+}
+
+test "image, thumbnail and video details stay out of outgoing embeds" {
+    let msg = std.json.decode<Message>(r#"{"id":"7","channel_id":"4","embeds":[{
+        "type":"gifv","flags":16,"title":"Lake",
+        "image":{"url":"https://example.com/lake.gif","proxy_url":"https://proxy.example/lake.gif",
+            "width":320,"height":240,"content_type":"image/gif","placeholder":"abc","placeholder_version":1,
+            "description":"Waves","flags":32,"future":{"value":true}},
+        "thumbnail":{"url":"attachment://lake.png","width":80,"height":60,"description":"Still"},
+        "video":{"url":"https://example.com/lake.mp4","proxy_url":"https://proxy.example/lake.mp4",
+            "width":640,"height":480,"content_type":"video/mp4","placeholder":"def","placeholder_version":2,
+            "description":"Loop","flags":1056,"future":[]}
+    }]}"#)?
+    let embed = msg.embeds[0]
+    assert embed.kind == "gifv" && embed.flags == 16
+    let .Some(image) = embed.image else { assert false; return }
+    assert image.width == .Some(320) && image.height == .Some(240)
+    assert image.proxy_url == "https://proxy.example/lake.gif" && image.content_type == .Some("image/gif")
+    assert image.placeholder == .Some("abc") && image.placeholder_version == .Some(1)
+    assert image.description == .Some("Waves") && image.flags == EMBED_MEDIA_IS_ANIMATED
+    let .Some(thumb) = embed.thumbnail else { assert false; return }
+    assert thumb.width == .Some(80) && thumb.height == .Some(60)
+    assert thumb.description == .Some("Still") && thumb.flags == 0
+    let .Some(video) = embed.video else { assert false; return }
+    assert video.url == .Some("https://example.com/lake.mp4") && video.proxy_url == "https://proxy.example/lake.mp4"
+    assert video.width == .Some(640) && video.height == .Some(480)
+    assert video.placeholder == .Some("def") && video.placeholder_version == .Some(2)
+    assert video.content_type == .Some("video/mp4") && video.description == .Some("Loop")
+    assert video.flags == 1056
+    assert std.json.encode(embed) == r#"{"title":"Lake","thumbnail":{"url":"attachment://lake.png"},"image":{"url":"https://example.com/lake.gif"}}"#
+}
+
+test "only image and thumbnail require a source URL" {
+    let embed = std.json.decode<Embed>(r#"{"audio":{},"video":{"width":0},"image":{"url":"attachment://a.png"}}"#)?
+    assert embed.audio is .Some(audio) && audio.url.is_none()
+    assert embed.video is .Some(video) && video.url.is_none() && video.width == .Some(0) && video.height.is_none()
+    assert embed.image is .Some(image) && image.width.is_none() && image.height.is_none()
+    assert (try std.json.decode<Embed>(r#"{"image":{}}"#)).is_err()
+    assert (try std.json.decode<Embed>(r#"{"thumbnail":{"url":null}}"#)).is_err()
+    assert std.json.encode(EmbedImage { url: "attachment://a.png" }) == r#"{"url":"attachment://a.png"}"#
 }
