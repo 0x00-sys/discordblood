@@ -1,0 +1,57 @@
+namespace discordblood
+
+@derive(Eq)
+priv struct VoiceRestore { shard: u64, session_id: str }
+
+priv fn voice_ready_session(mut q: GatewayRequests, e: Event, shards: u64) {
+    let previous = q.voice_users.remove(e.shard)
+    let session: Option<VoiceRestore> = .None
+    if (try std.json.decode<VoiceReady>(e.json)) is .Ok(ready) {
+        q.voice_users.insert(e.shard, ready.user.id)
+        if previous == .Some(ready.user.id) && !ready.session_id.is_empty() {
+            session = .Some(VoiceRestore { shard: e.shard, session_id: ready.session_id.clone() })
+        }
+    }
+    for guild in q.joins.keys() {
+        if (guild.value >> 22) % shards != e.shard { continue }
+        let discard = false
+        let _ = q.joins.modify(guild) { mut join =>
+            if session.is_some() && join.restore == session { return }
+            join.sequence = e.sequence
+            join.restore = session.clone()
+            if !join.sent && join.pending {
+                if join.issued.is_some() { join.moving = true }
+                return
+            }
+            if join.issued.is_none() || session.is_none() {
+                discard = true
+                return
+            }
+            join.sent = false
+            join.pending = false
+            join.moving = true
+            join.change = .Restore
+            join.state = .None
+            join.server = .None
+        }
+        if discard { let _ = q.joins.remove(guild) }
+    }
+}
+
+/// Call per guild on READY. If queued, use apply_voice_move on both voice updates. Retry a full queue with the same event.
+pub fn Bot.restore_voice_connection(b: Bot, guild: Id, e: Event) -> bool needs { std.sys.Clock } fails { Error } {
+    let .Some(ready) = e.decode<Ready>("READY")? else { return false }
+    if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
+    let session = VoiceRestore { shard: e.shard, session_id: ready.session_id.clone() }
+    let queued: Option<bool> = b.requests.with { mut q =>
+        let now = std.sys.Clock.now()
+        expire_voice_joins(mut q, now)
+        let .Some(join) = q.joins.get_view(guild) else { return .Some(false) }
+        if !(join.change is .Restore) || join.restore != .Some(session.clone()) { return .Some(false) }
+        let request = join.request
+        if !queue_voice_join(mut q, request, now, b.options.queue) { return .None }
+        .Some(true)
+    }
+    let .Some(result) = queued else { fail Error { reason: "voice join queue full" } }
+    result
+}
