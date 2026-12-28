@@ -1,0 +1,77 @@
+namespace autocomplete
+
+pub fn main() -> u8 { provide { http.Client.Host } { run() } }
+
+fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
+    let token = std.sys.Env.var("DISCORD_TOKEN") ?? ""
+    if token.is_empty() { std.sys.Stdio.eprintln("Set DISCORD_TOKEN."); return 1 }
+    let bot = discordblood.Bot.new(token, discordblood.Options { intents: 0 })
+    defer bot.close()
+    try {
+        let guild = discordblood.Id.parse(std.sys.Env.var("DISCORD_GUILD_ID") ?? "")?
+        let app = bot.current_application()?
+        let saved = bot.register_command(app.id, .Some(guild), discordblood.Command {
+            name: "pet", description: "Pick a pet",
+            options: [
+                discordblood.CommandOption {
+                    kind: discordblood.OPTION_STRING, name: "color", description: "Pet color",
+                    required: .Some(true), autocomplete: .Some(true),
+                },
+                discordblood.CommandOption {
+                    kind: discordblood.OPTION_STRING, name: "animal", description: "Kind of animal",
+                    required: .Some(true), autocomplete: .Some(true),
+                },
+            ],
+        })?
+        bot.run { event => answer(bot, event, guild, saved.id) }?
+        0
+    } catch { e => { std.sys.Stdio.eprintln(e.reason); 1 } }
+}
+
+fn answer(bot: discordblood.Bot, event: discordblood.Event, guild: discordblood.Id, id: discordblood.Id)
+    needs { discordblood.Io, std.sys.Stdio } {
+    try {
+        let .Some(i) = event.interaction_create()? else { return }
+        if i.guild_id != .Some(guild) { return }
+        let .Some(command) = i.command else { return }
+        if command.id != id || command.kind != discordblood.COMMAND_SLASH { return }
+        if i.kind == 4 {
+            let .Some(option) = command.focused_option() else { return }
+            let .String(input) = option.value()? else { return }
+            bot.autocomplete(i, suggestions(option.name, input))?
+        } else if i.kind == 2 {
+            bot.respond(i, discordblood.MessageSend {
+                content: selection(command)?, flags: .Some(discordblood.MESSAGE_EPHEMERAL),
+            })?
+        }
+    } catch { e => std.sys.Stdio.eprintln(e.reason) }
+}
+
+fn values(name: str) -> Vec<str> {
+    match name {
+        "color" => ["black", "brown", "white"],
+        "animal" => ["cat", "dog", "rabbit"],
+        _ => [],
+    }
+}
+
+fn suggestions(name: str, input: str) -> Vec<discordblood.CommandChoice> {
+    let prefix = input.ascii_lower_str()
+    let choices: Vec<discordblood.CommandChoice> = []
+    for value in values(name) {
+        if value.starts_with(prefix) {
+            choices.push(discordblood.CommandChoice { name: value.clone(), value: .Text(value.clone()) })
+        }
+    }
+    choices
+}
+
+fn selection(command: discordblood.InteractionCommand) -> str fails { discordblood.Error } {
+    let retry = "Pick a color and an animal from the suggestions."
+    let .Some(color_option) = command.option("color") else { return retry }
+    let .Some(animal_option) = command.option("animal") else { return retry }
+    let .String(color) = color_option.value()? else { return retry }
+    let .String(animal) = animal_option.value()? else { return retry }
+    if !values("color").contains(color) || !values("animal").contains(animal) { return retry }
+    "You picked a $color $animal."
+}

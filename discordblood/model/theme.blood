@@ -1,0 +1,16 @@
+namespace discordblood
+
+pub const BASE_THEME_UNSET: u64 = 0
+pub const BASE_THEME_DARK: u64 = 1
+pub const BASE_THEME_LIGHT: u64 = 2
+pub const BASE_THEME_DARKER: u64 = 3
+pub const BASE_THEME_MIDNIGHT: u64 = 4
+
+@derive(Eq, std.Json)
+pub struct SharedClientTheme {
+    /// One to five six-digit hex colors without a leading #.
+    pub colors: Vec<str>,
+    pub gradient_angle: u64 = 0,
+    pub base_mix: u64 = 0,
+    @std.Json(omit_empty) pub base_theme: Option<u64> = .None,
+}

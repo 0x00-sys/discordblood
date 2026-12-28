@@ -1,0 +1,28 @@
+namespace dm
+
+pub fn main() -> u8 { provide { http.Client.Host } { run() } }
+
+fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
+    let token = std.sys.Env.var("DISCORD_TOKEN") ?? ""
+    if token.is_empty() { std.sys.Stdio.eprintln("Set DISCORD_TOKEN."); return 1 }
+    let options = discordblood.Options {
+        intents: discordblood.INTENT_GUILD_MESSAGES | discordblood.INTENT_MESSAGE_CONTENT
+    }
+    let bot = discordblood.Bot.new(token, options)
+    defer bot.close()
+    try {
+        bot.run { event => answer(bot, event) }?
+        0
+    } catch { e => { std.sys.Stdio.eprintln(e.reason); 1 } }
+}
+
+fn answer(bot: discordblood.Bot, event: discordblood.Event) needs { discordblood.Io, std.sys.Stdio } {
+    try {
+        let .Some(m) = event.message_create()? else { return }
+        if m.guild_id.is_none() || m.kind != 0 || m.webhook_id.is_some() || m.content != "!dm" { return }
+        let .Some(author) = m.author else { return }
+        if author.bot || author.system { return }
+        let channel = bot.create_dm(author.id)?
+        let _ = bot.send_message(channel.id.value, "Hello!")?
+    } catch { e => std.sys.Stdio.eprintln(e.reason) }
+}

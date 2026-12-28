@@ -3,6 +3,10 @@ namespace discordblood
 pub const COMMAND_SLASH: u64 = 1
 pub const COMMAND_USER: u64 = 2
 pub const COMMAND_MESSAGE: u64 = 3
+pub const COMMAND_PRIMARY_ENTRY_POINT: u64 = 4
+
+pub const COMMAND_HANDLER_APP: u64 = 1
+pub const COMMAND_HANDLER_DISCORD_LAUNCH_ACTIVITY: u64 = 2
 
 pub const OPTION_SUBCOMMAND: u64 = 1
 pub const OPTION_SUBCOMMAND_GROUP: u64 = 2
@@ -28,6 +32,7 @@ pub struct Command {
     @std.Json(omit_empty) pub nsfw: Option<bool> = .None,
     @std.Json(omit_empty) pub integration_types: Option<Vec<u64>> = .None,
     @std.Json(omit_empty) pub contexts: Option<Vec<u64>> = .None,
+    @std.Json(omit_empty) pub handler: Option<u64> = .None,
 }
 
 @derive(std.Json)
@@ -52,6 +57,7 @@ pub struct CommandEdit {
     @std.Json(omit_empty) pub nsfw: Option<bool> = .None,
     @std.Json(omit_empty) pub integration_types: Option<Vec<u64>> = .None,
     @std.Json(omit_empty) pub contexts: Option<Vec<u64>> = .None,
+    @std.Json(omit_empty) pub handler: Option<u64> = .None,
 }
 
 pub struct CommandOption {

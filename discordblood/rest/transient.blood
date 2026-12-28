@@ -1,0 +1,16 @@
+namespace discordblood
+
+priv fn retry_server_error(method: http.Method, status: u64, content_type: str) -> bool {
+    if status != 500 && status != 502 && status != 503 && status != 504 { return false }
+    match method {
+        .Get | .Head | .Options | .Put | .Delete => true,
+        .Patch => {
+            // Typed requests use the client's JSON body. Multipart edits can append files twice.
+            if content_type.is_empty() { return true }
+            let end = content_type.find(";") ?? content_type.len()
+            let media = content_type[0..end].trim()
+            std.text.ascii_lower_str(media) == "application/json"
+        },
+        _ => false,
+    }
+}

@@ -1,5 +1,32 @@
 namespace discordblood
 
+test "channel info requests wait for the selected shard and pass a blocked member list" {
+    let b = Bot.new("test", Options { intents: INTENT_GUILD_MEMBERS, shards: 8, shard_ids: .Some([1, 5]), queue: 2 })
+    defer b.close()
+    let guild = Id { value: 13 << 22 | 1 }
+    let request = ChannelInfoRequest { guild_id: Id { value: 11 << 22 }, fields: ["status"] }
+    assert (try b.request_channel_info(request)).is_err()
+    request.guild_id = guild
+    let members = MemberRequest { guild_id: guild, filter: .All }
+    b.request_members(members)?
+    b.request_members(members)?
+    assert (try b.request_channel_info(request)).is_err()
+    let s = Session.new(5, 8, INTENT_GUILD_MEMBERS)
+    b.requests.with { mut q =>
+        let .Some(item) = next_query(q, s, 0) else { assert false; return }
+        query_sent(mut q, item, 0)
+    }
+    b.request_channel_info(request)?
+    b.requests.with { mut q =>
+        assert next_query(q, Session.new(1, 8, 0), 1).is_none()
+        let .Some(item) = next_query(q, s, 1) else { assert false; return }
+        assert item.kind is .ChannelInfo && item.guild == guild
+        query_sent(mut q, item, 1)
+        assert next_query(q, s, 2).is_none()
+        assert next_query(q, s, 30 * SECOND) is .Some(next) && next.kind is .AllMembers
+    }
+}
+
 test "member and voice requests only queue for selected shards" {
     provide { std.sys.Clock.Fixed } {
         let b = Bot.new("test", Options { intents: INTENTS_ALL, shards: 8, shard_ids: .Some([1, 5]), queue: 2 })

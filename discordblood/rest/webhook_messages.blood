@@ -27,6 +27,7 @@ priv struct WebhookPost {
 }
 
 priv fn webhook_post(data: MessageSend, options: WebhookExecuteOptions, move attachments: Vec<AttachmentRequest>) -> str fails { Error } {
+    if data.shared_client_theme.is_some() { fail Error { reason: "webhook messages cannot include a shared theme" } }
     if data.nonce.is_some() || data.enforce_nonce || !data.sticker_ids.is_empty() || data.message_reference.is_some() {
         fail Error { reason: "webhook messages cannot use nonces, stickers or message references" }
     }
