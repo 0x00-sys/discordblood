@@ -74,6 +74,27 @@ priv fn driven_join<D: ?Discard + std.Storable + VoiceDaveBackend + VoiceDaveEnc
     if std.tasks.scope_cancelled() || b.quit.is_set() { fail Error { reason: "voice join cancelled" } }
     if std.sys.Clock.now() >= deadline { fail Error { reason: "voice join timed out" } }
     let .Some(c) = take_voice_attempt(b, r) else { return .None }
+    open_issued_voice(b, move c, deadline, create_dave, create_transport, on_speaking, sinks, drive, dial)?
+}
+
+/// Use on both updates instead of apply_update. The old connection stays in place until a change is due.
+pub fn VoiceSession.replace_with_driver<D: ?Discard + std.Storable + VoiceDaveBackend + VoiceDaveEncryptor,
+    B: ?Discard + std.Storable + VoiceTransportBackend>(mut s: VoiceSession, b: Bot,
+    mut current: Option<VoiceConnection<D, B>>, moves_only: bool, deadline: u64,
+    create_dave: (Id, Id) -> Option<D>, create_transport: () -> B, on_speaking: VoiceSpeakingUpdate -> (),
+    sinks: VoiceSinks, drive: |mut D, VoiceDaveAction| -> VoiceDaveResult from {})
+    -> Option<VoiceConnection<D, B>> needs { Io } fails { Error } {
+    let .Some(c) = s.apply_update(b, mut current, moves_only) else { return .None }
+    open_issued_voice(b, move c, deadline, create_dave, create_transport, on_speaking, sinks, drive,
+        { url => try dial_voice(url) })?
+}
+
+priv fn open_issued_voice<D: ?Discard + std.Storable + VoiceDaveBackend + VoiceDaveEncryptor,
+    B: ?Discard + VoiceTransportBackend>(b: Bot, move c: VoiceCredentials, deadline: u64,
+    create_dave: (Id, Id) -> Option<D>, create_transport: () -> B, on_speaking: VoiceSpeakingUpdate -> (),
+    sinks: VoiceSinks, drive: |mut D, VoiceDaveAction| -> VoiceDaveResult from {},
+    dial: str -> Result<http.WsConn, Error>) -> Option<VoiceConnection<D, B>> needs { Io } fails { Error } {
+    check_voice_attempt(b, c, deadline)?
     let .Some(id) = c.issuance else { return .None }
     let g = open_dave_gateway(c, create_dave, sinks, dial)?
     errdefer g.close()
