@@ -71,7 +71,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Recover missing server IDs on message events from cached channels
 - [ ] Read reply targets and forwarded message snapshots
 - [ ] Read message interaction metadata and resolved command targets
-- [ ] Preserve string and integer nonces on incoming messages
+- [x] Preserve string and integer nonces on incoming messages
 - [ ] Read embed media details, including audio, video and dimensions
 - [x] Read server incident timestamps for raids, DM spam and restrictions
 - [x] Read unusual DM activity expiry without rejecting members on malformed dates

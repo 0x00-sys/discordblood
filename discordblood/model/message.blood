@@ -17,6 +17,8 @@ pub struct Message {
     pub mentions: Vec<User> = [],
     pub mention_roles: Vec<Id> = [],
     pub attachments: Vec<Attachment> = [],
+    @std.Json(omit_empty)
+    pub nonce: Option<MessageNonce> = .None,
     pub pinned: bool = false,
     pub flags: u64 = 0,
     pub webhook_id: Option<Id> = .None,
@@ -27,6 +29,40 @@ pub struct Message {
     pub embeds: Vec<Embed> = [],
     @std.Json(omit_empty)
     pub poll: Option<Poll> = .None,
+}
+
+/// String and integer nonces both use Text, with every digit preserved.
+pub enum MessageNonce { Text(str), Unknown(std.json.Value) }
+
+impl std.Json for MessageNonce {
+    fn to_json(nonce: Self, mut out: [u8], mut at: u64) {
+        match nonce {
+            .Text(text) => std.json.put_str(mut out, mut at, text),
+            .Unknown(value) => std.Json.to_json(value, mut out, mut at),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let raw: std.json.Value = std.Json.from_json_at(bytes, mut at, depth)?
+        match move raw {
+            .Str { value } => .Text(move value),
+            .Number { value } => {
+                if value.text.contains(".") || value.text.contains("e") || value.text.contains("E") {
+                    return .Unknown(.Number { value })
+                }
+                .Text(move value.text)
+            },
+            other => .Unknown(move other),
+        }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "message nonce", found: .Missing }
+    }
 }
 
 @derive(std.Json)
