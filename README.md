@@ -125,6 +125,7 @@ Each [typed event](discordblood/events/dispatch.blood) checks the name before de
 | Event method | What to expect |
 |---|---|
 | `event.channel_pins_update()?` | The channel ID and latest pin time. The time can be absent, and DMs have no server ID. |
+| `event.thread_create()?` | Check `newly_created` to distinguish creation from joining. Use `thread_member()` to read the bot's membership when present. |
 | `resumed()` and `presences_replace()` | Detect the end of replay and read legacy presence lists with optional server IDs. |
 | `voice_server_update()`, `voice_channel_effect_send()`, `voice_channel_status_update()` and `voice_channel_start_time_update()` | Read a redacted server token, effects, channel status or the session start time. |
 | `guild_emojis_update()`, `guild_stickers_update()` and `guild_soundboard_sounds_update()` | Read the server’s replacement lists, including empty lists. |
