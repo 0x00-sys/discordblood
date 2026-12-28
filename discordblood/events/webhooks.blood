@@ -1,0 +1,8 @@
+namespace discordblood
+
+@derive(Copy, std.Json)
+pub struct WebhooksUpdate { pub guild_id: Id, pub channel_id: Id }
+
+pub fn Event.webhooks_update(e: Event) -> Option<WebhooksUpdate> fails { Error } {
+    e.decode<WebhooksUpdate>("WEBHOOKS_UPDATE")?
+}

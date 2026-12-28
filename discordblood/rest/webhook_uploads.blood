@@ -1,0 +1,36 @@
+namespace discordblood
+
+/// Discord treats wait as true when the request includes files.
+pub fn Bot.execute_webhook_with_files(
+    b: Bot, webhook: Id, token: std.Redacted<str>, data: MessageSend, files: Vec<Upload>,
+    options: WebhookExecuteOptions = WebhookExecuteOptions {},
+) -> Message needs { Io } fails { Error } {
+    let path = webhook_execute_path(b, webhook, token, data, options)?
+    if !data.components_v2.is_empty() || is_v2(data.flags) {
+        fail Error { reason: "cannot execute a v2 webhook with files" }
+    }
+    let json = webhook_post(data, options, upload_attachments([], files)?)?
+    b.upload_webhook_message(.Post, path, json, files)?
+}
+
+/// Discord removes every previous attachment whose ID is missing from keep.
+pub fn Bot.edit_webhook_message_with_files(
+    b: Bot, webhook: Id, token: std.Redacted<str>, message: Id, edit: MessageEdit, keep: Vec<Id>, files: Vec<Upload>,
+    thread_id: Option<Id> = .None,
+) -> Message needs { Io } fails { Error } {
+    let path = webhook_edit_path(b, webhook, token, message, edit, thread_id)?
+    check_message_edit(edit, files, !keep.is_empty())?
+    if edit.attachments.is_some() { fail Error { reason: "use keep instead of attachments when uploading files" } }
+    let payload = edit_payload(edit, true)
+    payload.attachments = .Some(upload_attachments(keep, files)?)
+    b.upload_webhook_message(.Patch, path, std.json.encode(payload), files)?
+}
+
+priv fn Bot.upload_webhook_message(
+    b: Bot, method: http.Method, path: str, json: str, files: Vec<Upload>,
+) -> Message needs { Io } fails { Error } {
+    let bytes = std.sys.Random.bytes(24) catch { _ => fail Error { reason: "cannot create upload boundary" } }
+    let boundary = std.enc.hex_str(bytes)
+    let mime = "multipart/form-data; boundary=$boundary"
+    b.request_raw(method, path, "", mime, multipart(json, files, boundary)?)?.decode<Message>()?
+}
