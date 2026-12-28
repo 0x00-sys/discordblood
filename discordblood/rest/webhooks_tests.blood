@@ -1,0 +1,151 @@
+namespace discordblood
+
+test "webhook creation protects the returned token and execution URL" {
+    assert std.json.encode(WebhookCreate { name: "news" }) == r#"{"name":"news"}"#
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/channels/10/webhooks", 200,
+            r#"{"id":"20","type":1,"channel_id":"10","guild_id":"30","user":{"id":"40"},"name":"news","avatar":null,"token":"fake.token","url":"https://discord.com/api/webhooks/20/fake.token"}"#)
+        let hook = b.create_webhook(Id { value: 10 }, WebhookCreate {
+            name: "news", avatar: .Some("data:image/png;base64,AAAA"),
+        })?
+        assert hook.id.value == 20 && hook.kind == WEBHOOK_INCOMING && hook.name == .Some("news")
+        assert hook.channel_id == .Some(Id { value: 10 }) && hook.guild_id == .Some(Id { value: 30 })
+        assert hook.user is .Some(user) && user.id.value == 40
+        assert hook.token is .Some(token) && token.expose() == "fake.token" && std.text.show(token) == "<REDACTED>"
+        assert hook.url is .Some(url) && url.expose() == "https://discord.com/api/webhooks/20/fake.token" && std.text.show(url) == "<REDACTED>"
+        assert std.text.show(hook) == "Webhook { id: 20, type: 1 }"
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("authorization") == .Some("Bot test")
+        assert seen[0].body is .Json { data } && data == r#"{"name":"news","avatar":"data:image/png;base64,AAAA"}"#
+        assert b.limits.with { mut l => l.buckets.contains("POST /channels/10/webhooks") }
+    }
+}
+
+test "webhook lists read partial sources, nulls and unknown kinds" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/channels/10/webhooks", 200,
+            r#"[{"id":"20","type":2,"source_guild":{"id":"40","name":"source"},"source_channel":{"id":"50","name":"news"}},{"id":"21","type":1,"token":"fake.token"}]"#)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/30/webhooks", 200,
+            r#"[{"id":"22","type":3,"guild_id":null,"channel_id":null,"name":null,"application_id":"60"},{"id":"23","type":99}]"#)
+        let hooks = b.channel_webhooks(Id { value: 10 })?
+        assert hooks.len() == 2 && hooks[0].kind == WEBHOOK_CHANNEL_FOLLOWER
+        assert hooks[0].token.is_none() && hooks[0].url.is_none()
+        assert hooks[0].source_guild is .Some(guild) && guild.id.value == 40 && guild.name == "source"
+        assert hooks[0].source_channel is .Some(channel) && channel.id.value == 50 && channel.name == .Some("news")
+        assert hooks[1].token is .Some(token) && token.expose() == "fake.token"
+        let all_hooks = b.guild_webhooks(Id { value: 30 })?
+        assert all_hooks.len() == 2 && all_hooks[0].kind == WEBHOOK_APPLICATION
+        assert all_hooks[0].name.is_none() && all_hooks[0].channel_id.is_none()
+        assert all_hooks[0].application_id == .Some(Id { value: 60 }) && all_hooks[1].kind == 99
+        assert b.limits.with { mut l =>
+            l.buckets.contains("GET /channels/10/webhooks") && l.buckets.contains("GET /guilds/30/webhooks")
+        }
+    }
+}
+
+test "bot webhook routes can move a webhook, clear its avatar and delete it" {
+    assert std.json.encode(WebhookEdit {}) == "{}"
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let path = "/api/v10/webhooks/20"
+        http.ClientStubCtrl.on_get(path, 200, r#"{"id":"20","type":1,"avatar":"hash"}"#)
+        http.ClientStubCtrl.on_patch(path, 200, r#"{"id":"20","type":1,"channel_id":"11","avatar":null}"#)
+        http.ClientStubCtrl.on_delete(path, 204, "")
+        let hook = b.webhook(Id { value: 20 })?
+        assert hook.avatar == .Some("hash")
+        let edit = WebhookEdit { name: .Some("news"), avatar: .Clear, channel_id: .Some(Id { value: 11 }) }
+        let updated = b.edit_webhook(hook.id, edit)?
+        assert updated.channel_id == edit.channel_id && updated.avatar.is_none()
+        b.delete_webhook(hook.id)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3 && seen[0].body.is_empty() && seen[2].body.is_empty()
+        for request in seen { assert request.headers.get("authorization") == .Some("Bot test") }
+        assert seen[1].body is .Json { data } && data == r#"{"name":"news","avatar":null,"channel_id":"11"}"#
+        assert b.limits.with { mut l =>
+            l.buckets.len() == 3 && l.buckets.contains("GET /webhooks/20") &&
+                l.buckets.contains("PATCH /webhooks/20") && l.buckets.contains("DELETE /webhooks/20")
+        }
+    }
+}
+
+test "webhook token routes omit bot authorization and rate limit keys" {
+    assert std.json.encode(WebhookTokenEdit { avatar: .Clear }) == r#"{"avatar":null}"#
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 20 }
+        let token = std.Redacted.new("fake.Token-1_2")
+        let path = "/api/v10/webhooks/20/fake.Token-1_2"
+        assert webhook_token_path(b, id, token)? == "/webhooks/20/fake.Token-1_2"
+        http.ClientStubCtrl.on_get(path, 200, r#"{"id":"20","type":1}"#)
+        http.ClientStubCtrl.on_patch(path, 200, r#"{"id":"20","type":1,"name":"new"}"#)
+        http.ClientStubCtrl.on_delete(path, 204, "")
+        assert b.webhook_with_token(id, token)?.user.is_none()
+        let edit = WebhookTokenEdit { name: .Some("new"), avatar: .Set("data:image/png;base64,AAAA") }
+        assert b.edit_webhook_with_token(id, token, edit)?.name == .Some("new")
+        b.delete_webhook_with_token(id, token)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3 && seen[0].body.is_empty() && seen[2].body.is_empty()
+        for request in seen { assert request.headers.get("authorization").is_none() }
+        assert seen[1].body is .Json { data } && data == r#"{"name":"new","avatar":"data:image/png;base64,AAAA"}"#
+        assert b.limits.with { mut l => l.buckets.is_empty() }
+    }
+}
+
+test "webhooks reject unsafe token paths and hosts outside Discord before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 20 }
+        let long = ""
+        for _ in 0..2049 { long.push("x") }
+        let oversized = std.Redacted.new(move long)
+        assert (try b.delete_webhook_with_token(id, oversized)) is .Err(Error { reason: "invalid webhook token" })
+        for bad in ["", ".", "..", "a/b", "a\\b", "a?b", "a#b", "%2f", "a b", "a\r\n", "a／b"] {
+            assert (try b.delete_webhook_with_token(id, std.Redacted.new(bad.clone()))) is .Err(Error { reason: "invalid webhook token" })
+        }
+        let other = Bot.new("test", Options { intents: 0, allow_any_server: true, api: "https://discord.com.example/api/v10" })
+        defer other.close()
+        assert (try other.webhook_with_token(id, std.Redacted.new("fake"))) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try other.delete_webhook(id)) is .Err(Error { reason: "invalid Discord API base" })
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "webhook names count characters and reject reserved words before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 20 }
+        let name = ""
+        for _ in 0..80 { name.push("ž") }
+        check_webhook_name(name)?
+        assert (try b.create_webhook(id, WebhookCreate { name: "$name!" })).is_err()
+        assert (try b.create_webhook(id, WebhookCreate { name: "" })).is_err()
+        assert (try b.edit_webhook(id, WebhookEdit { name: .Some("myDiScOrD") })).is_err()
+        let edit = WebhookTokenEdit { name: .Some("CLYDEbot") }
+        assert (try b.edit_webhook_with_token(id, std.Redacted.new("fake"), edit)).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "webhook errors keep credentials out of HTTP and decode failures" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 20 }
+        let token = std.Redacted.new("fake.token")
+        http.ClientStubCtrl.on_delete("/api/v10/webhooks/20/fake.token", 401, r#"{"code":50027,"message":"fake.token"}"#)
+        http.ClientStubCtrl.on_get("/api/v10/webhooks/20/fake.token", 200, r#"{"id":"bad","type":1,"token":"fake.token"}"#)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/20/webhooks", 200, r#"[{"id":"20","url":"fake.token"}]"#)
+        assert (try b.delete_webhook_with_token(id, token)) is .Err(Error { reason: "Discord returned HTTP 401 (code 50027)" })
+        assert (try b.webhook_with_token(id, token)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.guild_webhooks(id)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.edit_webhook_with_token(id, token, WebhookTokenEdit {})) is .Err(Error { reason: "no answer from Discord" })
+    }
+}
