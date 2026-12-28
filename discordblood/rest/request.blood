@@ -2,8 +2,9 @@ namespace discordblood
 
 pub struct Reply { pub status: u64, pub body: str }
 
-@derive(Copy)
 pub struct RequestOptions {
+    /// Plain text for Discord's audit log. Empty omits the header.
+    pub audit_reason: str = "",
     /// Maximum body bytes to buffer. Zero accepts only empty replies.
     pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
     /// Additional attempts across all failures, including rate limits.
@@ -88,6 +89,13 @@ priv fn request_body(
     }
     if locale is .Some(code) {
         q = q.with_header("X-Discord-Locale", code) catch { _ => fail Error { reason: "invalid Discord locale" } }
+    }
+    if !options.audit_reason.is_empty() {
+        if route.is_empty() { fail Error { reason: "audit log reasons require authorization" } }
+        if options.audit_reason.char_count() > 512 { fail Error { reason: "audit log reason exceeds 512 characters" } }
+        let encoded = ""
+        std.url.encode_component(mut encoded, options.audit_reason)
+        q = q.with_header("X-Audit-Log-Reason", encoded) catch { _ => fail Error { reason: "invalid audit log reason" } }
     }
     q.body = move payload
     q.max_response_bytes = options.max_response_bytes
