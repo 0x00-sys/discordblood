@@ -1,13 +1,22 @@
-/// Requests to Discord, within its rate limits.
 namespace discordblood
 
 pub struct Reply { pub status: u64, pub body: str }
+
+pub fn Reply.decode<T: std.Json>(r: Reply) -> T fails { Error } {
+    std.json.decode<T>(r.body) catch { _ => fail Error { reason: "unreadable Discord response (HTTP ${r.status})" } }
+}
 
 @derive(std.Json)
 pub struct Gateway { pub url: str, pub shards: u64 = 1, pub session_start_limit: StartLimit = StartLimit {} }
 
 @derive(Copy, std.Json)
-pub struct StartLimit { pub remaining: u64 = 1, pub max_concurrency: u64 = 1 }
+pub struct StartLimit {
+    pub total: u64 = 1,
+    pub remaining: u64 = 1,
+    /// Milliseconds until Discord resets the session limit.
+    pub reset_after: u64 = 0,
+    pub max_concurrency: u64 = 1,
+}
 
 @derive(Copy, std.Json)
 priv struct Slowdown { retry_after: f64 = 1.0, global: bool = false }
@@ -16,8 +25,7 @@ priv struct Slowdown { retry_after: f64 = 1.0, global: bool = false }
 priv struct DiscordError { code: u32 }
 
 pub fn Bot.gateway(b: Bot) -> Gateway needs { Io } fails { Error } {
-    let r = b.request(.Get, "/gateway/bot", "GET /gateway/bot", "")?
-    std.json.decode<Gateway>(r.body) catch { _ => fail Error { reason: "unreadable gateway address" } }
+    b.request(.Get, "/gateway/bot", "GET /gateway/bot", "")?.decode<Gateway>()?
 }
 
 pub fn Bot.send_message(b: Bot, channel: u64, text: str) -> Reply needs { Io } fails { Error } {
