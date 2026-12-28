@@ -25,7 +25,11 @@ pub struct Channel {
     pub rtc_region: Option<str> = .None,
     pub message_count: u64 = 0,
     pub member_count: u64 = 0,
+    pub available_tags: Vec<ForumTag> = [],
     pub applied_tags: Vec<Id> = [],
+    pub default_reaction_emoji: Option<ForumReaction> = .None,
+    pub default_sort_order: Option<u64> = .None,
+    pub default_forum_layout: u64 = 0,
     pub thread_metadata: Option<ThreadMetadata> = .None,
 }
 

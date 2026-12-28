@@ -3,28 +3,46 @@ namespace discordblood
 @derive(std.Json)
 priv struct CacheReady { user: User }
 
+priv struct MemberUser { account: User, memberships: u64 }
+
 pub fn Bot.cached_user(b: Bot, id: Id) -> Option<User> { cached<User>(b, .User(id)) }
 
 pub fn Bot.cached_member(b: Bot, guild: Id, user: Id) -> Option<Member> {
     let (entry, account) = b.cache.with { mut c =>
-        (c.entries.get_cloned(.Member { guild, user }), c.entries.get_cloned(.User(user)))
+        (c.entries.get_cloned(.Member { guild, user }), c.member_users.get_cloned(user))
     }
     let .Some(record) = move entry else { return .None }
     let .Ok(member) = try std.json.decode<Member>(record.json) else { return .None }
-    if account is .Some(current) { member.user = try std.json.decode<User>(current.json) }
+    let .Some(current) = move account else { return .None }
+    member.user = .Some(move current.account)
     .Some(move member)
 }
 
 priv fn cache_user(mut c: Cache, shard: u64, user: User) {
     cache_put(mut c, .User(user.id), Record { shard, guild: .None, channel: .None, json: std.json.encode(user) })
+    let _ = c.member_users.modify(user.id) { mut item => item.account = user.clone() }
+}
+
+priv fn forget_member_user(mut c: Cache, user: Id) {
+    let .Some(item) = c.member_users.get_view(user) else { return }
+    if item.memberships == 1 { let _ = c.member_users.remove(user) }
+    else { let _ = c.member_users.modify(user) { mut entry => entry.memberships -= 1 } }
 }
 
 priv fn cache_member(mut c: Cache, shard: u64, guild: Id, member: Member) {
     let .Some(user) = member.user else { return }
     let key = CacheKey.Member { guild, user: user.id }
     cache_user(mut c, shard, user)
-    let scoped = Member { guild_id: .Some(guild), ..member.clone() }
+    let new_member = !c.entries.contains(key)
+    let scoped = Member { guild_id: .Some(guild), user: .None, ..member.clone() }
     cache_put(mut c, key, Record { shard, guild: .Some(guild), channel: .None, json: std.json.encode(scoped) })
+    if new_member && c.limit > 0 {
+        if c.member_users.contains(user.id) {
+            let _ = c.member_users.modify(user.id) { mut item => item.memberships += 1 }
+        } else {
+            c.member_users.insert(user.id, MemberUser { account: user.clone(), memberships: 1 })
+        }
+    }
 }
 
 priv fn cache_member_event(mut c: Cache, e: Event) fails { std.json.Bad } {

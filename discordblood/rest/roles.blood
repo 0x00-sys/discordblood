@@ -40,6 +40,17 @@ pub fn Bot.role(b: Bot, guild: Id, role: Id) -> Role needs { Io } fails { Error 
     b.request(.Get, "$path/$role", "GET $path/:role", "")?.decode<Role>()?
 }
 
+/// Discord omits the @everyone role.
+pub fn Bot.role_member_counts(b: Bot, guild: Id) -> Map<Id, u64> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/roles/member-counts"
+    let counts = b.request(.Get, path, "GET $path", "")?.decode<Map<str, u64>>()?
+    let result: Map<Id, u64> = Map.new()
+    for i in 0..counts.len() {
+        result.insert(Id.parse(counts.keys_view()[i])?, counts.values_view()[i])
+    }
+    result
+}
+
 pub fn Bot.create_role(b: Bot, guild: Id, data: RoleCreate) -> Role needs { Io } fails { Error } {
     if data.permissions is .Some(bits) { check_role_permissions(bits)? }
     if data.color is .Some(color) { check_role_color(color)? }

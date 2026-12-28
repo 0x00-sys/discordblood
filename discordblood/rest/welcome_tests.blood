@@ -1,0 +1,80 @@
+namespace discordblood
+
+test "welcome screen reads preserve channel order and Unicode and custom emoji" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/welcome-screen", 200,
+            r#"{"description":"Welcome","welcome_channels":[{"channel_id":"20","description":"Rules","emoji_id":null,"emoji_name":"\ud83d\udc4b"},{"channel_id":"21","description":"Chat","emoji_id":"30","emoji_name":"wave"}]}"#)
+        let screen = b.welcome_screen(Id { value: 10 })?
+        assert screen.description == .Some("Welcome") && screen.welcome_channels.len() == 2
+        let rules = screen.welcome_channels[0]
+        assert rules.channel_id.value == 20 && rules.description == "Rules"
+        assert rules.emoji_id.is_none() && rules.emoji_name == .Some("\u{1f44b}")
+        let chat = screen.welcome_channels[1]
+        assert chat.channel_id.value == 21 && chat.emoji_id == .Some(Id { value: 30 }) && chat.emoji_name == .Some("wave")
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body.is_empty() && seen[0].headers.get("authorization") == .Some("Bot test")
+        assert b.limits.with { mut l => l.buckets.contains("GET /guilds/10/welcome-screen") }
+    }
+}
+
+test "welcome screen edits distinguish omitted fields, false, empty values and null" {
+    assert std.json.encode(WelcomeScreenEdit {}) == "{}"
+    assert std.json.encode(WelcomeScreenEdit { enabled: .Set(false), welcome_channels: .Set([]), description: .Set("") }) ==
+        r#"{"enabled":false,"welcome_channels":[],"description":""}"#
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_patch("/api/v10/guilds/10/welcome-screen", 200, r#"{"description":null,"welcome_channels":[]}"#)
+        let screen = b.edit_welcome_screen(Id { value: 10 }, WelcomeScreenEdit {
+            enabled: .Clear, welcome_channels: .Clear, description: .Clear,
+        })?
+        assert screen.description.is_none() && screen.welcome_channels.is_empty()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body is .Json { data } && data == r#"{"enabled":null,"welcome_channels":null,"description":null}"#
+        assert b.limits.with { mut l => l.buckets.contains("PATCH /guilds/10/welcome-screen") }
+    }
+}
+
+test "welcome screen edits replace channels and return the updated screen" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_patch("/api/v10/guilds/10/welcome-screen", 200,
+            r#"{"description":"Welcome","welcome_channels":[{"channel_id":"20","description":"Rules","emoji_id":null,"emoji_name":null}]}"#)
+        let screen = b.edit_welcome_screen(Id { value: 10 }, WelcomeScreenEdit {
+            welcome_channels: .Set([WelcomeScreenChannel { channel_id: Id { value: 20 }, description: "Rules" }]),
+        })?
+        assert screen.description == .Some("Welcome") && screen.welcome_channels.len() == 1
+        assert screen.welcome_channels[0].emoji_id.is_none() && screen.welcome_channels[0].emoji_name.is_none()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body is .Json { data } &&
+            data == r#"{"welcome_channels":[{"channel_id":"20","description":"Rules","emoji_id":null,"emoji_name":null}]}"#
+    }
+}
+
+test "welcome screen edits reject more than five channels before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channels = Vec.filled(6, WelcomeScreenChannel { channel_id: Id { value: 20 }, description: "Rules" })
+        assert (try b.edit_welcome_screen(Id { value: 10 }, WelcomeScreenEdit { welcome_channels: .Set(channels) })).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "welcome screen reads and edits reject null replies and propagate Discord errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/welcome-screen", 200, "null")
+        http.ClientStubCtrl.on_patch("/api/v10/guilds/10/welcome-screen", 200, "null")
+        http.ClientStubCtrl.on_patch("/api/v10/guilds/11/welcome-screen", 403, r#"{"code":50013}"#)
+        assert (try b.welcome_screen(Id { value: 10 })) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.edit_welcome_screen(Id { value: 10 }, WelcomeScreenEdit {})) is
+            .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.edit_welcome_screen(Id { value: 11 }, WelcomeScreenEdit { enabled: .Set(true) })) is
+            .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+    }
+}

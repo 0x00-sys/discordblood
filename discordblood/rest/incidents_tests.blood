@@ -1,0 +1,53 @@
+namespace discordblood
+
+test "guild incident actions set invite restrictions and clear DM restrictions" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_put("/api/v10/guilds/10/incident-actions", 200,
+            r#"{"invites_disabled_until":"2026-07-11T10:00:00Z","dms_disabled_until":null,"dm_spam_detected_at":"2026-07-10T09:30:00.123Z","raid_detected_at":"2026-07-10T09:00:00+02:00"}"#)
+        let incidents = b.edit_guild_incident_actions(Id { value: 10 }, GuildIncidentActionsEdit {
+            invites_disabled_until: .Set("2026-07-11T10:00:00Z"), dms_disabled_until: .Clear,
+        })?
+        assert incidents.invites_disabled_until == .Some("2026-07-11T10:00:00Z")
+        assert incidents.dms_disabled_until.is_none()
+        assert incidents.dm_spam_detected_at == .Some("2026-07-10T09:30:00.123Z")
+        assert incidents.raid_detected_at == .Some("2026-07-10T09:00:00+02:00")
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1 && seen[0].headers.get("authorization") == .Some("Bot test")
+        assert seen[0].body is .Json { data } &&
+            data == r#"{"invites_disabled_until":"2026-07-11T10:00:00Z","dms_disabled_until":null}"#
+        assert b.limits.with { mut l => l.buckets.contains("PUT /guilds/10/incident-actions") }
+    }
+}
+
+test "guild incident actions omit unchanged restrictions and accept missing detection times" {
+    assert std.json.encode(GuildIncidentActionsEdit {}) == "{}"
+    assert std.json.encode(GuildIncidentActionsEdit { invites_disabled_until: .Clear }) == r#"{"invites_disabled_until":null}"#
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_put("/api/v10/guilds/20/incident-actions", 200,
+            r#"{"invites_disabled_until":null,"dms_disabled_until":"2026-07-11T10:00:00.222000+00:00"}"#)
+        let incidents = b.edit_guild_incident_actions(Id { value: 20 }, GuildIncidentActionsEdit {
+            dms_disabled_until: .Set("2026-07-11T10:00:00.222Z"),
+        })?
+        assert incidents.invites_disabled_until.is_none()
+        assert incidents.dms_disabled_until == .Some("2026-07-11T10:00:00.222000+00:00")
+        assert incidents.dm_spam_detected_at.is_none() && incidents.raid_detected_at.is_none()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body is .Json { data } && data == r#"{"dms_disabled_until":"2026-07-11T10:00:00.222Z"}"#
+    }
+}
+
+test "guild incident actions reject null replies and propagate permission errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_put("/api/v10/guilds/10/incident-actions", 200, "null")
+        http.ClientStubCtrl.on_put("/api/v10/guilds/20/incident-actions", 403, r#"{"code":50013}"#)
+        let edit = GuildIncidentActionsEdit { invites_disabled_until: .Clear, dms_disabled_until: .Clear }
+        assert (try b.edit_guild_incident_actions(Id { value: 10 }, edit)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.edit_guild_incident_actions(Id { value: 20 }, edit)) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+    }
+}
