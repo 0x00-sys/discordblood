@@ -57,6 +57,8 @@ bot.run_batches { events =>
 }?
 ```
 
+`Bot.run` and `Bot.run_batches` use `std.sys.Stdio` to print the shard ID and reason to stderr before each Gateway retry. Stopping the bot is quiet. If reconnecting cannot help, both methods return an error.
+
 Combine [gateway intents](discordblood/gateway/intents.blood) with `|` in `Options.intents`. The ping bot uses `discordblood.INTENT_GUILD_MESSAGES | discordblood.INTENT_MESSAGE_CONTENT`. Enable Message Content in the Discord Developer Portal first.
 
 To use the library, add it to the `deps` in your `package.blood`. The example's [package.blood](examples/ping/package.blood) and [workspace.blood](workspace.blood) show the permissions it needs.

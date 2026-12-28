@@ -4,7 +4,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 
 ## Base
 
-- [ ] Say why a connection failed. Today `Bot.run` retries in silence.
+- [x] Say why a connection failed before retrying.
 - [x] IDs as their own type, with the creation time
 - [ ] Models for users, members, roles, servers, channels and messages
 - [ ] Typed events, with unknown events and values kept instead of failing
