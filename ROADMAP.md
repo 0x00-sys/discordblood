@@ -23,7 +23,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Run selected shards while keeping the full shard count
 - [ ] Cancel gateway connection setup when the bot stops
 - [x] Set the initial presence in Identify
-- [ ] Set the large server threshold in Identify
+- [x] Set the large server threshold in Identify
 - [ ] Pace Identify writes per token and bucket from the end of each write
 - [x] Time out silent connections waiting for READY or RESUMED, allowing long replays
 - [x] Reject dispatches before READY on a fresh login but allow replay on resume
