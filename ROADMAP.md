@@ -213,7 +213,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Link and unlink lobby channels
 - [x] Create linked channel invites for yourself or another member
 - [x] Send and list lobby messages
-- [ ] Update moderation metadata on lobby messages and game direct messages
+- [x] Update moderation metadata on lobby messages and game direct messages
 
 ### Requests and rate limits
 
