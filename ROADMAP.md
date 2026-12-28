@@ -24,7 +24,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Set the initial presence in Identify
 - [ ] Set the large server threshold in Identify
 - [ ] Pace Identify writes per token and bucket from the end of each write
-- [ ] Time out silent connections waiting for READY or RESUMED, allowing long replays
+- [x] Time out silent connections waiting for READY or RESUMED, allowing long replays
 - [x] Reject dispatches before READY on a fresh login but allow replay on resume
 - [x] Reconnect when dispatches continue without heartbeat ACKs while reads are active
 - [ ] Count presence updates from completed writes
