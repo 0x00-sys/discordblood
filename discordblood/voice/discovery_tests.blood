@@ -1,0 +1,104 @@
+namespace discordblood
+
+priv fn discovery_reply(ip: str, port: u16) -> std.bytes.Bytes {
+    let packet = std.bytes.Bytes.with_capacity(74)
+    packet.push_bytes(b"\x00\x02\x00\x46\x89\xab\xcd\xef")
+    packet.push_str(ip)
+    packet.resize(72, 0)
+    packet.push_u16_be(port)
+    packet
+}
+
+test "voice discovery sends the SSRC in network order and zeroes the rest" {
+    let request = discovery_request(0x89abcdef)
+    assert request.len() == 74
+    assert request.view_of()[0..8].eq(b"\x00\x01\x00\x46\x89\xab\xcd\xef")
+    for i in 8..74 { assert request.view_of()[i] == 0 }
+}
+
+test "voice discovery reads IPv4, IPv6 and the big endian port" {
+    for ip in ["203.0.113.10", "2001:db8::1234"] {
+        let packet = discovery_reply(ip, 0x1234)
+        assert discovery_response(packet, 0x89abcdef) == .Some(std.sys.SocketAddr.parse_ip(ip, 4660)?)
+    }
+}
+
+test "voice discovery rejects a wrong size, type, length or SSRC" {
+    let packet = discovery_reply("203.0.113.10", 4242)
+    for n in 0..74 { assert discovery_response(packet.view_of()[0..n], 0x89abcdef).is_none() }
+    assert discovery_response(packet, 0x89abcdee).is_none()
+    packet.put_u16_be(0, 1)
+    assert discovery_response(packet, 0x89abcdef).is_none()
+    packet.put_u16_be(0, 2)
+    packet.put_u16_be(2, 74)
+    assert discovery_response(packet, 0x89abcdef).is_none()
+    packet.put_u16_be(2, 70)
+    packet.push_byte(0)
+    assert discovery_response(packet, 0x89abcdef).is_none()
+}
+
+test "voice discovery requires a terminated IP address and a nonzero port" {
+    for ip in ["", "voice.example", "256.0.0.1", "2001:::1", "127.0.0.1:42"] {
+        assert discovery_response(discovery_reply(ip, 4242), 0x89abcdef).is_none()
+    }
+    let packet = discovery_reply("203.0.113.10", 4242)
+    packet.resize(8, 0)
+    packet.resize(72, '1')
+    packet.push_u16_be(42)
+    assert discovery_response(packet, 0x89abcdef).is_none()
+    assert discovery_response(discovery_reply("203.0.113.10", 0), 0x89abcdef).is_none()
+}
+
+test "voice discovery uses the connected UDP socket and leaves it open" {
+    provide { std.sys.Host } {
+        let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move server)
+        std.sys.Net.set_nonblocking(server, true)?
+        let client = std.sys.dial_udp(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+        defer std.sys.Net.close_quiet(move client)
+        let local = std.sys.SocketAddr.localhost(std.sys.Net.local_port(client)?)
+        let reply = discovery_reply("203.0.113.10", 4242)
+        assert std.sys.Net.send_to(server, local, reply)? == 74
+        let addr = discover_voice_address(client, 0x89abcdef, SECOND)?
+        assert addr == std.sys.SocketAddr.parse("203.0.113.10:4242")?
+        let request = std.bytes.Bytes.new()
+        assert std.sys.Net.recv_from(server, mut request, 74)?.addr == local
+        assert request.view_of().eq(discovery_request(0x89abcdef).view_of())
+        assert std.sys.Net.local_port(client)? == local.port()
+    }
+}
+
+test "voice discovery rejects UDP replies with the wrong SSRC or extra bytes" {
+    provide { std.sys.Host } {
+        let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move server)
+        let client = std.sys.dial_udp(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+        defer std.sys.Net.close_quiet(move client)
+        let local = std.sys.SocketAddr.localhost(std.sys.Net.local_port(client)?)
+        let reply = discovery_reply("203.0.113.10", 4242)
+        assert std.sys.Net.send_to(server, local, reply)? == 74
+        let wrong = try discover_voice_address(client, 1, SECOND)
+        assert wrong is .Err(std.sys.IoError { kind: .Invalid, .. })
+        reply.push_byte(0)
+        assert std.sys.Net.send_to(server, local, reply)? == 75
+        assert (try discover_voice_address(client, 0x89abcdef, SECOND)).is_err()
+    }
+}
+
+test "voice discovery rejects UDP replies from another port and times out" {
+    provide { std.sys.Host } {
+        let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move server)
+        let client = std.sys.dial_udp(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+        defer std.sys.Net.close_quiet(move client)
+        let other = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move other)
+        let local = std.sys.SocketAddr.localhost(std.sys.Net.local_port(client)?)
+        assert std.sys.Net.send_to(other, local, discovery_reply("203.0.113.10", 4242))? == 74
+        let start = std.sys.Clock.now()
+        let result = try discover_voice_address(client, 0x89abcdef, 25 * MS)
+        assert result is .Err(std.sys.IoError { kind: .TimedOut, .. })
+        let elapsed = std.sys.Clock.now() - start
+        assert elapsed >= 25 * MS && elapsed < 2 * SECOND
+    }
+}
