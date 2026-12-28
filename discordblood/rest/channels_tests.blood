@@ -1,0 +1,150 @@
+namespace discordblood
+
+test "channel edits distinguish omitted fields, nulls and empty values" {
+    assert std.json.encode(ChannelEdit {}) == "{}"
+    assert std.json.encode(ChannelEdit { name: .Some("ticket") }) == r#"{"name":"ticket"}"#
+    assert std.json.encode(ChannelEdit { icon: .Clear }) == r#"{"icon":null}"#
+    let edit = ChannelEdit {
+        topic: .Set(""), rate_limit_per_user: .Set(0), permission_overwrites: .Set([]),
+        parent_id: .Set(Id { value: 15 }), rtc_region: .Clear,
+    }
+    assert std.json.encode(edit) == r#"{"topic":"","rate_limit_per_user":0,"permission_overwrites":[],"parent_id":"15","rtc_region":null}"#
+    let forum = ChannelEdit {
+        available_tags: .Some([ForumTag { name: "open" }]), default_reaction_emoji: .Clear, default_sort_order: .Clear,
+    }
+    assert std.json.encode(forum) == r#"{"available_tags":[{"name":"open"}],"default_reaction_emoji":null,"default_sort_order":null}"#
+}
+
+test "guild channels return typed lists and creation only sends supplied settings" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 11 }
+        let path = "/api/v10/guilds/11/channels"
+        http.ClientStubCtrl.on_get(path, 200, r#"[{"id":"12","type":4},{"id":"13","type":300,"parent_id":"12"}]"#)
+        http.ClientStubCtrl.on_post(path, 201, r#"{"id":"14","type":0,"name":"updates","guild_id":"11"}"#)
+        let channels = b.guild_channels(guild)?
+        assert channels.len() == 2 && channels[1].parent_id == .Some(channels[0].id) && channels[1].kind == 300
+        let overwrite = PermissionOverwrite { id: guild, kind: 0, allow: "0", deny: "1024" }
+        let created = b.create_channel(guild, ChannelCreate {
+            name: "updates", kind: .Some(0), position: .Some(0), permission_overwrites: .Some([overwrite]),
+            parent_id: .Some(channels[0].id),
+        })?
+        assert created.id.value == 14 && created.name == .Some("updates") && created.guild_id == .Some(guild)
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body.is_empty()
+        assert seen[1].body == .Json { data: r#"{"name":"updates","type":0,"position":0,"permission_overwrites":[{"id":"11","type":0,"allow":"0","deny":"1024"}],"parent_id":"12"}"# }
+    }
+}
+
+test "get edit and delete return the channel from Discord" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 17 }
+        let path = "/api/v10/channels/17"
+        http.ClientStubCtrl.on_get(path, 200, r#"{"id":"17","type":5,"topic":"old"}"#)
+        http.ClientStubCtrl.on_patch(path, 200, r#"{"id":"17","type":0,"topic":null,"flags":2097152}"#)
+        http.ClientStubCtrl.on_delete(path, 200, r#"{"id":"17","type":0,"name":"deleted"}"#)
+        assert b.channel(id)?.topic == .Some("old")
+        let updated = b.edit_channel(id, ChannelEdit {
+            kind: .Some(0), topic: .Clear, nsfw: .Set(false), user_limit: .Set(0), parent_id: .Clear, flags: .Some(2097152),
+        })?
+        assert updated.kind == 0 && updated.topic.is_none() && updated.flags == 2097152
+        assert b.delete_channel(id)?.name == .Some("deleted")
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[1].body == .Json { data: r#"{"type":0,"topic":null,"nsfw":false,"user_limit":0,"parent_id":null,"flags":2097152}"# }
+        assert seen[0].body.is_empty() && seen[2].body.is_empty()
+        assert b.limits.with({ mut l => l.buckets.len() }) == 3
+    }
+}
+
+test "reordering sends a list and permits one parent change including removal" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 11 }
+        let first = ChannelPosition { id: Id { value: 7 }, position: .Set(0) }
+        let second = ChannelPosition { id: Id { value: 8 }, parent_id: .Clear, lock_permissions: .Set(false) }
+        http.ClientStubCtrl.on_patch("/api/v10/guilds/11/channels", 204, "")
+        let positions: Vec<ChannelPosition> = [first, second]
+        b.reorder_channels(guild, positions)?
+        positions[0].parent_id = .Set(Id { value: 9 })
+        assert (try b.reorder_channels(guild, positions)).is_err()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1
+        assert seen[0].body == .Json { data: r#"[{"id":"7","position":0},{"id":"8","lock_permissions":false,"parent_id":null}]"# }
+    }
+}
+
+test "permission overwrites keep the target out of the body and bucket" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 7 }
+        for target in [Id { value: 8 }, Id { value: 9 }] {
+            let path = "/api/v10/channels/7/permissions/$target"
+            http.ClientStubCtrl.on_put(path, 204, "")
+            http.ClientStubCtrl.on_delete(path, 204, "")
+            b.set_channel_permission(channel, PermissionOverwrite { id: target, kind: 1, allow: "1024", deny: "0" })?
+            b.delete_channel_permission(channel, target)?
+        }
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body == .Json { data: r#"{"type":1,"allow":"1024","deny":"0"}"# }
+        assert seen[1].body.is_empty()
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 2 && routes.contains("PUT /channels/7/permissions/:target")
+        assert routes.contains("DELETE /channels/7/permissions/:target")
+    }
+}
+
+test "computed permissions share buckets across targets and implicit options" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 7 }
+        let url = "https://discord.com/api/v10/channels/7/permissions"
+        http.ClientStubCtrl.on(.Get, .Url { url: "$url/member/8" }, 200, r#"{"permissions":"0"}"#)
+        http.ClientStubCtrl.on(.Get, .Url { url: "$url/member/9?implicit=false" }, 200, r#"{"permissions":"9007199254740993"}"#)
+        http.ClientStubCtrl.on(.Get, .Url { url: "$url/role/8?implicit=true" }, 200, r#"{"permissions":"1024"}"#)
+        assert b.channel_member_permissions(channel, Id { value: 8 }, .None)? == "0"
+        assert b.channel_member_permissions(channel, Id { value: 9 }, .Some(false))? == "9007199254740993"
+        assert b.channel_role_permissions(channel, Id { value: 8 }, .Some(true))? == "1024"
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 2 && routes.contains("GET /channels/7/permissions/member/:target")
+        assert routes.contains("GET /channels/7/permissions/role/:target")
+    }
+}
+
+test "channel calls reject malformed replies and propagate HTTP errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 7 }
+        http.ClientStubCtrl.on_get("/api/v10/channels/7", 200, r#"{"id":"7"}"#)
+        assert (try b.channel(channel)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/typing", 403, r#"{"code":50013}"#)
+        assert (try b.trigger_typing(channel)) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+        let bodies = ["{}", r#"{"permissions":8}"#, r#"{"permissions":""}"#, r#"{"permissions":"bad"}"#]
+        for i in 0..bodies.len() {
+            http.ClientStubCtrl.on_get("/api/v10/channels/7/permissions/role/$i", 200, bodies[i])
+            assert (try b.channel_role_permissions(channel, Id { value: i }, .None)).is_err()
+        }
+    }
+}
+
+test "opening a DM sends a snowflake and typing sends no body" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/users/@me/channels", 200, r#"{"id":"5","type":1,"recipients":[{"id":"9"}]}"#)
+        http.ClientStubCtrl.on_post("/api/v10/channels/5/typing", 204, "")
+        let dm = b.create_dm(Id { value: 9 })?
+        assert dm.kind == 1 && dm.recipients[0].id.value == 9
+        b.trigger_typing(dm.id)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body == .Json { data: r#"{"recipient_id":"9"}"# }
+        assert seen[1].body.is_empty()
+        assert seen[1].headers.get("authorization") == .Some("Bot test")
+    }
+}

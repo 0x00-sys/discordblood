@@ -1,0 +1,163 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct ForumTag {
+    pub name: str,
+    @std.Json(omit_empty) pub id: Option<Id> = .None,
+    @std.Json(omit_empty) pub moderated: Option<bool> = .None,
+    @std.Json(omit_empty) pub emoji_id: Option<Id> = .None,
+    @std.Json(omit_empty) pub emoji_name: Option<str> = .None,
+}
+
+/// Set either the custom emoji ID or the Unicode name.
+@derive(std.Json)
+pub struct ForumReaction {
+    pub emoji_id: Option<Id> = .None,
+    pub emoji_name: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct ChannelCreate {
+    pub name: str,
+    @std.Json(rename: "type", omit_empty) pub kind: Option<u64> = .None,
+    @std.Json(omit_empty) pub position: Option<i64> = .None,
+    @std.Json(omit_empty) pub topic: Option<str> = .None,
+    @std.Json(omit_empty) pub nsfw: Option<bool> = .None,
+    @std.Json(omit_empty) pub rate_limit_per_user: Option<u64> = .None,
+    @std.Json(omit_empty) pub bitrate: Option<u64> = .None,
+    @std.Json(omit_empty) pub user_limit: Option<u64> = .None,
+    @std.Json(omit_empty) pub permission_overwrites: Option<Vec<PermissionOverwrite>> = .None,
+    @std.Json(omit_empty) pub parent_id: Option<Id> = .None,
+    @std.Json(omit_empty) pub rtc_region: Option<str> = .None,
+    @std.Json(omit_empty) pub video_quality_mode: Option<u64> = .None,
+    @std.Json(omit_empty) pub default_auto_archive_duration: Option<u64> = .None,
+    @std.Json(omit_empty) pub flags: Option<u64> = .None,
+    @std.Json(omit_empty) pub available_tags: Option<Vec<ForumTag>> = .None,
+    @std.Json(omit_empty) pub default_reaction_emoji: Option<ForumReaction> = .None,
+    @std.Json(omit_empty) pub default_thread_rate_limit_per_user: Option<u64> = .None,
+    @std.Json(omit_empty) pub default_sort_order: Option<u64> = .None,
+    @std.Json(omit_empty) pub default_forum_layout: Option<u64> = .None,
+}
+
+/// Omit fields to keep them. Use .Clear to send null.
+@derive(std.Json)
+pub struct ChannelEdit {
+    @std.Json(omit_empty) pub name: Option<str> = .None,
+    @std.Json(rename: "type", omit_empty) pub kind: Option<u64> = .None,
+    @std.Json(omit_empty) pub icon: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub position: std.FieldPatch<i64> = .Unchanged,
+    @std.Json(omit_empty) pub topic: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub nsfw: std.FieldPatch<bool> = .Unchanged,
+    @std.Json(omit_empty) pub rate_limit_per_user: std.FieldPatch<u64> = .Unchanged,
+    @std.Json(omit_empty) pub bitrate: std.FieldPatch<u64> = .Unchanged,
+    @std.Json(omit_empty) pub user_limit: std.FieldPatch<u64> = .Unchanged,
+    @std.Json(omit_empty) pub permission_overwrites: std.FieldPatch<Vec<PermissionOverwrite>> = .Unchanged,
+    @std.Json(omit_empty) pub parent_id: std.FieldPatch<Id> = .Unchanged,
+    @std.Json(omit_empty) pub rtc_region: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub video_quality_mode: std.FieldPatch<u64> = .Unchanged,
+    @std.Json(omit_empty) pub default_auto_archive_duration: std.FieldPatch<u64> = .Unchanged,
+    @std.Json(omit_empty) pub flags: Option<u64> = .None,
+    @std.Json(omit_empty) pub available_tags: Option<Vec<ForumTag>> = .None,
+    @std.Json(omit_empty) pub default_reaction_emoji: std.FieldPatch<ForumReaction> = .Unchanged,
+    @std.Json(omit_empty) pub default_thread_rate_limit_per_user: Option<u64> = .None,
+    @std.Json(omit_empty) pub default_sort_order: std.FieldPatch<u64> = .Unchanged,
+    @std.Json(omit_empty) pub default_forum_layout: Option<u64> = .None,
+}
+
+@derive(Copy, std.Json)
+pub struct ChannelPosition {
+    pub id: Id,
+    @std.Json(omit_empty) pub position: std.FieldPatch<i64> = .Unchanged,
+    @std.Json(omit_empty) pub lock_permissions: std.FieldPatch<bool> = .Unchanged,
+    @std.Json(omit_empty) pub parent_id: std.FieldPatch<Id> = .Unchanged,
+}
+
+pub fn Bot.channel(b: Bot, channel: Id) -> Channel needs { Io } fails { Error } {
+    let path = "/channels/$channel"
+    b.request(.Get, path, "GET $path", "")?.decode<Channel>()?
+}
+
+pub fn Bot.guild_channels(b: Bot, guild: Id) -> Vec<Channel> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/channels"
+    b.request(.Get, path, "GET $path", "")?.decode<Vec<Channel>>()?
+}
+
+pub fn Bot.create_channel(b: Bot, guild: Id, data: ChannelCreate) -> Channel needs { Io } fails { Error } {
+    let path = "/guilds/$guild/channels"
+    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<Channel>()?
+}
+
+pub fn Bot.edit_channel(b: Bot, channel: Id, edit: ChannelEdit) -> Channel needs { Io } fails { Error } {
+    let path = "/channels/$channel"
+    b.request(.Patch, path, "PATCH $path", std.json.encode(edit))?.decode<Channel>()?
+}
+
+/// Closes a DM or permanently deletes a guild channel.
+pub fn Bot.delete_channel(b: Bot, channel: Id) -> Channel needs { Io } fails { Error } {
+    let path = "/channels/$channel"
+    b.request(.Delete, path, "DELETE $path", "")?.decode<Channel>()?
+}
+
+pub fn Bot.reorder_channels(b: Bot, guild: Id, positions: Vec<ChannelPosition>) needs { Io } fails { Error } {
+    let moving = false
+    for p in positions {
+        if p.parent_id is .Unchanged { continue }
+        if moving { fail Error { reason: "only one channel can change parent at a time" } }
+        moving = true
+    }
+    let path = "/guilds/$guild/channels"
+    let _ = b.request(.Patch, path, "PATCH $path", std.json.encode(positions))?
+}
+
+@derive(std.Json)
+priv struct OverwriteBody {
+    @std.Json(rename: "type") kind: u64,
+    allow: str,
+    deny: str,
+}
+
+pub fn Bot.set_channel_permission(b: Bot, channel: Id, overwrite: PermissionOverwrite) needs { Io } fails { Error } {
+    let path = "/channels/$channel/permissions"
+    let body = OverwriteBody { kind: overwrite.kind, allow: overwrite.allow.clone(), deny: overwrite.deny.clone() }
+    let _ = b.request(.Put, "$path/${overwrite.id}", "PUT $path/:target", std.json.encode(body))?
+}
+
+pub fn Bot.delete_channel_permission(b: Bot, channel: Id, target: Id) needs { Io } fails { Error } {
+    let path = "/channels/$channel/permissions"
+    let _ = b.request(.Delete, "$path/$target", "DELETE $path/:target", "")?
+}
+
+@derive(std.Json)
+priv struct ChannelPermissions { permissions: str }
+
+priv fn Bot.channel_permissions(b: Bot, route: str, target: Id, implicit: Option<bool>) -> str needs { Io } fails { Error } {
+    let path = "$route/$target"
+    if implicit is .Some(value) { path.push("?implicit=$value") }
+    let result = b.request(.Get, path, "GET $route/:target", "")?.decode<ChannelPermissions>()?
+    if result.permissions.is_empty() { fail Error { reason: "invalid channel permissions" } }
+    for i in 0..result.permissions.len() {
+        if !std.text.is_ascii_digit(result.permissions.byte(i)) { fail Error { reason: "invalid channel permissions" } }
+    }
+    result.permissions
+}
+
+pub fn Bot.channel_member_permissions(b: Bot, channel: Id, member: Id, implicit: Option<bool>) -> str needs { Io } fails { Error } {
+    b.channel_permissions("/channels/$channel/permissions/member", member, implicit)?
+}
+
+pub fn Bot.channel_role_permissions(b: Bot, channel: Id, role: Id, implicit: Option<bool>) -> str needs { Io } fails { Error } {
+    b.channel_permissions("/channels/$channel/permissions/role", role, implicit)?
+}
+
+pub fn Bot.trigger_typing(b: Bot, channel: Id) needs { Io } fails { Error } {
+    let path = "/channels/$channel/typing"
+    let _ = b.request(.Post, path, "POST $path", "")?
+}
+
+@derive(Copy, std.Json)
+priv struct DmRecipient { recipient_id: Id }
+
+pub fn Bot.create_dm(b: Bot, recipient: Id) -> Channel needs { Io } fails { Error } {
+    let path = "/users/@me/channels"
+    b.request(.Post, path, "POST $path", std.json.encode(DmRecipient { recipient_id: recipient }))?.decode<Channel>()?
+}
