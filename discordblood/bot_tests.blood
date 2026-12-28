@@ -1,0 +1,53 @@
+namespace discordblood
+
+test "a batch starts with one event while the queue is still open" {
+    let events: std.sync.Channel<Event> = std.sync.Channel.new(1)
+    defer std.sync.Channel.release(move events)
+    assert events.try_send(Event { shard: 2, name: "NEW_EVENT", json: "{}" }).is_ok()
+    let calls: u64 = 0
+    handle_batches(events) { batch =>
+        assert batch.len() == 1
+        assert batch[0].shard == 2 && batch[0].name == "NEW_EVENT" && batch[0].json == "{}"
+        calls += 1
+        std.sync.Channel.close(events)
+    }
+    assert calls == 1
+}
+
+test "a closed queue drains in bounded batches including the last partial batch" {
+    let events: std.sync.Channel<Event> = std.sync.Channel.new(67)
+    defer std.sync.Channel.release(move events)
+    for i in 0..67 {
+        assert events.try_send(Event { shard: i % 2, name: "MESSAGE_CREATE", json: "{\"id\":\"$i\"}" }).is_ok()
+    }
+    std.sync.Channel.close(events)
+    let sizes: Vec<u64> = []
+    let seen: u64 = 0
+    handle_batches(events) { batch =>
+        sizes.push(batch.len())
+        for event in batch {
+            assert event.shard == seen % 2 && event.json == "{\"id\":\"$seen\"}"
+            seen += 1
+        }
+    }
+    assert sizes == [32, 32, 3]
+    assert seen == 67
+}
+
+test "batch workers finish queued events before returning a gateway error" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v10/gateway/bot", 200, "{\"url\":\"invalid\"}")
+        let b = Bot.new("test", Options { intents: 0, workers: 2, queue: 64 })
+        defer b.close()
+        for i in 0..64 {
+            assert b.events.try_send(Event { shard: 0, name: "NEW_EVENT", json: "$i" }).is_ok()
+        }
+        assert b.events.try_send(Event { shard: 0, name: "EXTRA", json: "{}" }) is .Err(.Full { .. })
+        let seen: std.sync.Mutex<Set<str>> = std.sync.Mutex.new(Set.new())
+        let result = try b.run_batches { batch =>
+            seen.with { mut ids => for event in batch { let _ = ids.insert(event.json.clone()) } }
+        }
+        assert result.is_err()
+        assert std.sync.Mutex.into_inner(move seen).len() == 64
+    }
+}

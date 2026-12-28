@@ -17,6 +17,16 @@ bot.run { event =>
 
 The whole bot is in [examples/ping](examples/ping/main.blood).
 
+Use `bot.run_batches` to handle up to 32 events per call. Each worker waits for one event and takes any others already available. A batch can include events from different shards. Use one worker if you need queue order.
+
+```rust
+bot.run_batches { events =>
+    for event in events {
+        if event.name == "MESSAGE_CREATE" { answer(bot, event.json) }
+    }
+}?
+```
+
 To use the library, add it to the `deps` in your `package.blood`. The example's [package.blood](examples/ping/package.blood) and [workspace.blood](workspace.blood) show the permissions it needs.
 
 ```rust

@@ -9,7 +9,7 @@ pub struct Options {
     pub intents: u64,
     /// 0 asks Discord how many.
     pub shards: u64 = 0,
-    /// How many events are handled at once. Each one, like each shard, keeps a thread, and Blood has about 256.
+    /// How many handlers can run at once. Each worker and shard keeps a thread, and Blood has about 256.
     pub workers: u64 = 16,
     /// How many events may wait for a worker. When it is full, shards stop reading, and nothing is lost.
     pub queue: u64 = 1024,
@@ -52,19 +52,42 @@ pub fn Bot.close(move b: Bot) {
     std.sync.WaitFlag.close(move quit)
 }
 
-/// Makes [[Bot.run]] return once the events that already wait are handled.
+/// Stops both run modes once workers finish the queued events.
 pub fn Bot.stop(b: Bot) { b.quit.notify_all() }
 
 /// Connects, and calls `on` for each event until [[Bot.stop]]. Runs once. Fails if reconnecting can't help.
 /// Events of one server can be handled at the same time and out of order.
 pub fn Bot.run(b: Bot, on: (Event) -> ()) needs { Io } fails { Error } {
+    b.run_workers() { while (try b.events.recv()) is .Ok(e) { on(e) } }?
+}
+
+/// Like [[Bot.run]], but each worker takes up to 32 events without waiting for a full batch.
+pub fn Bot.run_batches(b: Bot, on: ([Event]) -> ()) needs { Io } fails { Error } {
+    b.run_workers() { handle_batches(b.events, on) }?
+}
+
+priv fn handle_batches(events: std.sync.Channel<Event>, on: ([Event]) -> ()) {
+    let batch: Vec<Event> = []
+    while (try events.recv()) is .Ok(first) {
+        batch.push(move first)
+        while batch.len() < 32 {
+            let .Ok(next) = events.try_recv() else { break }
+            batch.push(move next)
+        }
+        on(batch)
+        batch.clear()
+    }
+}
+
+@inline
+priv fn Bot.run_workers(b: Bot, work: () -> ()) needs { Io } fails { Error } {
     let g = b.gateway()?
     let count = if b.options.shards == 0 { std.num.max(g.shards, 1) } else { b.options.shards }
     let pace = std.num.max(g.session_start_limit.max_concurrency, 1)
     scope {
         let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         for _ in 0..b.options.workers {
-            workers.push_linear(move fork { while (try b.events.recv()) is .Ok(e) { on(e) } })
+            workers.push_linear(move fork { work() })
         }
         let shards: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         for id in 0..count { shards.push_linear(move fork { run_shard(b, id, count, pace, g.url) }) }

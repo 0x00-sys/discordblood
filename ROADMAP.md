@@ -9,7 +9,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [ ] Models for users, members, roles, servers, channels and messages
 - [ ] Typed events, with unknown events and values kept instead of failing
 - [ ] Intents by name
-- [ ] Handle events in batches, so one shard uses less CPU
+- [x] Handle events in batches
 - [ ] An option to handle events of one channel in order
 
 ## Commands
