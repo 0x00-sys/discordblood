@@ -1,0 +1,63 @@
+namespace discordblood
+
+/// Requires complete cached roles and overwrites. These bits do not establish private thread membership.
+pub fn Bot.cached_channel_permissions(b: Bot, user: Id, channel: Id, now: std.time.Timestamp) -> u64 fails { Error } {
+    let snapshot = b.cache.with { mut c => try permission_snapshot(c, user, channel, .None) }?
+    snapshot.permissions(now)?
+}
+
+/// Requires the message member's full role list. Uses its roles and timeout even if the cache has a newer membership.
+pub fn Bot.cached_message_permissions(b: Bot, message: Message, now: std.time.Timestamp) -> u64 fails { Error } {
+    let .Some(author) = message.author else { fail Error { reason: "missing message author" } }
+    let .Some(member) = message.member else { fail Error { reason: "missing message member" } }
+    if member.user is .Some(user) && user.id != author.id { fail Error { reason: "wrong message member" } }
+    let snapshot = b.cache.with { mut c => try permission_snapshot(c, author.id, message.channel_id, message.member) }?
+    if message.guild_id is .Some(id) && snapshot.guild_id != id { fail Error { reason: "wrong message guild" } }
+    snapshot.permissions(now)?
+}
+
+priv struct PermissionSnapshot {
+    guild_id: Id,
+    guild: str,
+    channel: str,
+    parent: Option<str> = .None,
+    member: Member,
+    roles: Vec<str> = [],
+}
+
+priv fn permission_record(c: Cache, key: CacheKey, guild: Id) -> str fails { Error } {
+    let .Some(item) = c.entries.get_view(key) else { fail Error { reason: "missing cached permission data" } }
+    if item.guild != .Some(guild) { fail Error { reason: "wrong guild for cached permission data" } }
+    item.json.clone()
+}
+
+priv fn permission_snapshot(c: Cache, user: Id, channel: Id, supplied: Option<Member>) -> PermissionSnapshot fails { Error } {
+    let .Some(ch) = c.entries.get_view(.Channel(channel)) else { fail Error { reason: "missing cached channel" } }
+    let .Some(guild) = ch.guild else { fail Error { reason: "missing channel guild" } }
+    let member = if supplied is .Some(m) { m.clone() } else {
+        let json = permission_record(c, .Member { guild, user }, guild)?
+        std.json.decode<Member>(json) catch { _ => fail Error { reason: "invalid cached member" } }
+    }
+    member.user = .Some(User { id: user })
+    let snapshot = PermissionSnapshot {
+        guild_id: guild, guild: permission_record(c, .Guild(guild), guild)?, channel: ch.json.clone(), member,
+    }
+    if ch.thread_parent is .Known(id) { snapshot.parent = .Some(permission_record(c, .Channel(id), guild)?) }
+    snapshot.roles.push(permission_record(c, .Role(guild), guild)?)
+    for id in snapshot.member.roles {
+        snapshot.roles.push(permission_record(c, .Role(id), guild)?)
+    }
+    snapshot
+}
+
+priv fn PermissionSnapshot.permissions(snapshot: PermissionSnapshot, now: std.time.Timestamp) -> u64 fails { Error } {
+    let guild = std.json.decode<Guild>(snapshot.guild) catch { _ => fail Error { reason: "invalid cached guild" } }
+    let channel = std.json.decode<Channel>(snapshot.channel) catch { _ => fail Error { reason: "invalid cached channel" } }
+    for json in snapshot.roles {
+        guild.roles.push(std.json.decode<Role>(json) catch { _ => fail Error { reason: "invalid cached role" } })
+    }
+    if snapshot.parent is .Some(json) {
+        guild.channels.push(std.json.decode<Channel>(json) catch { _ => fail Error { reason: "invalid cached thread parent" } })
+    }
+    guild.channel_permissions(snapshot.member, channel, now)?
+}

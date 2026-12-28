@@ -1,0 +1,56 @@
+namespace discordblood
+
+test "voice speaking events preserve speaker IDs and combined or unknown flags" {
+    let s = VoiceSpeakers.new()
+    let user = Id { value: std.u64.MAX }
+    let event = s.receive_event(r#"{"op":5,"seq":7,"d":{"user_id":"18446744073709551615","ssrc":4294967295,"speaking":5}}"#)?
+    let .Some(start) = event else { assert false; return }
+    assert start.user_id == user && start.ssrc == std.u32.MAX
+    assert start.flags == (SPEAKING_MICROPHONE | SPEAKING_PRIORITY) && start.is_speaking()
+    assert s.lookup(start.ssrc) == .Some(user)
+    let next = s.receive_event(r#"{"op":5,"d":{"user_id":2,"ssrc":7,"speaking":10}}"#)?
+    assert next is .Some(update) && update.flags == (SPEAKING_SOUNDSHARE | 8) && update.is_speaking()
+    let stop = s.receive_event(r#"{"op":5,"d":{"user_id":2,"ssrc":7,"speaking":0}}"#)?
+    assert stop is .Some(end) && end.flags == 0 && !end.is_speaking()
+    assert s.lookup(7) == .Some(Id { value: 2 })
+}
+
+test "voice speaking events translate legacy booleans and reject malformed updates before remapping" {
+    let s = VoiceSpeakers.new()
+    let start = s.receive_event(r#"{"op":5,"d":{"user_id":"1","ssrc":7,"speaking":true}}"#)?
+    assert start is .Some(on) && on.flags == SPEAKING_MICROPHONE && on.is_speaking()
+    let stop = s.receive_event(r#"{"op":5,"d":{"user_id":"1","ssrc":7,"speaking":false}}"#)?
+    assert stop is .Some(off) && off.flags == 0 && !off.is_speaking()
+    assert (try s.receive_event(r#"{"op":5,"d":{"user_id":"2","ssrc":7,"speaking":4294967296}}"#)).is_err()
+    assert s.receive_event(r#"{"op":9,"d":null}"#)?.is_none()
+    assert s.lookup(7) == .Some(Id { value: 1 })
+}
+
+test "a blocked speaking consumer cannot delay stream reuse or disconnects" {
+    provide { std.tasks.PoolTasks } {
+        let s = VoiceSpeakers.new()
+        let first = s.receive_event(r#"{"op":5,"d":{"user_id":"1","ssrc":7,"speaking":1}}"#)?
+        let .Some(event) = first else { assert false; return }
+        let started: std.sync.Channel<Id> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move started)
+        let release: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move release)
+        scope {
+            let worker = fork {
+                assert started.try_send(event.user_id).is_ok()
+                let _ = try release.recv()
+                event
+            }
+            assert (try started.recv()) is .Ok(id) && id.value == 1
+            let second = try s.receive_event(r#"{"op":5,"d":{"user_id":"2","ssrc":7,"speaking":2}}"#)
+            assert second is .Ok(.Some(next)) && next.user_id.value == 2 && next.flags == SPEAKING_SOUNDSHARE
+            assert (try s.receive_event(r#"{"op":13,"d":{"user_id":"1"}}"#)) is .Ok(.None)
+            assert s.lookup(7) == .Some(Id { value: 2 })
+            assert (try s.receive_event(r#"{"op":13,"d":{"user_id":"2"}}"#)) is .Ok(.None)
+            assert s.lookup(7).is_none()
+            std.sync.Channel.close(release)
+            assert worker.join_ok() == VoiceSpeakingUpdate { user_id: Id { value: 1 }, ssrc: 7, flags: SPEAKING_MICROPHONE }
+        }
+        assert s.lookup(7).is_none()
+    }
+}
