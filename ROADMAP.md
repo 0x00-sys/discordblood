@@ -267,7 +267,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
 - [x] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE
 - [x] Handle DAVE transitions when people join or leave
-- [ ] Rejoin the group after an invalid MLS commit or welcome
+- [x] Rejoin the group after an invalid MLS commit or welcome
 - [x] Complete the join only when the requested channel has a secure voice connection
 - [x] Resume voice and process missed messages while keeping the UDP connection and DAVE session
 - [x] Start a fresh join if the session has expired
