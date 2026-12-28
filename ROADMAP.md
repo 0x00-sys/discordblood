@@ -29,7 +29,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Reject dispatches before READY on a fresh login but allow replay on resume
 - [x] Reconnect after one missed heartbeat ACK even when dispatches continue while reads are active
 - [x] Count presence updates from completed writes
-- [ ] Share one send limit across gateway commands and reserve room for heartbeats
+- [x] Share one send limit across gateway commands and reserve room for heartbeats
 - [ ] Report shard connections and disconnects to handlers, including terminal close codes
 - [x] Expose the sequence number of each dispatch
 - [x] Register and remove handlers during dispatch
@@ -52,7 +52,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Apply poll votes to known answers when results are cached
 - [x] Refresh cached emoji and sticker lists from server events
 - [ ] Track soundboard changes and full list replacements
-- [ ] Track stage instances from server creation through deletion
+- [x] Track stage instances from server creation through deletion
 - [ ] Track scheduled events and preserve attendance counts across partial updates
 - [x] Decode typing events with the channel and user
 - [x] Decode ban and unban events
@@ -154,7 +154,12 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Read and edit widget settings
 - [x] Get member counts by role
 - [x] Fetch computed server permissions for a member or role
-- [ ] Send URL-encoded audit log reasons on supported requests
+- [x] Send URL-encoded audit log reasons in the `X-Audit-Log-Reason` header on raw authenticated requests
+- [ ] Add audit log reasons for server settings, integration removal, AutoMod rules, stages and scheduled event creation and edits
+- [ ] Add audit log reasons for member edits, kicks, bans, pruning and role changes
+- [ ] Add audit log reasons for channels, permission overwrites, voice status, announcement follows and bot-authenticated webhooks
+- [ ] Add audit log reasons for bulk message deletion, pins, threads, invites and forum posts, including uploads
+- [ ] Add audit log reasons for server emojis, stickers and soundboard sounds, including sticker uploads
 
 ### Channels and messages
 
@@ -291,7 +296,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Send UDP keepalives and recover from write failures only if the socket is still current
 - [ ] Replace a pending WebSocket resume with one fresh join on UDP failure
 - [ ] Ignore stale events, retries and teardown from a previous connection or join
-- [ ] Restore active voice connections after a shard reconnect with the latest channel, mute and deaf settings
+- [x] Restore active voice connections after a shard reconnect with the latest channel, mute and deaf settings
 - [x] Create a DAVE backend per fresh session and advertise its supported version in Identify
 - [x] Tell DAVE the local SSRC and report each remote participant joining or leaving once
 - [x] Reject malformed DAVE messages before calling the backend
@@ -300,7 +305,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Route marked frames from peers that switch to DAVE before the local transition
 - [x] Require a working transport backend before accepting the negotiated mode or consuming queued audio
 - [x] Keep bounded Opus queues across reconnects and release them on leave
-- [ ] Skip the receive queue and reader when deafened
+- [x] Skip the receive queue and reader when deafened
 - [x] Advance RTP timestamps across pauses and wraparound
 - [x] Parse RTP source lists and header extensions without passing extension data to Opus
 - [x] Report persistent unknown speakers and decryption failures per SSRC without flooding logs

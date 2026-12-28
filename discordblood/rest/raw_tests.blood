@@ -31,3 +31,36 @@ test "raw requests reject missing content types, injected headers and unsafe pat
         assert http.ClientStubCtrl.request_count() == 0
     }
 }
+
+test "authenticated JSON and byte requests encode plain audit reasons exactly once" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/a", 204, "")
+        let options = RequestOptions { audit_reason: "café + %20/\r\n" }
+        let _ = b.request(.Post, "/a", "POST /a", "{}", options)?
+        let _ = b.request_raw(.Post, "/a", "POST /a", "text/csv", [65], options)?
+        let _ = b.request(.Post, "/a", "POST /a", "{}")?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3
+        for i in 0..2 {
+            assert seen[i].headers.get("x-audit-log-reason") == .Some("caf%C3%A9%20%2B%20%2520%2F%0D%0A")
+        }
+        assert seen[0].body == .Json { data: "{}" } && seen[1].body == .Bytes { data: [65] }
+        assert seen[2].headers.get("x-audit-log-reason").is_none()
+    }
+}
+
+test "audit reasons require authorization and at most 512 characters" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/a", 204, "")
+        let options = RequestOptions { audit_reason: std.text.repeat("é", 512) }
+        assert (try b.request(.Post, "/a", "", "", options)).is_err()
+        let long = RequestOptions { audit_reason: std.text.repeat("x", 513) }
+        assert (try b.request(.Post, "/a", "POST /a", "", long)).is_err()
+        let _ = b.request(.Post, "/a", "POST /a", "", options)?
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}

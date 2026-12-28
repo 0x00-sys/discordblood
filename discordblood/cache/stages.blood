@@ -1,0 +1,68 @@
+namespace discordblood
+
+/// Looks up the instance ID. The REST endpoint takes a channel ID.
+pub fn Bot.cached_stage_instance(b: Bot, id: Id) -> Option<StageInstance> {
+    cached<StageInstance>(b, .StageInstance(id))
+}
+
+priv fn guild_cache_shard(c: Cache, guild: Id) -> Option<u64> {
+    if expression_shard(c, guild) is .Some(shard) { return .Some(shard) }
+    if !c.guild_sizes.contains(guild) { return .None }
+    for id in c.stage_channels.values_view() {
+        if c.entries.get_view(.StageInstance(id)) is .Some(item) && item.guild == .Some(guild) { return .Some(item.shard) }
+    }
+    .None
+}
+
+priv fn valid_stages(c: Cache, guild: Id, stages: Vec<StageInstance>) -> bool {
+    let ids = Set.new<Id>()
+    let channels = Set.new<Id>()
+    for stage in stages {
+        if stage.guild_id != guild || !ids.insert(stage.id) || !channels.insert(stage.channel_id) { return false }
+        if c.entries.get_view(.StageInstance(stage.id)) is .Some(old) &&
+            (old.guild != .Some(guild) || old.channel != .Some(stage.channel_id)) { return false }
+        if c.entries.get_view(.Channel(stage.channel_id)) is .Some(ch) && ch.guild != .Some(guild) { return false }
+        if c.stage_channels.lookup(stage.channel_id) is .Some(id) &&
+            c.entries.get_view(.StageInstance(id)) is .Some(old) && old.guild != .Some(guild) { return false }
+    }
+    true
+}
+
+priv fn cache_stage(mut c: Cache, shard: u64, stage: StageInstance) {
+    cache_put(mut c, .StageInstance(stage.id), Record {
+        shard, guild: .Some(stage.guild_id), channel: .Some(stage.channel_id), json: std.json.encode(stage),
+    })
+    c.stage_channels.insert(stage.channel_id, stage.id)
+}
+
+@derive(Copy, std.Json)
+priv struct StageChange {
+    id: Id,
+    guild_id: Id,
+    channel_id: std.FieldPatch<Id> = .Unchanged,
+}
+
+priv fn cache_stage_event(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let change = std.json.decode<StageChange>(e.json)?
+    let key = CacheKey.StageInstance(change.id)
+    let stage = if c.entries.get_view(key) is .Some(old) {
+        if old.shard != e.shard || old.guild != .Some(change.guild_id) { return }
+        if change.channel_id is .Clear { return }
+        if change.channel_id is .Set(id) && old.channel != .Some(id) { return }
+        if e.name == "STAGE_INSTANCE_DELETE" { cache_remove(mut c, key); return }
+        if e.name == "STAGE_INSTANCE_UPDATE" { std.json.decode<StageInstance>(merge_fields(old.json, e.json)?)? }
+        else { std.json.decode<StageInstance>(e.json)? }
+    } else {
+        if e.name == "STAGE_INSTANCE_DELETE" || guild_cache_shard(c, change.guild_id) != .Some(e.shard) { return }
+        std.json.decode<StageInstance>(e.json)?
+    }
+    if c.entries.get_view(.Channel(stage.channel_id)) is .Some(ch) &&
+        (ch.guild != .Some(stage.guild_id) || ch.shard != e.shard) { return }
+    if c.stage_channels.lookup(stage.channel_id) is .Some(id) && id != stage.id {
+        if e.name != "STAGE_INSTANCE_CREATE" { return }
+        let .Some(old) = c.entries.get_view(.StageInstance(id)) else { return }
+        if old.guild != .Some(stage.guild_id) || old.shard != e.shard { return }
+        cache_remove(mut c, .StageInstance(id))
+    }
+    cache_stage(mut c, e.shard, stage)
+}

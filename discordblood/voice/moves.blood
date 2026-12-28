@@ -7,15 +7,17 @@ priv fn valid_voice_server(server: VoiceServerUpdate) -> Option<VoiceServer> {
 }
 
 priv fn update_voice_channel(mut join: VoiceJoin, state: VoiceState, channel: Id) {
-    if join.channel_id != channel {
+    if join.request.channel_id != channel {
         // A server update can precede the move, but cannot follow it to a second channel.
         if join.moving || (join.issued is .Some(old) && join.server is .Some(next) && old.token.expose() == next.token.expose()) {
             join.server = .None
         }
-        join.channel_id = channel
+        join.request.channel_id = channel
         join.moving = true
     }
     if join.moving && join.change is .Idle { join.change = .Ready }
+    if state.self_mute is .Some(mute) { join.request.self_mute = mute }
+    if state.self_deaf is .Some(deaf) { join.request.self_deaf = deaf }
     join.state = .Some(state.clone())
 }
 
