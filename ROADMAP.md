@@ -55,7 +55,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Track scheduled events and preserve attendance counts across partial updates
 - [x] Decode typing events with the channel and user
 - [x] Decode ban and unban events
-- [ ] Decode invite creation and deletion
+- [x] Decode invite creation and deletion
 - [ ] Decode integration changes
 - [ ] Decode webhook update notifications
 - [ ] Decode AutoMod rule changes and action executions
