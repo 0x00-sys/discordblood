@@ -86,7 +86,9 @@ For a context menu command, set `kind` to `discordblood.COMMAND_USER` or `discor
 - IDs: `discordblood.Id.parse("155361364909621248")?` reads a snowflake. `id.created_at_ms()` gives its Unix creation time in milliseconds.
 - Gateway: login, heartbeats, resume, reconnect, sharding
 - Events: a bounded queue and a fixed number of workers
-- REST: sending messages, interaction replies, any other request by path, rate limits
+- REST: sending and editing messages with embeds, interaction replies, requests by path, rate limits
+
+`bot.create_message(channel, discordblood.MessageSend { content: "Hello" })?` returns a typed message. Use `bot.edit_message` with `MessageEdit` to change it. Omit a field to leave it alone. Set `embeds: .Some([])` to clear embeds. Both methods suppress mentions by default.
 
 Use `reply.decode<T>()?` for a JSON response from `bot.request`. The type must implement `std.Json`. For example, `bot.gateway()?` returns a `Gateway` with the recommended shard count and session limits.
 

@@ -1,0 +1,9 @@
+namespace discordblood
+
+test "embeds omit empty fields and keep explicit black and inline fields" {
+    let embed = Embed { color: .Some(0), fields: [EmbedField { name: "One", value: "Two", inline_field: true }] }
+    let text = std.json.encode(embed)
+    assert text == r#"{"color":0,"fields":[{"name":"One","value":"Two","inline":true}]}"#
+    let msg = std.json.decode<Message>(r#"{"id":"7","channel_id":"4","embeds":[{"type":"future","title":"One","new":true}]}"#)?
+    assert msg.embeds[0].title == "One"
+}
