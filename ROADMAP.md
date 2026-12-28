@@ -203,7 +203,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Read and update application role connection metadata
 - [x] Read, update and delete the authorized user's role connection
 - [x] Look up and unlink application identities, preserving escaped external IDs
-- [ ] Read and update identity profiles without replacing omitted data
+- [x] Read and update identity profiles without replacing omitted data
 
 ### Social SDK
 
