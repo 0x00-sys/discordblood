@@ -74,7 +74,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Preserve string and integer nonces on incoming messages
 - [ ] Read embed media details, including audio, video and dimensions
 - [x] Read server incident timestamps for raids, DM spam and restrictions
-- [ ] Read unusual DM activity expiry without rejecting members on malformed dates
+- [x] Read unusual DM activity expiry without rejecting members on malformed dates
 - [x] Read forum tags, layout and default reactions from channels
 - [ ] Decode rich presence activities with timestamps, assets and application IDs
 - [ ] Build avatar URLs with server, user and default avatar fallbacks

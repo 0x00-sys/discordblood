@@ -16,6 +16,14 @@ pub struct Member {
     pub pending: bool = false,
     pub permissions: Option<str> = .None,
     pub communication_disabled_until: Option<str> = .None,
+    @std.Json(rename: "unusual_dm_activity_until", raw: true, omit_empty: true)
+    pub raw_unusual_dm_activity_until: str = "",
+}
+
+/// Returns None if this undocumented field is absent or malformed.
+pub fn Member.unusual_dm_activity_until(member: Member) -> Option<std.time.Timestamp> {
+    let .Ok(text) = try std.json.decode<str>(member.raw_unusual_dm_activity_until) else { return .None }
+    (try std.time.parse_rfc3339(text)).ok()
 }
 
 pub fn Member.display_name(member: Member) -> str {
