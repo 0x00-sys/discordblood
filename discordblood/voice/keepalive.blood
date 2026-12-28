@@ -61,3 +61,35 @@ pub fn VoiceKeepalive.tick(mut k: VoiceKeepalive, s: VoiceKeepaliveSocket, now: 
     if (try std.sys.Net.send(s.socket, packet)).is_err() { return keepalive_write_failed(mut k, s) }
     .None
 }
+
+/// Holds the socket identity without keeping the connection borrowed between driver calls.
+pub struct VoiceDriverTimer {
+    priv session: VoiceSession,
+    priv timer: VoiceKeepalive,
+}
+
+pub fn VoiceConnection.driver_timer<D: ?Discard, B: ?Discard + VoiceTransportBackend>(
+    c: VoiceConnection<D, B>) -> VoiceDriverTimer needs { std.sys.Clock } {
+    let timer = VoiceKeepalive.new()
+    let _ = timer.opened(c.socket, std.sys.Clock.now())
+    VoiceDriverTimer { session: c.session(), timer }
+}
+
+priv fn driver_socket(t: VoiceDriverTimer, session: VoiceSession, socket: view std.os.Fd)
+    -> VoiceKeepaliveSocket from { socket } fails { Error } {
+    if session != t.session || t.timer.fd != socket.borrow().raw_fd() {
+        fail Error { reason: "voice keepalive belongs to another connection" }
+    }
+    VoiceKeepaliveSocket { socket, generation: t.timer.generation }
+}
+
+/// Return the next wake time. On write failure retry a full rejoin queue before closing.
+pub fn VoiceDriverTimer.tick<D: ?Discard, B: ?Discard + VoiceTransportBackend>(
+    mut t: VoiceDriverTimer, mut c: VoiceConnection<D, B>, b: Bot) -> u64
+    needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let socket = driver_socket(t, c.session(), c.socket)?
+    let _ = t.timer.tick(socket, std.sys.Clock.now())
+    if t.timer.wake_at() is .Some(wake) { return wake }
+    let _ = c.request_udp_rejoin(b, t.timer, socket)?
+    fail Error { reason: "voice UDP keepalive failed" }
+}

@@ -5,7 +5,7 @@ pub linear struct Voice {
     priv connection: discordblood.VoiceConnection<DaveState, SodiumTransport>,
     priv sender: discordblood.VoiceOpusSender,
     priv receiver: discordblood.VoiceOpusReceiver,
-    priv timer: discordblood.VoiceKeepalive,
+    priv timer: discordblood.VoiceDriverTimer,
 }
 
 /// Call on both voice updates. None means the matching pair has not arrived.
@@ -37,16 +37,17 @@ priv fn connected(move connection: discordblood.VoiceConnection<DaveState, Sodiu
     errdefer connection.close()
     let .Some(handle) = owner else { fail discordblood.Error { reason: "missing DAVE session" } }
     let sender = discordblood.VoiceOpusSender.new(connection.ssrc, flags)?
+    let timer = connection.driver_timer()
     Voice { owner: handle, connection: move connection, sender,
-        receiver: discordblood.VoiceOpusReceiver.new(), timer: discordblood.VoiceKeepalive.new() }
+        receiver: discordblood.VoiceOpusReceiver.new(), timer }
 }
 
-/// Keep session while disconnected. True means a fresh connection is ready for start.
+/// Keep session while disconnected. True means a fresh connection is ready.
 pub fn replace(mut session: discordblood.VoiceSession, bot: discordblood.Bot, mut live: Option<Voice>,
     moves_only: bool, deadline: u64, on_speaking: discordblood.VoiceSpeakingUpdate -> (),
     sinks: discordblood.VoiceSinks = discordblood.VoiceSinks.new(), flags: u32 = discordblood.SPEAKING_MICROPHONE)
     -> bool needs { discordblood.Io, NativeVoice } fails { discordblood.Error } {
-    let previous: Option<(DaveHandle, discordblood.VoiceOpusSender, discordblood.VoiceOpusReceiver, discordblood.VoiceKeepalive)> = .None
+    let previous: Option<(DaveHandle, discordblood.VoiceOpusSender, discordblood.VoiceOpusReceiver, discordblood.VoiceDriverTimer)> = .None
     let current: Option<discordblood.VoiceConnection<DaveState, SodiumTransport>> = if live.take() is .Some(old) {
         let Voice { connection, owner, sender, receiver, timer } = move old
         previous = .Some((owner, move sender, move receiver, timer))
@@ -84,11 +85,6 @@ pub fn Voice.close(move v: Voice) needs { discordblood.Io, NativeVoice } {
     NativeVoice.destroy(owner)
 }
 
-/// Keep this socket through resumes. Call once after join.
-pub fn Voice.start(mut v: Voice) -> discordblood.VoiceKeepaliveSocket from { v } needs { std.sys.Clock } {
-    v.timer.opened(v.connection.socket, std.sys.Clock.now())
-}
-
 pub fn Voice.ready(v: Voice) -> bool { v.connection.gateway.dave_ready() && v.connection.transport.ready() }
 
 pub fn Voice.session(v: Voice) -> discordblood.VoiceSession { v.connection.session() }
@@ -110,22 +106,18 @@ pub fn Voice.media_sink_wants(mut v: Voice, wants: discordblood.VoiceMediaSinkWa
     v.connection.gateway.media_sink_wants(wants)?
 }
 
-pub fn Voice.resume(mut v: Voice, reconnect: discordblood.VoiceReconnect, socket: discordblood.VoiceKeepaliveSocket,
+pub fn Voice.resume(mut v: Voice, reconnect: discordblood.VoiceReconnect,
     replay: (http.WsMessage, Option<discordblood.VoiceSpeakingUpdate>) -> ())
     needs { discordblood.Io, NativeVoice } fails { discordblood.Error } {
-    reconnect.resume_with_driver(mut v.connection, mut v.timer, socket, replay,
+    reconnect.resume_driver_stream(mut v.connection, mut v.timer, replay,
         { mut b, action => drive(mut b, action) })?
 }
 
 /// Poll through the next keepalive or deadline. A UDP failure requests a fresh join.
-pub fn Voice.next(mut v: Voice, bot: discordblood.Bot, socket: discordblood.VoiceKeepaliveSocket, deadline: u64)
+pub fn Voice.next(mut v: Voice, bot: discordblood.Bot, deadline: u64)
     -> Option<(http.WsMessage, Option<discordblood.VoiceSpeakingUpdate>)>
     needs { discordblood.Io, NativeVoice } fails { discordblood.Error } {
-    if v.timer.tick(socket, std.sys.Clock.now()).is_some() || v.timer.wake_at().is_none() {
-        let _ = v.connection.request_udp_rejoin(bot, v.timer, socket)?
-        fail discordblood.Error { reason: "voice UDP keepalive failed" }
-    }
-    let wake = std.num.min(deadline, v.timer.wake_at() ?? deadline)
+    let wake = std.num.min(deadline, v.timer.tick(mut v.connection, bot)?)
     v.connection.gateway.next_driven_event(mut v.connection.speakers, wake,
         { mut b, action => drive(mut b, action) })?
 }

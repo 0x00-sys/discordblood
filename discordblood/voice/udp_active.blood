@@ -14,6 +14,14 @@ pub fn VoiceReconnect.resume_with_driver<D: ?Discard + std.Storable, B: ?Discard
     driven_resume(r, mut c, mut k, s, replay, drive, { url => dial_reconnect(r, url) })?
 }
 
+pub fn VoiceReconnect.resume_driver_stream<D: ?Discard + std.Storable, B: ?Discard + VoiceTransportBackend>(
+    r: VoiceReconnect, mut c: VoiceConnection<D, B>, mut t: VoiceDriverTimer,
+    replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> (), drive: |mut D, VoiceDaveAction| -> VoiceDaveResult from {})
+    needs { Io } fails { Error } {
+    let socket = driver_socket(t, c.session(), c.socket)?
+    r.resume_with_driver(mut c, mut t.timer, socket, replay, drive)?
+}
+
 priv fn resume_udp_voice<D: ?Discard + std.Storable + VoiceDaveBackend + VoiceDaveParticipants, B: ?Discard + VoiceTransportBackend>(
     r: VoiceReconnect, mut c: VoiceConnection<D, B>, mut k: VoiceKeepalive, s: VoiceKeepaliveSocket,
     replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> (), dial: str -> Result<http.WsConn, Error>)
