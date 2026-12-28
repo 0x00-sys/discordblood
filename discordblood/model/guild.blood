@@ -19,6 +19,7 @@ pub struct Guild {
     pub soundboard_sounds: Vec<SoundboardSound> = [],
     pub stage_instances: Vec<StageInstance> = [],
     pub guild_scheduled_events: Vec<ScheduledEvent> = [],
+    @std.Json(omit_empty) pub voice_states: Vec<UserVoiceState> = [],
     pub members: Vec<Member> = [],
     pub channels: Vec<Channel> = [],
     pub threads: Vec<Channel> = [],
