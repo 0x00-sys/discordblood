@@ -1,0 +1,45 @@
+namespace discordblood
+
+test "presence waits for an update and applies it to each new connection" {
+    let b = Bot.new("test", Options { intents: 0 })
+    defer b.close()
+    let w = PresenceWindow {}
+    assert next_presence(b, mut w, 0).is_none()
+    b.set_presence(Presence {})?
+    let expected = r#"{"op":3,"d":{"status":"online","activities":[],"since":null,"afk":false}}"#
+    assert next_presence(b, mut w, 0) == .Some(expected.clone())
+    b.set_presence(Presence {})?
+    assert next_presence(b, mut w, 0).is_none()
+    let other = PresenceWindow {}
+    assert next_presence(b, mut other, 0) == .Some(expected)
+}
+
+test "presence sends only the latest activity after five updates in twenty seconds" {
+    let b = Bot.new("test", Options { intents: 0 })
+    defer b.close()
+    let w = PresenceWindow {}
+    for i in 0..5 {
+        b.set_presence(Presence { since: .Some(i), status: "idle" })?
+        assert next_presence(b, mut w, i * SECOND).is_some()
+    }
+    b.set_presence(Presence { status: "dnd" })?
+    assert next_presence(b, mut w, 20 * SECOND - 1).is_none()
+    let a = Activity { kind: ACTIVITY_CUSTOM, name: "Custom Status", state: .Some("a\"b") }
+    b.set_presence(Presence { activities: [a], status: "idle", since: .Some(32), afk: true })?
+    assert next_presence(b, mut w, 20 * SECOND) == .Some(r#"{"op":3,"d":{"status":"idle","activities":[{"name":"Custom Status","type":4,"state":"a\"b"}],"since":32,"afk":true}}"#)
+    b.set_presence(Presence {})?
+    assert next_presence(b, mut w, 21 * SECOND - 1).is_none()
+    assert next_presence(b, mut w, 21 * SECOND).is_some()
+}
+
+test "invalid presence never replaces a pending update" {
+    let b = Bot.new("test", Options { intents: 0 })
+    defer b.close()
+    b.set_presence(Presence {})?
+    let big = ""
+    for _ in 0..2050 { big.push("é") }
+    assert (try b.set_presence(Presence { activities: [Activity { name: big }] })).is_err()
+    assert (try b.set_presence(Presence { status: "busy" })).is_err()
+    assert (try b.set_presence(Presence { activities: [Activity { name: "game", kind: 6 }] })).is_err()
+    assert b.presence_version.load(.Acquire) == 1
+}
