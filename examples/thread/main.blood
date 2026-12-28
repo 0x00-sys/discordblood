@@ -1,0 +1,35 @@
+namespace thread
+
+pub fn main() -> u8 { provide { http.Client.Host } { run() } }
+
+fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
+    let token = std.sys.Env.var("DISCORD_TOKEN") ?? ""
+    if token.is_empty() { std.sys.Stdio.eprintln("Set DISCORD_TOKEN."); return 1 }
+    let options = discordblood.Options {
+        intents: discordblood.INTENT_GUILDS | discordblood.INTENT_GUILD_MESSAGES | discordblood.INTENT_MESSAGE_CONTENT,
+        workers: 4, ordered: true, cache_limit: 256,
+    }
+    let bot = discordblood.Bot.new(token, options)
+    defer bot.close()
+    try {
+        bot.run { event => answer(bot, event) }?
+        0
+    } catch { e => { std.sys.Stdio.eprintln(e.reason); 1 } }
+}
+
+fn answer(bot: discordblood.Bot, event: discordblood.Event) needs { discordblood.Io, std.sys.Stdio } {
+    try {
+        let .Some(m) = event.message_create()? else { return }
+        if m.guild_id.is_none() || m.kind != 0 || m.webhook_id.is_some() || m.content != "!ping" { return }
+        let .Some(author) = m.author else { return }
+        if author.bot || author.system { return }
+        let channel = bot.cached_channel(m.channel_id) ?? bot.channel(m.channel_id)?
+        if channel.kind < 10 || channel.kind > 12 { return }
+        let _ = bot.create_message(m.channel_id, discordblood.MessageSend {
+            content: "pong",
+            message_reference: .Some(discordblood.MessageReference {
+                message_id: .Some(m.id), channel_id: .Some(m.channel_id), guild_id: m.guild_id,
+            }),
+        })?
+    } catch { e => std.sys.Stdio.eprintln(e.reason) }
+}

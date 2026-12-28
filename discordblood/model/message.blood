@@ -7,6 +7,9 @@ pub struct Message {
     pub kind: u64 = 0,
     pub author: Option<User> = .None,
     pub member: Option<Member> = .None,
+    pub interaction_metadata: Option<MessageInteractionMetadata> = .None,
+    pub interaction: Option<MessageInteraction> = .None,
+    pub resolved: Option<InteractionResolved> = .None,
     pub content: str = "",
     pub timestamp: str = "",
     pub edited_timestamp: Option<str> = .None,
@@ -38,6 +41,9 @@ priv struct MessagePayload {
     @std.Json(rename: "type") kind: u64 = 0,
     author: Option<User> = .None,
     member: Option<Member> = .None,
+    @std.Json(omit_empty) interaction_metadata: Option<MessageInteractionMetadata> = .None,
+    @std.Json(omit_empty) interaction: Option<MessageInteraction> = .None,
+    @std.Json(omit_empty) resolved: Option<InteractionResolved> = .None,
     content: str = "",
     timestamp: str = "",
     edited_timestamp: Option<str> = .None,
@@ -63,12 +69,14 @@ priv struct MessagePayload {
 impl std.Json for Message {
     fn to_json(message: Self, mut out: [u8], mut at: u64) {
         let Message {
+            interaction_metadata, interaction, resolved,
             id, channel_id, guild_id, kind, author, member, content, timestamp, edited_timestamp, tts,
             mention_everyone, mentions, mention_roles, attachments, nonce, pinned, flags, webhook_id,
             application_id, message_reference, referenced_message, message_snapshots, components, embeds, poll,
             shared_client_theme,
         } = message.clone()
         std.Json.to_json(MessagePayload {
+            interaction_metadata, interaction, resolved,
             id, channel_id, guild_id, kind, author, member, content, timestamp, edited_timestamp, tts,
             mention_everyone, mentions, mention_roles, attachments, nonce, pinned, flags, webhook_id,
             application_id, message_reference, referenced_message, message_snapshots, components, embeds, poll,
@@ -85,17 +93,23 @@ impl std.Json for Message {
         if depth >= 8 { fail std.json.Bad { at, expected: "message at JSON depth below 8", found: .Open } }
         let data: MessagePayload = std.Json.from_json_at(bytes, mut at, depth)?
         let MessagePayload {
+            interaction_metadata, interaction, resolved,
             id, channel_id, guild_id, kind, author, member, content, timestamp, edited_timestamp, tts,
             mention_everyone, mentions, mention_roles, attachments, nonce, pinned, flags, webhook_id,
             application_id, message_reference, referenced_message, message_snapshots, components, embeds, poll,
             shared_client_theme,
         } = data
-        if member.take() is .Some(m) {
-            if m.user.is_none() { m.user = author.clone() }
-            if m.guild_id.is_none() { m.guild_id = guild_id }
-            member = .Some(move m)
+        link_message_member(mut member, author, guild_id)
+        if interaction.take() is .Some(i) {
+            link_message_member(mut i.member, i.user, guild_id)
+            interaction = .Some(move i)
+        }
+        if resolved.take() is .Some(r) {
+            link_message_targets(mut r.members, r.users, guild_id)
+            resolved = .Some(move r)
         }
         Message {
+            interaction_metadata, interaction, resolved,
             id, channel_id, guild_id, kind, author, member, content, timestamp, edited_timestamp, tts,
             mention_everyone, mentions, mention_roles, attachments, nonce, pinned, flags, webhook_id,
             application_id, message_reference, referenced_message, message_snapshots, components, embeds, poll,
@@ -105,6 +119,14 @@ impl std.Json for Message {
 
     fn absent() -> Self fails { std.json.Bad } {
         fail std.json.Bad { at: 0, expected: "message", found: .Missing }
+    }
+}
+
+priv fn link_message_member(mut member: Option<Member>, user: Option<User>, guild_id: Option<Id>) {
+    if member.take() is .Some(m) {
+        if m.user.is_none() { m.user = user.clone() }
+        if m.guild_id.is_none() { m.guild_id = guild_id }
+        member = .Some(move m)
     }
 }
 

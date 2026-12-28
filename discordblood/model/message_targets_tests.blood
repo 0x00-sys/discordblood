@@ -1,0 +1,104 @@
+namespace discordblood
+
+test "message command metadata keeps the invoker, installation owners and targets separate" {
+    let event = Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{
+        "id":1,"channel_id":2,"author":{"id":3},
+        "interaction_metadata":{
+            "id":"4","type":2,"user":{"id":5},"authorizing_integration_owners":{"0":"0","1":"6","99":"7"},
+            "target_user":{"id":"8","username":"Alice"},"original_response_message_id":"9"
+        }
+    }"# }
+    let message = event.message_create()?.get()?
+    let metadata = message.interaction_metadata.take().get()?
+    assert metadata.id.value == 4 && metadata.kind == 2 && metadata.user is .Some(user) && user.id.value == 5
+    assert metadata.authorizing_integration_owners.get("0")?.value == 0
+    assert metadata.authorizing_integration_owners.get("1")?.value == 6
+    assert metadata.authorizing_integration_owners.get("99")?.value == 7
+    assert metadata.target_user is .Some(target) && target.username == "Alice" && metadata.target_message_id.is_none()
+    assert metadata.original_response_message_id == .Some(Id { value: 9 })
+    assert metadata.triggering_interaction_metadata()?.is_none()
+}
+
+test "modal messages keep the triggering component and message command targets through encoding" {
+    let reply = Reply { status: 200, body: r#"[
+        {"id":1,"channel_id":2,"interaction_metadata":{"id":3,"type":5,
+            "triggering_interaction_metadata":{"id":4,"type":3,"interacted_message_id":"5","future":true}}},
+        {"id":6,"channel_id":2,"interaction_metadata":{"id":7,"type":2,"target_message_id":"8"},
+            "referenced_message":{"id":8,"channel_id":2,"content":"target"}}
+    ]"# }
+    let messages = std.json.decode<Vec<Message>>(std.json.encode(reply.decode<Vec<Message>>()?))?
+    let .Some(modal) = messages[0].interaction_metadata else { assert false; return }
+    let trigger = modal.triggering_interaction_metadata()?.get()?
+    assert modal.kind == 5 && trigger.id.value == 4 && trigger.kind == 3
+    assert trigger.interacted_message_id.get()?.value == 5 && trigger.target_user.is_none()
+    assert modal.raw_triggering_interaction_metadata.contains("\"future\":true")
+    let .Some(command) = messages[1].interaction_metadata else { assert false; return }
+    assert command.target_message_id == .Some(Id { value: 8 }) && command.target_user.is_none()
+    assert messages[1].referenced_message is .Set(target) && command.target_message_id == .Some(target.id)
+}
+
+test "resolved message members use the matching user and keep explicit member fields" {
+    let message = std.json.decode<Message>(r#"{
+        "id":1,"channel_id":2,"guild_id":"3","author":{"id":4},
+        "resolved":{
+            "users":{"5":{"id":5,"username":"Alice"},"6":{"id":6}},
+            "members":{"5":{"roles":["7"]},"6":{"user":{"id":8},"guild_id":9},"10":{}},
+            "roles":{"7":{"id":7,"name":"staff"}},
+            "channels":{"11":{"id":11,"type":999,"permissions":"2","app_permissions":"4"}},
+            "attachments":{"12":{"id":12,"filename":"file.txt"}},
+            "messages":{"13":{"id":13,"channel_id":2,"content":"resolved"}}
+        }
+    }"#)?
+    let decoded = std.json.decode<Message>(std.json.encode(message))?
+    let resolved = decoded.resolved.take().get()?
+    let member = resolved.members.get("5")?
+    assert member.guild_id == message.guild_id && member.display_name() == "Alice"
+    assert member.user.get()?.id == resolved.users.get("5")?.id
+    let explicit = resolved.members.get("6")?
+    assert explicit.user.get()?.id.value == 8 && explicit.guild_id.get()?.value == 9
+    assert resolved.members.get("10")?.user.is_none()
+    assert member.roles[0] == resolved.roles.get("7")?.id
+    let channel = resolved.channels.get("11")?
+    assert channel.kind == 999 && channel.permissions == .Some("2") && channel.app_permissions == .Some("4")
+    assert resolved.attachments.get("12")?.filename == "file.txt"
+    assert resolved.messages.get("13")?.content == "resolved"
+}
+
+test "legacy interaction members link to the invoker independently of the message author" {
+    let message = std.json.decode<Message>(r#"{
+        "id":1,"channel_id":2,"guild_id":3,"author":{"id":4},"member":{},
+        "interaction":{"id":5,"type":2,"name":"who","user":{"id":6},"member":{"nick":"Ali"}},
+        "interaction_metadata":{"id":5,"type":999,"future":true}
+    }"#)?
+    let decoded = std.json.decode<Message>(std.json.encode(message))?
+    assert decoded.member.get()?.user.get()?.id.value == 4
+    assert decoded.interaction_metadata.get()?.kind == 999
+    let legacy = decoded.interaction.take().get()?
+    assert legacy.id.value == 5 && legacy.kind == 2 && legacy.name == "who"
+    let member = legacy.member.take().get()?
+    assert member.user is .Some(user) && user.id.value == 6 && member.guild_id == decoded.guild_id
+    assert member.display_name() == "Ali"
+}
+
+test "absent and null message targets stay absent" {
+    for json in [
+        r#"{"id":1,"channel_id":2}"#,
+        r#"{"id":1,"channel_id":2,"interaction_metadata":null,"interaction":null,"resolved":null}"#,
+    ] {
+        let message = std.json.decode<Message>(json)?
+        assert message.interaction_metadata.is_none() && message.interaction.is_none() && message.resolved.is_none()
+        let encoded = std.json.encode(message)
+        assert !encoded.contains("\"interaction") && !encoded.contains("\"resolved\"")
+    }
+}
+
+test "message targets bound recursive decoding and report unreadable modal triggers on demand" {
+    let message = std.json.decode<Message>(r#"{
+        "id":1,"channel_id":2,"interaction_metadata":{"id":3,"type":5,"triggering_interaction_metadata":{}}
+    }"#)?
+    let metadata = message.interaction_metadata.take().get()?
+    assert (try metadata.triggering_interaction_metadata()).is_err()
+    let json = r#"{"id":1,"channel_id":2}"#
+    for _ in 0..3 { json = "{\"id\":1,\"channel_id\":2,\"resolved\":{\"messages\":{\"1\":$json}}}" }
+    assert (try std.json.decode<Message>(json)).is_err()
+}

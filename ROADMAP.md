@@ -36,7 +36,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Keep one-shot handlers safe under concurrent dispatch
 - [x] Decode RATE_LIMITED with the opcode, retry delay and request metadata
 - [x] Request channel info and decode CHANNEL_INFO
-- [ ] Request soundboard sounds and decode SOUNDBOARD_SOUNDS
+- [x] Request soundboard sounds and decode SOUNDBOARD_SOUNDS
 
 ### Events and cache
 
@@ -71,7 +71,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Link message members to their authors and server
 - [ ] Recover missing server IDs on message events from cached channels
 - [x] Read reply targets and forwarded message snapshots
-- [ ] Read message interaction metadata and resolved command targets
+- [x] Read message interaction metadata and resolved command targets
 - [x] Preserve string and integer nonces on incoming messages
 - [x] Read embed media details, including audio, video and dimensions
 - [x] Read nested components in link previews without sending them back
@@ -90,7 +90,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Verify incoming HTTP interaction signatures before decoding the body
 - [x] Expose typed entitlements on interactions
 - [x] Show how to answer a server message by DM
-- [ ] Show how to handle concurrent messages in a thread
+- [x] Show how to handle concurrent messages in a thread
 - [x] Show autocomplete for the focused command option
 - [x] Show how to read a context menu's target message
 

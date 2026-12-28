@@ -1,0 +1,61 @@
+namespace thread
+
+test "concurrent pings in one thread each get a reply to the right message" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(.empty()) } {
+        let bot = discordblood.Bot.new("test", discordblood.Options { intents: 0 })
+        defer bot.close()
+        http.ClientStubCtrl.on_get("/api/v10/channels/2", 200, r#"{"id":"2","type":11,"parent_id":"7"}"#)
+        http.ClientStubCtrl.on_post("/api/v10/channels/2/messages", 200, r#"{"id":"6","channel_id":"2"}"#)
+        scope {
+            let first = fork {
+                answer(bot, discordblood.Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{
+                    "id":"1","channel_id":"2","guild_id":"3","author":{"id":"4"},"content":"!ping"
+                }"# })
+            }
+            answer(bot, discordblood.Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{
+                "id":"5","channel_id":"2","guild_id":"3","author":{"id":"8"},"content":"!ping"
+            }"# })
+            first.join_ok()
+        }
+        let targets: Vec<u64> = []
+        for request in http.ClientStubCtrl.requests() {
+            if request.method == .Get { continue }
+            assert request.method == .Post && request.url == "https://discord.com/api/v10/channels/2/messages"
+            let .Json { data } = request.body else { assert false; return }
+            let reply = std.json.decode<discordblood.MessageSend>(data)?
+            assert reply.content == "pong" && !reply.allowed_mentions.replied_user
+            let .Some(reference) = reply.message_reference else { assert false; return }
+            let .Some(id) = reference.message_id else { assert false; return }
+            targets.push(id.value)
+        }
+        targets.sort()
+        assert targets == [1, 5]
+    }
+}
+
+test "only a human ping in a server thread gets a reply" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(.empty()) } {
+        let bot = discordblood.Bot.new("test", discordblood.Options { intents: 0 })
+        defer bot.close()
+        let ignored = [
+            r#"{"id":"1","channel_id":"2","author":{"id":"4"},"content":"!ping"}"#,
+            r#"{"id":"1","channel_id":"2","guild_id":"3","content":"!ping"}"#,
+            r#"{"id":"1","channel_id":"2","guild_id":"3","author":{"id":"4","bot":true},"content":"!ping"}"#,
+            r#"{"id":"1","channel_id":"2","guild_id":"3","author":{"id":"4","system":true},"content":"!ping"}"#,
+            r#"{"id":"1","channel_id":"2","guild_id":"3","author":{"id":"4"},"webhook_id":"7","content":"!ping"}"#,
+            r#"{"id":"1","channel_id":"2","guild_id":"3","author":{"id":"4"},"type":21,"content":"!ping"}"#,
+            r#"{"id":"1","channel_id":"2","guild_id":"3","author":{"id":"4"},"content":"!ping now"}"#,
+        ]
+        for json in ignored { answer(bot, discordblood.Event { shard: 0, name: "MESSAGE_CREATE", json: json.clone() }) }
+        let event = discordblood.Event { shard: 0, name: "MESSAGE_UPDATE", json: r#"{
+            "id":"1","channel_id":"2","guild_id":"3","author":{"id":"4"},"content":"!ping"
+        }"# }
+        answer(bot, event)
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_get("/api/v10/channels/2", 200, r#"{"id":"2","type":0}"#)
+        event.name = "MESSAGE_CREATE"
+        answer(bot, event)
+        assert http.ClientStubCtrl.request_count() == 1
+        assert http.ClientStubCtrl.requests()[0].method == .Get
+    }
+}
