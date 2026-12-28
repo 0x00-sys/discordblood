@@ -2,13 +2,28 @@ namespace discordblood
 
 pub trait VoiceDaveBackend {
     fn max_protocol_version(backend: Self) -> u16
+    /// Start a fresh group attempt and return a single-use MLS key package without the opcode.
+    fn key_package(mut backend: Self, protocol_version: u16) -> Option<Vec<u8>>
+    fn external_sender(mut backend: Self, sender: [u8]) -> bool
+    /// Includes the append or revoke byte. Return the commit and optional welcome together.
+    fn proposals(mut backend: Self, proposals: [u8]) -> VoiceDaveCommit
+    fn announce_commit(mut backend: Self, transition_id: u16, commit: [u8]) -> bool
+    fn welcome(mut backend: Self, transition_id: u16, welcome: [u8]) -> bool
     fn close(move backend: Self)
+}
+
+pub enum VoiceDaveCommit {
+    Nothing,
+    CommitWelcome(Vec<u8>),
+    Failed,
 }
 
 pub linear struct VoiceDaveGateway<B> {
     gateway: VoiceGateway,
     backend: B,
     version: u16,
+    described: bool = false,
+    failed: bool = false,
 }
 
 /// The factory receives the local user and channel IDs. None cancels the connection before Identify.
@@ -32,9 +47,17 @@ priv fn open_dave_gateway<B: ?Discard + VoiceDaveBackend>(c: VoiceCredentials, c
 
 pub fn VoiceDaveGateway.max_dave_version<B: ?Discard>(g: VoiceDaveGateway<B>) -> u16 { g.version }
 
-pub fn VoiceDaveGateway.next_message<B: ?Discard>(mut g: VoiceDaveGateway<B>, deadline: u64) -> Option<http.WsMessage>
-    needs { Io } fails { Error } {
-    g.gateway.next_message(deadline)?
+/// Returns the original message after MLS processing. Close the session on MLS failure.
+pub fn VoiceDaveGateway.next_message<B: ?Discard + VoiceDaveBackend>(mut g: VoiceDaveGateway<B>,
+    deadline: u64) -> Option<http.WsMessage> needs { Io } fails { Error } {
+    if g.failed { fail Error { reason: "DAVE session failed" } }
+    let .Some(message) = g.gateway.next_message(deadline)? else { return .None }
+    errdefer { g.failed = true }
+    let response = receive_mls(mut g.backend, g.version, mut g.described, message)?
+    if response is .Some(reply) {
+        send_mls(mut g.gateway, reply.view_of())?
+    }
+    .Some(move message)
 }
 
 pub fn VoiceDaveGateway.media_sinks<B: ?Discard>(g: VoiceDaveGateway<B>) -> VoiceSinks { g.gateway.media_sinks() }

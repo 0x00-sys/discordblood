@@ -1,0 +1,124 @@
+namespace discordblood
+
+test "voice DAVE exchanges binary MLS messages and returns each original gateway message" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let messages: Vec<http.WsMessage> = [
+            .Binary([0, 1, 25, 255, 0]),
+            .Text(voice_description(VOICE_XCHACHA)),
+            .Binary([0, 2, 27, 0, 2, 255, 1]),
+            .Binary([0, 3, 27, 1, 1, 9]),
+            .Binary([0, 4, 29, 0, 0, 8, 0]),
+            .Text(r#"{"op":24,"d":{"epoch":1,"protocol_version":2}}"#),
+            .Binary([0, 5, 30, 171, 205, 0, 254]),
+            .Binary([128, 6, 255, 9]),
+            .Text(VOICE_HELLO),
+        ]
+        let frames = std.bytes.Bytes.new()
+        for message in messages {
+            match message {
+                .Text(text) => http.ws_encode_frame_into(mut frames, true, 1, text, .None),
+                .Binary(bytes) => http.ws_encode_frame_into(mut frames, true, 2, bytes, .None),
+            }
+        }
+        let (conn, peer) = fake_voice_gateway(deadline, frames)?
+        defer peer.close_before(deadline)
+        let c = dave_credentials()
+        let gateway = identify_voice(move conn, c.guild_id, c.user_id, c.session_id, c.token, VoiceSinks.new(), 2)?
+        let backend = TestDave { version: 2, closed: std.sync.Shared.new_mutex<Vec<u16>>([]) }
+        let g = VoiceDaveGateway { gateway, backend, version: 2 }
+        defer g.close()
+        assert g.next_message(0)?.is_none()
+        for message in messages { assert g.next_message(deadline)? == .Some(message.clone()) }
+        assert g.backend.versions == [1, 2]
+        assert g.backend.senders == [[255, 0]]
+        assert g.backend.proposals_seen == [[0, 2, 255, 1], [1, 1, 9]]
+        assert g.backend.commits == [(0, [8, 0])]
+        assert g.backend.welcomes == [(0xabcd, [0, 254])]
+        while peer.read_line_str(4096, deadline)? is .Some(line) && !line.is_empty() {}
+        let rx = std.bytes.Bytes.new()
+        for i in 0..5 {
+            loop {
+                match http.ws_decode_frame(rx, 4096) {
+                    .Incomplete => assert peer.read(mut rx, 4096, deadline)? > 0,
+                    .Frame { frame, consumed } => {
+                        assert frame.fin && frame.masked
+                        match i {
+                            0 => assert frame.opcode == 1 && std.json.Cursor.new(frame.payload).field("op")?.as_u64()? == 0,
+                            1 | 3 => assert frame.opcode == 2 && frame.payload == [26, 0, 255, 1],
+                            2 => assert frame.opcode == 2 && frame.payload == [28, 254, 0, 9],
+                            _ => assert frame.opcode == 1 && std.text.from_utf8(frame.payload)? == r#"{"op":3,"d":{"t":1,"seq_ack":32774}}"#,
+                        }
+                        rx.consume(consumed)
+                        break
+                    },
+                    _ => { assert false; return },
+                }
+            }
+        }
+        g.backend.reject = true
+        let rejected = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut rejected, true, 2, b"\x00\x07\x19private", .None)
+        peer.write_all(rejected, deadline)?
+        let .Err(e) = try g.next_message(deadline) else { assert false; return }
+        assert e.reason == "DAVE backend rejected MLS message"
+        let .Err(again) = try g.next_message(0) else { assert false; return }
+        assert again.reason == "DAVE session failed"
+        let goodbye = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
+        peer.write_all(goodbye, deadline)?
+    }
+}
+
+test "voice DAVE skips unrelated messages and rejects malformed MLS before backend calls" {
+    let backend = TestDave { version: 1, closed: std.sync.Shared.new_mutex<Vec<u16>>([]) }
+    defer VoiceDaveBackend.close(move backend)
+    let described = false
+    let unrelated: Vec<http.WsMessage> = [
+        .Binary([0, 1, 99]), .Text(r#"{"op":99}"#),
+        .Text(r#"{"op":24,"d":{"epoch":2,"protocol_version":1}}"#),
+        .Text(voice_description(VOICE_AES, VOICE_TEST_KEY, 0)),
+    ]
+    for message in unrelated { assert receive_mls(mut backend, 1, mut described, message)?.is_none() }
+    assert (try receive_mls(mut backend, 1, mut described, .Text(voice_description(VOICE_AES)))).is_err()
+    described = false
+    let invalid: Vec<http.WsMessage> = [
+        .Text(voice_description(VOICE_AES, VOICE_TEST_KEY, 2)),
+        .Text(voice_description(VOICE_AES, "[1]")),
+        .Text(r#"{"op":24,"d":{"epoch":1,"protocol_version":2}}"#),
+        .Text(r#"{"op":24,"d":{"epoch":1,"protocol_version":0}}"#),
+        .Text(r#"{"op":24,"d":{"epoch":1}}"#),
+        .Binary([0, 1, 25]), .Binary([0, 2, 27, 0, 2, 9]), .Binary([0, 3, 29, 0, 7]),
+        .Binary([0, 4, 30, 1]), .Binary([0, 5, 26, 9]), .Binary([0, 6, 28, 9]),
+    ]
+    for message in invalid {
+        described = false
+        assert (try receive_mls(mut backend, 1, mut described, message)).is_err()
+    }
+    assert backend.versions.is_empty() && backend.senders.is_empty() && backend.proposals_seen.is_empty()
+    assert backend.commits.is_empty() && backend.welcomes.is_empty()
+}
+
+test "voice DAVE rejects empty replies and hides MLS backend failure details" {
+    let backend = TestDave { version: 1, closed: std.sync.Shared.new_mutex<Vec<u16>>([]), reject: true }
+    defer VoiceDaveBackend.close(move backend)
+    let described = false
+    let messages: Vec<http.WsMessage> = [
+        .Binary([0, 1, 25, 7]), .Binary([0, 2, 27, 1, 1, 7]),
+        .Binary([0, 3, 29, 0, 1, 7]), .Binary([0, 4, 30, 0, 1, 7]),
+    ]
+    for message in messages {
+        let .Err(e) = try receive_mls(mut backend, 1, mut described, message) else { assert false; return }
+        assert e.reason == "DAVE backend rejected MLS message"
+    }
+    let start = http.WsMessage.Text(voice_description(VOICE_AES))
+    let .Err(e) = try receive_mls(mut backend, 1, mut described, start) else { assert false; return }
+    assert e.reason == "DAVE key package failed"
+    backend.reject = false
+    backend.empty = true
+    described = false
+    for message in [start, messages[1].clone()] {
+        let .Err(empty) = try receive_mls(mut backend, 1, mut described, message) else { assert false; return }
+        assert empty.reason == "empty DAVE MLS response"
+    }
+}
