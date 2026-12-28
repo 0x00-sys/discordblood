@@ -19,7 +19,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 ### Shards and dispatch
 
-- [ ] Run selected shards while keeping the full shard count
+- [x] Run selected shards while keeping the full shard count
 - [ ] Cancel gateway connection setup when the bot stops
 - [ ] Set the initial presence in Identify
 - [ ] Set the large server threshold in Identify
