@@ -1,0 +1,25 @@
+namespace discordblood
+
+@derive(std.Json)
+priv struct EventChannel { channel_id: Option<Id> = .None }
+
+@derive(std.Json)
+priv struct ChannelKey { id: Id }
+
+priv fn event_queue(e: Event, count: u64) -> u64 requires count > 0 {
+    if count == 1 { return 0 }
+    let id = match e.name {
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "CHANNEL_DELETE" |
+        "THREAD_CREATE" | "THREAD_UPDATE" | "THREAD_DELETE" |
+        "THREAD_MEMBER_UPDATE" | "THREAD_MEMBERS_UPDATE" => {
+            let item = std.json.decode<ChannelKey>(e.json) catch { _ => return e.shard % count }
+            item.id
+        },
+        _ => {
+            let item = std.json.decode<EventChannel>(e.json) catch { _ => return e.shard % count }
+            let .Some(channel) = item.channel_id else { return e.shard % count }
+            channel
+        },
+    }
+    (id.value ^ (id.value >> 22)) % count
+}
