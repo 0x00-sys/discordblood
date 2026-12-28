@@ -50,6 +50,23 @@ priv fn select_spy(mut s: VoiceTransportSession<TransportSpy>) {
     assert !s.ready()
 }
 
+priv fn check_voice_selection(aes: bool, offered: str, expected: str) {
+    let modes = VoiceModes { xchacha20_poly1305: true, aes256_gcm: aes }
+    let s = VoiceTransportSession.new(TransportSpy { supported: modes }, 1)
+    assert s.receive(voice_ready(offered)) is .Discover { .. }
+    let selection = s.discovered(std.sys.SocketAddr.localhost(1234))
+    assert selection == .Send("{\"op\":1,\"d\":{\"protocol\":\"udp\",\"data\":{\"address\":\"127.0.0.1\",\"port\":1234,\"mode\":\"$expected\"}}}")
+    assert s.receive(voice_description(expected)) is .Described { .. }
+    assert s.backend.configured == expected && s.ready()
+    s.close()
+}
+
+test "voice session prefers AES only when both the server and backend support it" {
+    check_voice_selection(true, BOTH_MODES, VOICE_AES)
+    check_voice_selection(false, BOTH_MODES, VOICE_XCHACHA)
+    check_voice_selection(true, r#"["aead_xchacha20_poly1305_rtpsize"]"#, VOICE_XCHACHA)
+}
+
 test "voice backend requires XChaCha and checks availability again before selection and setup" {
     let absent = VoiceTransportSession.new(TransportSpy { supported: VoiceModes { aes256_gcm: true } })
     assert absent.receive(voice_ready(BOTH_MODES)) is .Rejoin { .. }
@@ -147,9 +164,15 @@ test "voice backend passes RTP header and padded nonce to the selected provider 
         assert p.ciphertext.eq(b"fixed test response")
         assert s.receive(r#"{"op":9,"d":null}"#) == .Nothing
         assert s.discovered(std.sys.SocketAddr.localhost(1234)) == .Nothing
-        assert s.seal(2, 3, b"abc").is_some()
+        let .Some(resumed) = s.seal(2, 3, b"abc") else { s.close(); assert false; return }
+        assert resumed.view_of()[12..].eq(b"fixed test response\x00\x00\x00\x01")
         nonce.put_u32_be(0, 1)
         assert s.backend.nonce.view_of().eq(nonce)
+        let .Some(packet) = VoiceRtpPacket.parse(resumed) else { s.close(); assert false; return }
+        s.backend.opened = .Some(b"abc".to_vec())
+        assert s.open(packet) == .Some(b"abc".to_vec())
+        assert s.backend.nonce.view_of().eq(nonce)
+        assert packet.header.eq(s.backend.header) && s.backend.input.view_of().eq(b"fixed test response")
         s.counter = std.u32.MAX.to_u64()
         assert s.seal(3, 4, b"abc").is_some()
         assert !s.ready() && s.seal(4, 5, b"abc").is_none()
