@@ -27,16 +27,18 @@ pub fn VoiceKeepalive.opened(mut k: VoiceKeepalive, socket: view std.os.Fd, now:
 
 pub fn VoiceKeepalive.wake_at(k: VoiceKeepalive) -> Option<u64> { k.deadline }
 
-priv fn current_keepalive(k: VoiceKeepalive, s: VoiceKeepaliveSocket) -> bool {
-    k.deadline.is_some() && k.generation == s.generation && k.fd == s.socket.borrow().raw_fd()
+priv fn same_keepalive_socket(k: VoiceKeepalive, s: VoiceKeepaliveSocket) -> bool {
+    k.generation == s.generation && k.fd == s.socket.borrow().raw_fd()
 }
 
 pub fn VoiceKeepalive.closed(mut k: VoiceKeepalive, s: VoiceKeepaliveSocket) {
-    if current_keepalive(k, s) { k.deadline = .None }
+    if !same_keepalive_socket(k, s) { return }
+    k.fd = -1
+    k.deadline = .None
 }
 
 priv fn keepalive_write_failed(mut k: VoiceKeepalive, s: VoiceKeepaliveSocket) -> Option<VoiceRecovery> {
-    if !current_keepalive(k, s) { return .None }
+    if k.deadline.is_none() || !same_keepalive_socket(k, s) { return .None }
     k.deadline = .None
     .Some(.Rejoin)
 }
@@ -54,7 +56,7 @@ priv fn keepalive_packet(mut k: VoiceKeepalive, now: u64) -> Option<std.bytes.By
 /// Call before waiting for the next gateway message. Use wake_at as the read deadline.
 pub fn VoiceKeepalive.tick(mut k: VoiceKeepalive, s: VoiceKeepaliveSocket, now: u64) -> Option<VoiceRecovery>
     needs { std.sys.Net } {
-    if !current_keepalive(k, s) { return .None }
+    if !same_keepalive_socket(k, s) { return .None }
     let .Some(packet) = keepalive_packet(mut k, now) else { return .None }
     if (try std.sys.Net.send(s.socket, packet)).is_err() { return keepalive_write_failed(mut k, s) }
     .None

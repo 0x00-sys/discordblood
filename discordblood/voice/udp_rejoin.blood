@@ -1,0 +1,22 @@
+namespace discordblood
+
+/// Call when tick reports Rejoin during a pending resume. Retry a full queue before closing the connection.
+pub fn VoiceConnection.request_udp_rejoin<D: ?Discard, B: ?Discard + VoiceTransportBackend>(
+    mut c: VoiceConnection<D, B>, b: Bot, k: VoiceKeepalive, s: VoiceKeepaliveSocket) -> bool
+    needs { std.sys.Clock } fails { Error } {
+    // Only a failed write stops the timer while keeping the socket registered.
+    if k.deadline.is_some() || !same_keepalive_socket(k, s) || k.fd != c.socket.borrow().raw_fd() { return false }
+    if c.gateway.failed { return false }
+    match c.gateway.gateway.recovery.action {
+        .Some(.Resume) | .Some(.Rejoin) => (),
+        _ => return false,
+    }
+    if std.tasks.scope_cancelled() || b.quit.is_set() {
+        c.gateway.gateway.recovery.action = .Some(.Stop)
+        fail Error { reason: "voice rejoin cancelled" }
+    }
+    c.gateway.gateway.recovery.action = .Some(.Rejoin)
+    let queued = c.gateway.request_rejoin(b)?
+    if !queued { c.gateway.gateway.recovery.action = .Some(.Stop) }
+    queued
+}
