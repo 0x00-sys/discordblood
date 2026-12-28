@@ -31,7 +31,7 @@ priv fn send_gateway(move conn: http.WsConn) -> VoiceDaveGateway<SendDaveSpy> ne
     let c = dave_credentials()
     let gateway = identify_voice(move conn, c.guild_id, c.user_id, c.session_id, c.token, VoiceSinks {}, 1)?
     let backend = SendDaveSpy { response: .Some(b"xyz12345678\x01\x0c\xfa\xfa".to_vec()) }
-    VoiceDaveGateway { gateway, backend, version: 1, described: true }
+    VoiceDaveGateway { gateway, backend, version: 1, transitions: DaveTransitions { active: .Some(1) } }
 }
 
 priv fn send_transport() -> VoiceTransportSession<TransportSpy> {
@@ -72,14 +72,13 @@ test "voice send gates both backends and paces encrypted UDP audio and silence b
         s.sequence = std.u16.MAX
         assert s.send(mut g, mut t, q, client)? == .Idle
         assert q.send([0x80, 1, 2]).is_ok()
-        g.described = false
+        g.transitions.active = .None
         assert !g.dave_ready()
         assert s.send(mut g, mut t, q, client)? == .NotReady
-        g.described = true
-        g.version = 0
+        g.transitions.active = .Some(0)
         assert !g.dave_ready()
         assert s.send(mut g, mut t, q, client)? == .NotReady
-        g.version = 1
+        g.transitions.active = .Some(1)
         g.backend.ready = false
         assert !g.dave_ready()
         assert s.send(mut g, mut t, q, client)? == .NotReady

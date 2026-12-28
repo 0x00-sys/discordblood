@@ -11,7 +11,7 @@ priv fn VoiceDaveGateway.check_dave_ready<D: ?Discard + VoiceDaveEncryptor>(g: V
     if g.gateway.conn.phase() is .Closed || g.gateway.recovery.action.is_some() {
         fail Error { reason: "voice gateway closed" }
     }
-    g.described && !g.failed && g.version != 0 && g.backend.ready_for_audio()
+    !g.failed && g.dave_version() is .Some(version) && version != 0 && g.backend.ready_for_audio()
 }
 
 /// Outbound DAVE readiness only. Check VoiceTransportSession.ready separately.
