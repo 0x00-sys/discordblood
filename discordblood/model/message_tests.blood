@@ -9,3 +9,36 @@ test "messages keep unknown types and components alongside partial member data" 
     assert message.author_name() == "alice"
     assert (try std.json.decode<Message>(r#"{"id":"1"}"#)).is_err()
 }
+
+test "message nonces keep integer digits and serialize as strings" {
+    for digits in ["0", "-42", "1234567890123456789", "1234567890123456789012345"] {
+        let event = Event { shard: 0, name: "MESSAGE_CREATE", json: "{\"id\":1,\"channel_id\":2,\"nonce\": $digits}" }
+        let .Some(message) = event.message_create()? else { assert false; return }
+        assert message.nonce is .Some(.Text(text)) && text == digits
+        assert std.json.encode(message).contains("\"nonce\":\"$digits\"")
+    }
+}
+
+test "message nonces preserve strings including empty and escaped values" {
+    for text in ["ticket-123", "001", "", "a\"b\\c"] {
+        let message = std.json.decode<Message>("{\"id\":1,\"channel_id\":2,\"nonce\":${std.json.encode(text)}}")?
+        assert message.nonce is .Some(.Text(value)) && value == text
+    }
+}
+
+test "missing and null message nonces are omitted" {
+    for json in [r#"{"id":1,"channel_id":2}"#, r#"{"id":1,"channel_id":2,"nonce":null}"#] {
+        let message = std.json.decode<Message>(json)?
+        assert message.nonce.is_none()
+        assert !std.json.encode(message).contains("\"nonce\"")
+    }
+}
+
+test "unknown message nonce shapes survive decoding" {
+    for raw in ["true", "1.5", "1e2", r#"{"future":[1]}"#] {
+        let message = std.json.decode<Message>("{\"id\":1,\"channel_id\":2,\"nonce\":$raw,\"content\":\"ok\"}")?
+        assert message.content == "ok"
+        assert message.nonce is .Some(.Unknown(value)) && value.encode() == raw
+        assert std.json.encode(message).contains("\"nonce\":$raw")
+    }
+}
