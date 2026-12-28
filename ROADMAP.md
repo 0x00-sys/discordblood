@@ -7,7 +7,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Say why a connection failed before retrying.
 - [x] IDs as their own type, with the creation time
 - [x] Models for users, members, roles, servers, channels and messages
-- [ ] Typed events, with unknown events and values kept instead of failing
+- [x] Typed events, with unknown events and values kept instead of failing
 - [x] Intents by name
 - [x] Handle events in batches
 - [ ] An option to handle events of one channel in order

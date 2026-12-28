@@ -1,0 +1,28 @@
+namespace discordblood
+
+test "only the requested event parses the payload and failures preserve raw data" {
+    let event = Event { shard: 2, name: "FUTURE_EVENT", json: "not JSON" }
+    assert event.message_create()?.is_none()
+    event.name = "MESSAGE_CREATE"
+    assert (try event.message_create()) is .Err(Error { reason: "unreadable event payload" })
+    assert event.json == "not JSON" && event.shard == 2
+}
+
+test "typed events keep new kinds and allow custom payloads" {
+    let event = Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":"4","channel_id":"2","type":900,"future":true}"# }
+    let .Some(message) = event.message_create()? else { assert false; return }
+    assert message.kind == 900 && message.id.value == 4 && message.channel_id.value == 2
+    assert event.json.contains("future")
+    assert event.message_update()?.is_none() && event.message_delete()?.is_none()
+    event.name = "FUTURE_EVENT"
+    assert event.decode<Message>("FUTURE_EVENT")? is .Some(m) && m.kind == 900
+}
+
+test "gateway deletes expose the affected IDs" {
+    let event = Event { shard: 0, name: "MESSAGE_DELETE_BULK", json: r#"{"ids":["1","2"],"channel_id":"3"}"# }
+    assert event.message_delete_bulk()? is .Some(bulk) && bulk.ids.len() == 2 && bulk.guild_id.is_none()
+    event = Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"7","unavailable":true}"# }
+    assert event.guild_delete()? is .Some(guild) && guild.unavailable
+    event = Event { shard: 0, name: "GUILD_ROLE_DELETE", json: r#"{"role_id":"2","guild_id":"7"}"# }
+    assert event.guild_role_delete()? is .Some(data) && data.role_id.value == 2
+}

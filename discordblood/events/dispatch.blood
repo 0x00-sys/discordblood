@@ -1,0 +1,117 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct ReadyEvent {
+    pub user: User,
+    pub guilds: Vec<Guild> = [],
+    pub application: ReadyApplication,
+}
+
+@derive(std.Json)
+pub struct ReadyApplication { pub id: Id, pub flags: u64 = 0 }
+
+@derive(std.Json)
+pub struct MessageDelete { pub id: Id, pub channel_id: Id, pub guild_id: Option<Id> = .None }
+
+@derive(std.Json)
+pub struct MessageDeleteBulk { pub ids: Vec<Id>, pub channel_id: Id, pub guild_id: Option<Id> = .None }
+
+@derive(std.Json)
+pub struct MemberRemove { pub guild_id: Id, pub user: User }
+
+@derive(std.Json)
+pub struct RoleChange { pub guild_id: Id, pub role: Role }
+
+@derive(std.Json)
+pub struct RoleDelete { pub guild_id: Id, pub role_id: Id }
+
+/// Returns None without parsing other events. The original JSON stays available even on failure.
+pub fn Event.decode<T: std.Json>(event: Event, name: str) -> Option<T> fails { Error } {
+    if event.name != name { return .None }
+    let payload = std.json.decode<T>(event.json) catch { _ => fail Error { reason: "unreadable event payload" } }
+    .Some(move payload)
+}
+
+pub fn Event.ready(e: Event) -> Option<ReadyEvent> fails { Error } {
+    e.decode<ReadyEvent>("READY")?
+}
+
+pub fn Event.user_update(e: Event) -> Option<User> fails { Error } {
+    e.decode<User>("USER_UPDATE")?
+}
+
+pub fn Event.message_create(e: Event) -> Option<Message> fails { Error } {
+    e.decode<Message>("MESSAGE_CREATE")?
+}
+
+pub fn Event.message_update(e: Event) -> Option<Message> fails { Error } {
+    e.decode<Message>("MESSAGE_UPDATE")?
+}
+
+pub fn Event.message_delete(e: Event) -> Option<MessageDelete> fails { Error } {
+    e.decode<MessageDelete>("MESSAGE_DELETE")?
+}
+
+pub fn Event.message_delete_bulk(e: Event) -> Option<MessageDeleteBulk> fails { Error } {
+    e.decode<MessageDeleteBulk>("MESSAGE_DELETE_BULK")?
+}
+
+pub fn Event.guild_create(e: Event) -> Option<Guild> fails { Error } {
+    e.decode<Guild>("GUILD_CREATE")?
+}
+
+pub fn Event.guild_update(e: Event) -> Option<Guild> fails { Error } {
+    e.decode<Guild>("GUILD_UPDATE")?
+}
+
+pub fn Event.guild_delete(e: Event) -> Option<Guild> fails { Error } {
+    e.decode<Guild>("GUILD_DELETE")?
+}
+
+pub fn Event.channel_create(e: Event) -> Option<Channel> fails { Error } {
+    e.decode<Channel>("CHANNEL_CREATE")?
+}
+
+pub fn Event.channel_update(e: Event) -> Option<Channel> fails { Error } {
+    e.decode<Channel>("CHANNEL_UPDATE")?
+}
+
+pub fn Event.channel_delete(e: Event) -> Option<Channel> fails { Error } {
+    e.decode<Channel>("CHANNEL_DELETE")?
+}
+
+pub fn Event.thread_create(e: Event) -> Option<Channel> fails { Error } {
+    e.decode<Channel>("THREAD_CREATE")?
+}
+
+pub fn Event.thread_update(e: Event) -> Option<Channel> fails { Error } {
+    e.decode<Channel>("THREAD_UPDATE")?
+}
+
+pub fn Event.thread_delete(e: Event) -> Option<Channel> fails { Error } {
+    e.decode<Channel>("THREAD_DELETE")?
+}
+
+pub fn Event.guild_member_add(e: Event) -> Option<Member> fails { Error } {
+    e.decode<Member>("GUILD_MEMBER_ADD")?
+}
+
+pub fn Event.guild_member_update(e: Event) -> Option<Member> fails { Error } {
+    e.decode<Member>("GUILD_MEMBER_UPDATE")?
+}
+
+pub fn Event.guild_member_remove(e: Event) -> Option<MemberRemove> fails { Error } {
+    e.decode<MemberRemove>("GUILD_MEMBER_REMOVE")?
+}
+
+pub fn Event.guild_role_create(e: Event) -> Option<RoleChange> fails { Error } {
+    e.decode<RoleChange>("GUILD_ROLE_CREATE")?
+}
+
+pub fn Event.guild_role_update(e: Event) -> Option<RoleChange> fails { Error } {
+    e.decode<RoleChange>("GUILD_ROLE_UPDATE")?
+}
+
+pub fn Event.guild_role_delete(e: Event) -> Option<RoleDelete> fails { Error } {
+    e.decode<RoleDelete>("GUILD_ROLE_DELETE")?
+}

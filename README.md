@@ -10,9 +10,10 @@ A Discord library for [Blood](https://blood-lang.org). Small, fast and built for
 ## Example
 
 ```rust
-bot.run { event =>
-    if event.name == "MESSAGE_CREATE" { answer(bot, event.json) }
-}?
+let .Some(message) = event.message_create()? else { return }
+if message.content == "!ping" {
+    let _ = bot.send_message(message.channel_id.value, "pong")?
+}
 ```
 
 To run the ping bot, use a test server you manage.
@@ -51,9 +52,7 @@ Use `bot.run_batches` to handle up to 32 events per call. Each worker waits for 
 
 ```rust
 bot.run_batches { events =>
-    for event in events {
-        if event.name == "MESSAGE_CREATE" { answer(bot, event.json) }
-    }
+    for event in events { answer(bot, event) }
 }?
 ```
 
@@ -82,7 +81,9 @@ Use `reply.decode<T>()?` for a JSON response from `bot.request`. The type must i
 
 REST requests use `https://discord.com/api` with an optional version such as `/v10`. Start each path with `/`. Use `allow_any_server` only with a fake server and fake tokens.
 
-Decode the payloads you need with `std.json.decode<discordblood.Message>(event.json)?`. The [models](discordblood/model) also include `User`, `Member`, `Role`, `Guild` (server) and `Channel`. Numeric kinds keep unknown values. The original JSON stays on the event.
+Each [typed event](discordblood/events/dispatch.blood) checks the name before decoding. For example, `event.message_create()?` returns `None` for every other event. Use `event.decode<T>("EVENT_NAME")?` with your own JSON type. The original name and JSON stay available, even on a decode error.
+
+The [models](discordblood/model) include `User`, `Member`, `Role`, `Guild` (server), `Channel` and `Message`. Numeric kinds keep unknown values.
 
 See the [roadmap](ROADMAP.md) for what is still missing.
 

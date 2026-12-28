@@ -1,8 +1,4 @@
-/// Answers "!ping" with "pong". Needs DISCORD_TOKEN, and the message content intent turned on for the bot.
 namespace ping
-
-@derive(std.Json)
-struct Message { channel_id: str, content: str = "" }
 
 pub fn main() -> u8 { provide { http.Client.Host } { run() } }
 
@@ -13,19 +9,15 @@ fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
     let bot = discordblood.Bot.new(std.sys.Env.var("DISCORD_TOKEN") ?? "", options)
     defer bot.close()
     try {
-        bot.run { event =>
-            if event.name == "MESSAGE_CREATE" { answer(bot, event.json) }
-        }?
+        bot.run { event => answer(bot, event) }?
         0
     } catch { e => { std.sys.Stdio.eprintln(e.reason); 1 } }
 }
 
-fn answer(bot: discordblood.Bot, json: str) needs { discordblood.Io, std.sys.Stdio } {
+fn answer(bot: discordblood.Bot, event: discordblood.Event) needs { discordblood.Io, std.sys.Stdio } {
     try {
-        let m = std.json.decode<Message>(json)?
-        if m.content == "!ping" { let _ = bot.send_message(std.num.parse_u64(m.channel_id)?, "pong")? }
-    } catch {
-        discordblood.Error { reason } => std.sys.Stdio.eprintln(reason),
-        _ => std.sys.Stdio.eprintln("unreadable message"),
-    }
+        let .Some(m) = event.message_create()? else { return }
+        if m.author is .Some(user) && user.bot { return }
+        if m.content == "!ping" { let _ = bot.send_message(m.channel_id.value, "pong")? }
+    } catch { e => std.sys.Stdio.eprintln(e.reason) }
 }
