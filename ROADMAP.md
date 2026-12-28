@@ -296,7 +296,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Send UDP keepalives and recover from write failures only if the socket is still current
 - [ ] Replace a pending WebSocket resume with one fresh join on UDP failure
 - [ ] Ignore stale events, retries and teardown from a previous connection or join
-- [ ] Restore active voice connections after a shard reconnect with the latest channel, mute and deaf settings
+- [x] Restore active voice connections after a shard reconnect with the latest channel, mute and deaf settings
 - [x] Create a DAVE backend per fresh session and advertise its supported version in Identify
 - [x] Tell DAVE the local SSRC and report each remote participant joining or leaving once
 - [x] Reject malformed DAVE messages before calling the backend

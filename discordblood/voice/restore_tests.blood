@@ -1,0 +1,199 @@
+namespace discordblood
+
+priv fn voice_login(b: Bot, session: str, shard: u64 = 1) -> Event needs { std.sys.Clock } {
+    let json = "{\"user\":{\"id\":\"9\"},\"session_id\":\"$session\"}"
+    let e = Event { shard, name: "READY", json, sequence: .Some(1) }
+    voice_event(b, e, 2)
+    e
+}
+
+priv fn send_voice_request(b: Bot, expected: str) needs { std.sys.Clock } {
+    b.requests.with { mut q =>
+        let now = std.sys.Clock.now()
+        let .Some(item) = next_query(q, Session.new(1, 2, 0), now) else { assert false; return }
+        assert item.frame == expected && item.kind is .VoiceJoin(_)
+        query_sent(mut q, item, now)
+        assert q.pending.is_empty()
+    }
+}
+
+test "a fresh shard session restores the latest voice state with fresh credentials in either order" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for server_first in [false, true] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let guild = joined_voice(b)?
+            voice_event(b, Event { shard: 1, name: "VOICE_STATE_UPDATE", sequence: .Some(12),
+                json: r#"{"guild_id":"4194304","channel_id":"8","user_id":"9","session_id":"abc","self_mute":false,"self_deaf":true}"# }, 2)
+            move_state(b, 11, 7)
+            move_state(b, 13, 7, 10)
+            let .Some(old) = begin_voice_server_change(b, guild, true) else { assert false; return }
+            let ready = voice_login(b, "fresh")
+            assert b.restore_voice_connection(guild, ready)?
+            assert !b.restore_voice_connection(guild, ready)?
+            move_state(b, 20)
+            move_server(b, 21)
+            send_voice_request(b, r#"{"op":4,"d":{"guild_id":"4194304","channel_id":"8","self_mute":false,"self_deaf":true}}"#)
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let (conn, peer) = fake_voice_gateway(deadline, b"")?
+            defer peer.close_before(deadline)
+            let g = identify_voice(move conn, guild, Id { value: 9 }, "abc", std.Redacted.new("first"), VoiceSinks.new(), 0)?
+            let gateway: Option<VoiceGateway> = .Some(move g)
+            move_server(b, 2, "first")
+            if server_first { move_server(b, 3) } else { move_state(b, 3) }
+            assert b.apply_voice_move(guild, mut gateway).is_none()
+            assert gateway.is_some() == server_first
+            if server_first { move_state(b, 4) } else { move_server(b, 4) }
+            assert finish_voice_server_change(b, guild, old).is_none()
+            let result = b.apply_voice_move(guild, mut gateway)
+            if move gateway is .Some(rest) { rest.close(); assert false }
+            let .Some(c) = result else { assert false; return }
+            assert c.guild_id == guild && c.channel_id.value == 8 && c.user_id.value == 9
+            assert c.session_id == "moved" && c.token.expose() == "second"
+            voice_event(b, ready, 2)
+            assert !b.restore_voice_connection(guild, ready)?
+            assert b.take_voice_credentials(guild).is_none()
+        }
+    }
+}
+
+test "voice restore keeps a sent move or same channel request and ignores older READY handlers" {
+    provide { std.sys.Clock.Fixed } {
+        let channels: Vec<u64> = [7, 8]
+        for channel in channels {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let guild = joined_voice(b)?
+            b.request_voice_join(VoiceJoinRequest { guild_id: guild, channel_id: Id { value: channel }, self_deaf: true })?
+            let expected = "{\"op\":4,\"d\":{\"guild_id\":\"4194304\",\"channel_id\":\"$channel\",\"self_mute\":false,\"self_deaf\":true}}"
+            send_voice_request(b, expected)
+            let first = voice_login(b, "one")
+            assert b.restore_voice_connection(guild, first)?
+            send_voice_request(b, expected)
+            move_server(b, 2)
+            let second = voice_login(b, "two")
+            assert !b.restore_voice_connection(guild, first)?
+            assert b.restore_voice_connection(guild, second)?
+            send_voice_request(b, expected)
+            move_state(b, 2, channel)
+            assert b.take_voice_credentials(guild).is_none()
+            move_server(b, 3, "third")
+            assert b.take_voice_credentials(guild) is .Some(c) && c.channel_id.value == channel
+        }
+    }
+}
+
+test "a queued same channel update replaces the active gateway after READY without a second request" {
+    provide { std.sys.Clock.Fixed } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = joined_voice(b)?
+        b.request_voice_join(VoiceJoinRequest { self_mute: false, ..voice_request() })?
+        let ready = voice_login(b, "fresh")
+        assert !b.restore_voice_connection(guild, ready)?
+        send_voice_request(b, r#"{"op":4,"d":{"guild_id":"4194304","channel_id":"7","self_mute":false,"self_deaf":false}}"#)
+        move_state(b, 2, 7)
+        move_server(b, 3, "first")
+        assert b.take_voice_credentials(guild).is_none()
+        move_server(b, 4)
+        let .Some(id) = begin_voice_server_change(b, guild, true) else { assert false; return }
+        assert finish_voice_server_change(b, guild, id).is_some()
+    }
+}
+
+test "voice restore ignores another shard, RESUMED, and a join that was never active" {
+    provide { std.sys.Clock.Fixed } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let other = voice_login(b, "fresh", 0)
+        let resumed = Event { shard: 1, name: "RESUMED", json: "{}" }
+        voice_event(b, resumed, 2)
+        assert !b.restore_voice_connection(guild, resumed)?
+        assert !b.restore_voice_connection(guild, other)?
+        move_server(b, 11)
+        let .Some(id) = begin_voice_server_change(b, guild) else { assert false; return }
+        assert finish_voice_server_change(b, guild, id).is_some()
+        let ready = voice_login(b, "fresh")
+        assert !b.restore_voice_connection(guild, other)?
+        assert b.restore_voice_connection(guild, ready)?
+        let pending = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer pending.close()
+        start_voice_join(pending)?
+        voice_state(pending)
+        let login = voice_login(pending, "new")
+        assert !pending.restore_voice_connection(guild, login)?
+        pending.request_voice_join(voice_request())?
+    }
+}
+
+test "voice restore respects queue bounds, allows retry and yields to a newer join" {
+    provide { std.sys.Clock.Fixed } {
+        let b = Bot.new("test", Options { intents: INTENTS_ALL, queue: 1 })
+        defer b.close()
+        let guild = joined_voice(b)?
+        b.request_members(MemberRequest { guild_id: guild, filter: .All })?
+        let ready = voice_login(b, "fresh")
+        assert (try b.restore_voice_connection(guild, ready)).is_err()
+        b.requests.with { mut q =>
+            let .Some(item) = next_query(q, Session.new(1, 2, 0), 0) else { assert false; return }
+            assert item.kind is .AllMembers
+            query_sent(mut q, item, 0)
+        }
+        assert b.restore_voice_connection(guild, ready)?
+        send_voice_request(b, r#"{"op":4,"d":{"guild_id":"4194304","channel_id":"7","self_mute":true,"self_deaf":false}}"#)
+        let next = voice_login(b, "next")
+        b.request_voice_join(VoiceJoinRequest { channel_id: Id { value: 8 }, ..voice_request() })?
+        assert !b.restore_voice_connection(guild, next)?
+        send_voice_request(b, r#"{"op":4,"d":{"guild_id":"4194304","channel_id":"8","self_mute":true,"self_deaf":false}}"#)
+    }
+}
+
+test "a leave or disconnect cancels shard restore before and after queueing" {
+    provide { std.sys.Clock.Fixed } {
+        for stage in ["left", "disconnected", "waiting", "queued", "sent"] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES, queue: 1 })
+            defer b.close()
+            let guild = joined_voice(b)?
+            if stage == "left" { b.request_voice_leave(guild)? }
+            if stage == "disconnected" {
+                voice_event(b, Event { shard: 1, name: "VOICE_STATE_UPDATE", sequence: .Some(11),
+                    json: r#"{"guild_id":"4194304","channel_id":null,"user_id":"9"}"# }, 2)
+            }
+            let ready = voice_login(b, "fresh")
+            if stage == "queued" || stage == "sent" { assert b.restore_voice_connection(guild, ready)? }
+            if stage == "sent" {
+                send_voice_request(b, r#"{"op":4,"d":{"guild_id":"4194304","channel_id":"7","self_mute":true,"self_deaf":false}}"#)
+            }
+            if stage != "disconnected" && stage != "left" { b.request_voice_leave(guild)? }
+            assert !b.restore_voice_connection(guild, ready)?
+            let later = voice_login(b, "later")
+            assert !b.restore_voice_connection(guild, later)?
+            b.requests.with { mut q =>
+                assert q.joins.is_empty()
+                if stage == "disconnected" { assert q.pending.is_empty() }
+                else { assert q.pending.len() == 1 && q.pending[0].kind is .VoiceLeave(_) }
+            }
+        }
+    }
+}
+
+test "a fresh self disconnect cancels a waiting or queued restore but an old dispatch cannot" {
+    provide { std.sys.Clock.Fixed } {
+        for stage in ["waiting", "queued", "sent"] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let guild = joined_voice(b)?
+            let ready = voice_login(b, "fresh")
+            let json = r#"{"guild_id":"4194304","channel_id":null,"user_id":"9"}"#
+            voice_event(b, Event { shard: 1, name: "VOICE_STATE_UPDATE", json: json.clone(), sequence: .Some(1) }, 2)
+            if stage != "waiting" { assert b.restore_voice_connection(guild, ready)? }
+            if stage == "sent" {
+                send_voice_request(b, r#"{"op":4,"d":{"guild_id":"4194304","channel_id":"7","self_mute":true,"self_deaf":false}}"#)
+            }
+            voice_event(b, Event { shard: 1, name: "VOICE_STATE_UPDATE", json, sequence: .Some(2) }, 2)
+            assert !b.restore_voice_connection(guild, ready)?
+            b.requests.with { mut q => assert q.joins.is_empty() && q.pending.is_empty() }
+        }
+    }
+}
