@@ -3,23 +3,32 @@ namespace discordblood
 pub fn Bot.cached_message(b: Bot, id: Id) -> Option<Message> {
     let entry = b.cache.with { mut c => c.entries.get_cloned(.Message(id)) }
     let .Some(record) = move entry else { return .None }
+    decode_cached_message(record)
+}
+
+priv fn decode_cached_message(record: Record) -> Option<Message> {
     let .Ok(message) = try std.json.decode<Message>(record.json) else { return .None }
     fill_message_guild(mut message, record.guild)
     .Some(move message)
 }
 
 priv fn cache_message(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let _ = save_message(mut c, e)?
+}
+
+priv fn save_message(mut c: Cache, e: Event) -> Option<PreviousMessage> fails { std.json.Bad } {
     let m = std.json.decode<MessageDelete>(e.json)?
     let key = CacheKey.Message(m.id)
-    let json = e.json.clone()
+    let previous: Option<PreviousMessage> = .None
     let guild = m.guild_id
     let thread_parent = ThreadParent.NotThread
-    if e.name == "MESSAGE_UPDATE" && c.entries.get_view(key) is .Some(old) {
-        if old.shard != e.shard || old.channel != .Some(m.channel_id) { return }
+    let json = if e.name == "MESSAGE_UPDATE" && c.entries.get_view(key) is .Some(old) {
+        if !matches_message(old, e.shard, m.channel_id, guild) { return .None }
         if guild.is_none() { guild = old.guild }
         thread_parent = old.thread_parent
-        json = merge_fields(old.json, e.json)?
-    }
+        previous = .Some(PreviousMessage { id: m.id, record: old.to_owned() })
+        merge_fields(old.json, e.json)?
+    } else { e.json.clone() }
     // The thread can leave the bounded cache before its messages.
     if c.entries.get_view(.Channel(m.channel_id)) is .Some(ch) && ch.shard == e.shard {
         if !(ch.thread_parent is .NotThread) { thread_parent = ch.thread_parent }
@@ -29,6 +38,7 @@ priv fn cache_message(mut c: Cache, e: Event) fails { std.json.Bad } {
     if e.name == "MESSAGE_CREATE" {
         cache_last_message(mut c, e, m.guild_id, m.channel_id, m.id)?
     }
+    previous
 }
 
 // Discord omits unchanged fields. Null, false and empty arrays are explicit edits.

@@ -1,0 +1,93 @@
+namespace discordblood
+
+test "queued edits and deletes keep their own previous message and original payload" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+        defer b.close()
+        let s = started()
+        cache_event(b, Event { shard: 0, name: "CHANNEL_CREATE", json: r#"{"id":2,"type":0,"guild_id":3}"# })
+        assert queue_frame(b, mut s, r#"{"op":0,"s":2,"t":"MESSAGE_CREATE","d":{"id":1,"channel_id":2,"content":"first","author":{"id":4},"member":{}}}"#).is_none()
+        let patch = r#"{"id":1,"channel_id":2,"content":"second","future":true}"#
+        assert queue_frame(b, mut s, "{\"op\":0,\"s\":3,\"t\":\"MESSAGE_UPDATE\",\"d\":$patch}").is_none()
+        assert queue_frame(b, mut s, r#"{"op":0,"s":4,"t":"MESSAGE_UPDATE","d":{"id":1,"channel_id":2,"pinned":true}}"#).is_none()
+        assert queue_frame(b, mut s, r#"{"op":0,"s":5,"t":"MESSAGE_DELETE","d":{"id":1,"channel_id":2}}"#).is_none()
+        assert b.cached_message(Id { value: 1 }).is_none()
+        let q = b.events.view_linear()
+        let .Ok(created) = q[0].try_recv() else { assert false; return }
+        assert created.previous_messages.is_empty()
+        let .Ok(edit) = q[0].try_recv() else { assert false; return }
+        assert edit.sequence == .Some(3) && edit.json == patch && edit.message_update()?.get()?.author.is_none()
+        let first = edit.previous_message().get()?
+        assert first.content == "first" && first.guild_id.get()?.value == 3
+        let member = first.member.get()?
+        assert member.guild_id == first.guild_id && member.user.get()?.id.value == 4
+        let .Ok(pin) = q[0].try_recv() else { assert false; return }
+        let second = pin.previous_message().get()?
+        assert second.content == "second" && !second.pinned && second.author.get()?.id.value == 4
+        let .Ok(deleted) = q[0].try_recv() else { assert false; return }
+        assert deleted.json == r#"{"id":1,"channel_id":2}"#
+        let last = deleted.previous_message().get()?
+        assert last.pinned && last.content == "second" && last.guild_id == first.guild_id
+    }
+}
+
+test "bulk deletes keep each matching cache hit once in event order" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 4 })
+    defer b.close()
+    remember(b, 1)
+    remember(b, 2, 1)
+    remember(b, 3)
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":4,"channel_id":9}"# })
+    let json = r#"{"channel_id":2,"ids":[3,2,4,5,3,1]}"#
+    let e = Event { shard: 0, name: "MESSAGE_DELETE_BULK", json: json.clone() }
+    cache_dispatch(b, mut e)
+    assert e.json == json && e.previous_message().is_none()
+    assert e.previous_messages.len() == 2 && e.previous_messages[0].id.value == 3
+    assert e.previous_messages[1].decode().get()?.id.value == 1
+    assert b.cached_message(Id { value: 1 }).is_none() && b.cached_message(Id { value: 3 }).is_none()
+    assert b.cached_message(Id { value: 2 }).is_some() && b.cached_message(Id { value: 4 }).is_some()
+}
+
+test "foreign edits and deletes neither expose nor change cached messages" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    remember(b, 1)
+    for name in ["MESSAGE_UPDATE", "MESSAGE_DELETE"] {
+        for json in [r#"{"id":1,"channel_id":9}"#, r#"{"id":1,"channel_id":2,"guild_id":8}"#, "null"] {
+            let e = Event { shard: 0, name: name.clone(), json: json.clone() }
+            cache_dispatch(b, mut e)
+            assert e.previous_messages.is_empty()
+        }
+        let other = Event { shard: 1, name: name.clone(), json: r#"{"id":1,"channel_id":2,"content":"other"}"# }
+        cache_dispatch(b, mut other)
+        assert other.previous_messages.is_empty()
+        assert b.cached_message(Id { value: 1 }).get()?.content == "hi"
+    }
+}
+
+test "a bulk delete retains IDs even when a cached message cannot decode" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":1,"channel_id":2,"content":42}"# })
+    remember(b, 2)
+    let e = Event { shard: 0, name: "MESSAGE_DELETE_BULK", json: r#"{"channel_id":2,"ids":[1,2]}"# }
+    cache_dispatch(b, mut e)
+    assert e.previous_messages.len() == 2 && e.previous_messages[0].id.value == 1
+    assert e.previous_messages[0].decode().is_none()
+    assert e.previous_messages[1].decode().get()?.content == "hi"
+}
+
+test "cache misses and disabled caches have no previous message" {
+    for limit in [0u64, 1] {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: limit })
+        defer b.close()
+        let edit = Event { shard: 0, name: "MESSAGE_UPDATE", json: r#"{"id":1,"channel_id":2,"content":"edit"}"# }
+        cache_dispatch(b, mut edit)
+        assert edit.previous_message().is_none()
+        assert b.cached_message(Id { value: 1 }).is_some() == (limit > 0)
+        remember(b, 2)
+        let deleted = Event { shard: 0, name: "MESSAGE_DELETE", json: r#"{"id":1,"channel_id":2}"# }
+        cache_dispatch(b, mut deleted)
+        assert deleted.previous_messages.is_empty()
+    }
+}

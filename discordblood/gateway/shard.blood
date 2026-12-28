@@ -250,7 +250,7 @@ priv fn connection_event(b: Bot, shard: u64, name: str, move json: str) -> Pendi
 
 priv fn dispatch_event(b: Bot, s: Session, was_ready: bool, move event: Event) -> Option<Pending> needs { std.sys.Clock } {
     voice_event(b, event, s.shards)
-    cache_event(b, event)
+    cache_dispatch(b, mut event)
     let index = event_queue(event, b.events.len_linear())
     let pending = Pending { index, event, connect: !was_ready && s.ready }
     if (try b.offer(move pending)) is .Err(back) { return .Some(back) }
