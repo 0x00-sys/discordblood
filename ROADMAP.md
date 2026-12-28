@@ -184,7 +184,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [ ] Register Activity entry point handlers and respond with an Activity launch
 - [x] Request a locale and read localized command, option and choice text
 - [x] Return callback data when an interaction uses `with_response=true`
-- [ ] Upload files in interaction callbacks
+- [x] Upload files in interaction callbacks
 - [ ] Upload files in original response edits and followups
 - [ ] Add a poll when completing a deferred reply
 

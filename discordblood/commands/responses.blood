@@ -26,13 +26,13 @@ pub fn Bot.update_component_message(b: Bot, i: Interaction, edit: MessageEdit) n
     let _ = interaction_callback(b, i.id, i.token.expose(), 7, component_update_data(i, edit)?)?
 }
 
-priv fn component_update_data(i: Interaction, edit: MessageEdit) -> str fails { Error } {
+priv fn component_update_data(i: Interaction, edit: MessageEdit, keep: Vec<Id> = [], files: Vec<Upload> = []) -> str fails { Error } {
     check_update(i)?
     if i.message is .Some(message) && (message.flags & MESSAGE_IS_COMPONENTS_V2) != 0 {
         let update = edit.clone()
         update.flags = .Some((edit.flags ?? (message.flags & MESSAGE_EDIT_FLAGS)) | MESSAGE_IS_COMPONENTS_V2)
-        response_edit(update)?
-    } else { response_edit(edit)? }
+        response_edit(update, keep, files)?
+    } else { response_edit(edit, keep, files)? }
 }
 
 priv fn check_update(i: Interaction) fails { Error } {
@@ -45,8 +45,12 @@ priv fn interaction_callback(
     b: Bot, id: Id, token: str, kind: u64, data: str, with_response: bool = false,
 ) -> Reply needs { Io } fails { Error } {
     let body = if data.is_empty() { "{\"type\":$kind}" } else { "{\"type\":$kind,\"data\":$data}" }
+    b.request(.Post, callback_path(id, token, with_response), "", body)?
+}
+
+priv fn callback_path(id: Id, token: str, with_response: bool) -> str {
     let query = if with_response { "?with_response=true" } else { "" }
-    b.request(.Post, "/interactions/$id/${interaction_token(token)}/callback$query", "", body)?
+    "/interactions/$id/${interaction_token(token)}/callback$query"
 }
 
 priv fn interaction_token(token: str) -> str {
@@ -55,14 +59,15 @@ priv fn interaction_token(token: str) -> str {
     part
 }
 
-priv fn response_message(data: MessageSend) -> str fails { Error } {
+priv fn response_message(data: MessageSend, files: Vec<Upload> = []) -> str fails { Error } {
     if data.nonce.is_some() || data.enforce_nonce || !data.sticker_ids.is_empty() || data.message_reference.is_some() {
         fail Error { reason: "interaction messages cannot use nonces, stickers or message references" }
     }
-    if data.content.is_empty() && data.embeds.is_empty() && data.components.is_empty() && data.components_v2.is_empty() && data.poll.is_none() {
+    if files.is_empty() && data.content.is_empty() && data.embeds.is_empty() && data.components.is_empty() &&
+        data.components_v2.is_empty() && data.poll.is_none() {
         fail Error { reason: "an interaction message needs content, an embed, a component or a poll" }
     }
-    check_message_send(data, [], true)?
+    check_message_send(data, files, true)?
     let json = "{\"allowed_mentions\":${std.json.encode(data.allowed_mentions)}"
     if !data.content.is_empty() { json.push(",\"content\":${std.json.encode(data.content)}") }
     if !data.embeds.is_empty() { json.push(",\"embeds\":${std.json.encode(data.embeds)}") }
@@ -71,16 +76,19 @@ priv fn response_message(data: MessageSend) -> str fails { Error } {
     if data.poll is .Some(poll) { json.push(",\"poll\":${std.json.encode(poll)}") }
     if data.tts { json.push(",\"tts\":true") }
     if v2_flags(data.flags, !data.components_v2.is_empty()) is .Some(flags) { json.push(",\"flags\":$flags") }
+    if !files.is_empty() { json.push(",\"attachments\":${std.json.encode(upload_attachments([], files)?)}") }
     json.push("}")
     json
 }
 
-priv fn response_edit(edit: MessageEdit) -> str fails { Error } {
-    check_message_edit(edit)?
+priv fn response_edit(edit: MessageEdit, keep: Vec<Id> = [], files: Vec<Upload> = []) -> str fails { Error } {
+    check_message_edit(edit, files, files.is_empty() || !keep.is_empty())?
     if edit.flags is .Some(flags) && (flags & MESSAGE_EPHEMERAL) != 0 {
         fail Error { reason: "an edit cannot make a message ephemeral" }
     }
-    std.json.encode(edit_payload(edit, true))
+    let message = edit_payload(edit, true)
+    if files.is_empty() { return std.json.encode(message) }
+    std.json.encode(UploadEdit { message, attachments: upload_attachments(keep, files)? })
 }
 
 pub fn Bot.original_response(b: Bot, i: Interaction) -> Message needs { Io } fails { Error } {
