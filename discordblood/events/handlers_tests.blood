@@ -1,0 +1,157 @@
+namespace discordblood
+
+@derive(Copy, Eq)
+priv enum TestHandler { Log, Reply, Edit }
+
+test "duplicate handlers have independent IDs and all events reach wildcard handlers first" {
+    let handlers = Handlers.new<TestHandler>()
+    defer handlers.close()
+    let first = handlers.add("MESSAGE_CREATE", .Reply)
+    let second = handlers.add("MESSAGE_CREATE", .Reply)
+    let log = handlers.add("*", .Log)
+    let event = Event { shard: 1, name: "MESSAGE_CREATE", json: "{}" }
+    let calls: Vec<HandlerId> = []
+    handlers.dispatch(event) { id, _ => calls.push(id) }
+    assert calls == [log, first, second] && first != second
+    handlers.remove(first)
+    handlers.remove(first)
+    calls.clear()
+    handlers.dispatch(event) { id, _ => calls.push(id) }
+    assert calls == [log, second]
+    event.name = "FUTURE_EVENT"
+    calls.clear()
+    handlers.dispatch(event) { id, _ => calls.push(id) }
+    assert calls == [log]
+}
+
+test "one-shot handlers wait for a match and can be removed independently" {
+    let handlers = Handlers.new<TestHandler>()
+    defer handlers.close()
+    let first = handlers.add_once("MESSAGE_CREATE", .Reply)
+    let removed = handlers.add_once("MESSAGE_CREATE", .Reply)
+    let last = handlers.add_once("MESSAGE_CREATE", .Reply)
+    let log = handlers.add_once("*", .Log)
+    handlers.remove(removed)
+    let event = Event { shard: 0, name: "FUTURE_EVENT", json: "{}" }
+    let calls: Vec<HandlerId> = []
+    handlers.dispatch(event) { id, _ => calls.push(id) }
+    assert calls == [log]
+    event.name = "MESSAGE_CREATE"
+    handlers.dispatch(event) { id, _ => calls.push(id) }
+    handlers.dispatch(event) { id, _ => calls.push(id) }
+    assert calls == [log, first, last]
+}
+
+test "recursive dispatch cannot take one-shot handlers from the outer snapshot" {
+    let handlers = Handlers.new<TestHandler>()
+    defer handlers.close()
+    let event = Event { shard: 0, name: "MESSAGE_CREATE", json: "{}" }
+    let reply = handlers.add_once(event.name, .Reply)
+    let edit = handlers.add(event.name, .Edit)
+    let log = handlers.add_once("*", .Log)
+    let outer: Vec<HandlerId> = []
+    let inner: Vec<HandlerId> = []
+    handlers.dispatch(event) { id, _ =>
+        outer.push(id)
+        if id == log {
+            handlers.dispatch(event) { nested, _ => inner.push(nested) }
+        }
+    }
+    assert outer == [log, reply, edit]
+    assert inner == [edit]
+}
+
+test "overlapping dispatches take each one-shot handler only once" {
+    provide { std.tasks.PoolTasks } {
+        let handlers = Handlers.new<TestHandler>()
+        defer handlers.close()
+        let event = Event { shard: 0, name: "MESSAGE_CREATE", json: "{}" }
+        let _ = handlers.add("*", .Log)
+        let _ = handlers.add_once("*", .Edit)
+        let _ = handlers.add_once(event.name, .Reply)
+        let started = std.sync.WaitFlag.new()
+        defer std.sync.WaitFlag.close(move started)
+        let finished = std.sync.WaitFlag.new()
+        defer std.sync.WaitFlag.close(move finished)
+        scope {
+            let worker = fork {
+                let calls: Vec<TestHandler> = []
+                handlers.dispatch(event) { _, handler =>
+                    calls.push(handler)
+                    if handler == .Log {
+                        started.notify_all()
+                        assert finished.wait_timeout(5_000 * MS)
+                    }
+                }
+                calls
+            }
+            assert started.wait_timeout(5_000 * MS)
+            let calls: Vec<TestHandler> = []
+            handlers.dispatch(event) { _, handler => calls.push(handler) }
+            finished.notify_all()
+            assert worker.join_ok() == [.Log, .Edit, .Reply]
+            assert calls == [.Log]
+        }
+    }
+}
+
+test "a handler can remove itself and the next handler and add a replacement during dispatch" {
+    let handlers = Handlers.new<TestHandler>()
+    defer handlers.close()
+    let event = Event { shard: 0, name: "MESSAGE_CREATE", json: "{}" }
+    let _ = handlers.add(event.name, .Edit)
+    let next = handlers.add(event.name, .Reply)
+    let _ = handlers.add(event.name, .Log)
+    let calls: Vec<TestHandler> = []
+    handlers.dispatch(event) { id, handler =>
+        calls.push(handler)
+        if handler == .Edit {
+            handlers.remove(id)
+            handlers.remove(next)
+            let _ = handlers.add(event.name, .Reply)
+        }
+    }
+    assert calls == [.Edit, .Reply, .Log]
+    handlers.remove(next)
+    calls.clear()
+    handlers.dispatch(event) { _, handler => calls.push(handler) }
+    assert calls == [.Log, .Reply]
+}
+
+test "bot workers can change handlers while another worker finishes its snapshot" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v10/gateway/bot", 200, r#"{"url":"invalid"}"#)
+        let b = Bot.new("test", Options { intents: 0, workers: 2, queue: 2, ordered: true })
+        defer b.close()
+        let handlers = Handlers.new<TestHandler>()
+        defer handlers.close()
+        let _ = handlers.add("NEW_EVENT", .Edit)
+        let old = handlers.add("NEW_EVENT", .Log)
+        let started = std.sync.WaitFlag.new()
+        defer std.sync.WaitFlag.close(move started)
+        let changed = std.sync.WaitFlag.new()
+        defer std.sync.WaitFlag.close(move changed)
+        for i in 0..2 {
+            let event = Event { shard: 0, name: "NEW_EVENT", json: "{}", sequence: .Some(i) }
+            assert b.events.view_linear()[i].try_send(move event).is_ok()
+        }
+        let seen: std.sync.Mutex<Vec<TestHandler>> = std.sync.Mutex.new([])
+        let result = try b.run { event =>
+            if event.sequence == .Some(1) && started.wait_timeout(5_000 * MS) {
+                handlers.remove(old)
+                let _ = handlers.add(event.name, .Reply)
+            }
+            handlers.dispatch(event) { _, handler =>
+                if event.sequence == .Some(0) && handler == .Edit {
+                    started.notify_all()
+                    let _ = changed.wait_timeout(5_000 * MS)
+                } else {
+                    seen.with { mut calls => calls.push(handler) }
+                }
+            }
+            if event.sequence == .Some(1) { changed.notify_all() }
+        }
+        assert result.is_err()
+        assert std.sync.Mutex.into_inner(move seen) == [.Edit, .Reply, .Log]
+    }
+}

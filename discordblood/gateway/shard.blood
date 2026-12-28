@@ -119,12 +119,19 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
             _ => (),
         }
         if login_at is .Some(at) && now >= at {
-            login_at = .None
-            if !say(mut conn, shard_identify(b, s, mut presence)) { return .Lost("could not send Identify") }
-            s.login_sent(std.sys.Clock.now())
+            let result = try_identify(b, s.shard, pace) { say(mut conn, shard_identify(b, s, mut presence)) }
+            match result {
+                .Wait(next) => login_at = .Some(next),
+                .Failed => return .Lost("could not send Identify"),
+                .Sent(sent) => {
+                    login_at = .None
+                    s.login_sent(sent)
+                },
+            }
         }
-        if s.ready && next_presence(b, mut presence, now) is .Some(frame) {
-            if !say(mut conn, frame) { return .Lost("could not update presence") }
+        if s.ready && next_presence(b, presence, now) is .Some(update) {
+            if !say(mut conn, update.frame) { return .Lost("could not update presence") }
+            presence_sent(mut presence, update, std.sys.Clock.now())
         }
         if s.ready && now >= query_at {
             let query = b.requests.with { mut q =>
@@ -175,7 +182,7 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
                 if !say(mut conn, reply) { return .Lost("could not send gateway reply") }
                 if awaiting_hello && s.interval != 0 { s.login_sent(std.sys.Clock.now()) }
             },
-            .Identify => login_at = .Some(b.login_slot(s.shard % pace)),
+            .Identify => login_at = .Some(0),
             .Dispatch { name, json, sequence } => {
                 let event = Event { shard: s.shard, name, json, sequence }
                 voice_event(b, event, s.shards)
@@ -197,16 +204,6 @@ priv fn Bot.offer(b: Bot, move pending: Pending) fails { Pending } {
         .Ok(_) => (),
         .Err(.Full { item }) => fail Pending { index, event: item },
         .Err(.Closed { item: _ }) => { let _ = b.give_up("event queue closed before the shard stopped") },
-    }
-}
-
-// Discord allows one login per bucket every five seconds.
-priv fn Bot.login_slot(b: Bot, bucket: u64) -> u64 needs { std.sys.Clock } {
-    let now = std.sys.Clock.now()
-    b.logins.with { mut m =>
-        let at = std.num.max(m.lookup(bucket) ?? 0, now)
-        m.insert(bucket, at + 5250 * MS)
-        at
     }
 }
 

@@ -1,0 +1,64 @@
+namespace discordblood
+
+test "soundboard requests group guilds by selected shard and retire only after a write" {
+    let b = Bot.new("test", Options { intents: 0, shards: 8, shard_ids: .Some([1, 5]), queue: 2 })
+    defer b.close()
+    let r = SoundboardSoundsRequest { guild_ids: [Id { value: 5 << 22 }, Id { value: 1 << 22 }, Id { value: 13 << 22 }] }
+    b.request_soundboard_sounds(r)?
+    b.requests.with { mut q =>
+        assert q.pending.len() == 2
+        let s = Session.new(5, 8, 0)
+        let .Some(item) = next_query(q, s, 0) else { assert false; return }
+        assert item.kind is .SoundboardSounds
+        assert item.frame == r#"{"op":31,"d":{"guild_ids":["20971520","54525952"]}}"#
+        assert next_query(q, s, 1) is .Some(retry) && retry.frame == item.frame
+        query_sent(mut q, item, 1)
+        assert next_query(q, s, 2).is_none()
+    }
+    assert (try b.request_soundboard_sounds(r)).is_err()
+    b.requests.with { mut q =>
+        assert q.pending.len() == 1
+        let .Some(item) = next_query(q, Session.new(1, 8, 0), 2) else { assert false; return }
+        assert item.frame == r#"{"op":31,"d":{"guild_ids":["4194304"]}}"#
+        query_sent(mut q, item, 2)
+        assert q.pending.is_empty() && q.sent.is_empty()
+    }
+    b.stop()
+    assert (try b.request_soundboard_sounds(r)).is_err()
+}
+
+test "soundboard requests validate every guild before queueing anything" {
+    let b = Bot.new("test", Options { intents: 0, shards: 2, shard_ids: .Some([0]) })
+    defer b.close()
+    let guild = Id { value: 1 }
+    assert (try b.request_soundboard_sounds(SoundboardSoundsRequest { guild_ids: [] })).is_err()
+    for bad in [Id { value: 0 }, Id { value: 1 << 22 }] {
+        assert (try b.request_soundboard_sounds(SoundboardSoundsRequest { guild_ids: [guild, bad] })).is_err()
+    }
+    b.requests.with { mut q => assert q.pending.is_empty() }
+}
+
+test "soundboard requests queued before automatic sharding stay on the right shard" {
+    let b = Bot.new("test", Options { intents: 0 })
+    defer b.close()
+    let ids: Vec<Id> = [Id { value: 9007199254740993 }, Id { value: 4194304 }, Id { value: 9007199254740994 }]
+    b.request_soundboard_sounds(SoundboardSoundsRequest { guild_ids: ids })?
+    b.requests.with { mut q =>
+        let .Some(item) = next_query(q, Session.new(0, 2, 0), 0) else { assert false; return }
+        assert item.frame == r#"{"op":31,"d":{"guild_ids":["9007199254740993","9007199254740994"]}}"#
+        assert next_query(q, Session.new(1, 2, 0), 0) is .Some(other) && other.guild.value == 4194304
+    }
+}
+
+test "soundboard requests accept exactly 4096 bytes and reject larger lists" {
+    let b = Bot.new("test", Options { intents: 0, shards: 1, queue: 1 })
+    defer b.close()
+    let r = SoundboardSoundsRequest { guild_ids: [] }
+    for i in 0..176 { r.guild_ids.push(Id { value: std.u64.MAX - i }) }
+    r.guild_ids.push(Id { value: 10000000000000000 })
+    assert (try b.request_soundboard_sounds(r)).is_err()
+    assert (try b.request_soundboard_sounds(SoundboardSoundsRequest { guild_ids: Vec.filled(1025, Id { value: 1 }) })).is_err()
+    r.guild_ids[176] = Id { value: 9007199254740993 }
+    b.request_soundboard_sounds(r)?
+    b.requests.with { mut q => assert q.pending[0].frame.len() == 4096 }
+}
