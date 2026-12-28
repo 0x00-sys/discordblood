@@ -1,14 +1,5 @@
 namespace discordblood
 
-@derive(Copy, std.Json)
-priv struct PollVote {
-    user_id: Id,
-    channel_id: Id,
-    message_id: Id,
-    guild_id: Option<Id> = .None,
-    answer_id: u64,
-}
-
 priv fn cache_vote(mut c: Cache, e: Event) fails { std.json.Bad } {
     let vote = std.json.decode<PollVote>(e.json)?
     let key = CacheKey.Message(vote.message_id)

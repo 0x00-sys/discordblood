@@ -1,0 +1,76 @@
+namespace discordblood
+
+pub const REACTION_NORMAL: u64 = 0
+pub const REACTION_BURST: u64 = 1
+
+@derive(std.Json)
+pub struct MessageReactionAdd {
+    pub user_id: Id,
+    pub channel_id: Id,
+    pub message_id: Id,
+    pub guild_id: Option<Id> = .None,
+    pub member: Option<Member> = .None,
+    pub emoji: ReactionEmoji,
+    pub message_author_id: Option<Id> = .None,
+    pub burst: bool = false,
+    pub burst_colors: Option<Vec<str>> = .None,
+    @std.Json(rename: "type") pub kind: u64 = REACTION_NORMAL,
+}
+
+@derive(std.Json)
+pub struct MessageReactionRemove {
+    pub user_id: Id,
+    pub channel_id: Id,
+    pub message_id: Id,
+    pub guild_id: Option<Id> = .None,
+    pub emoji: ReactionEmoji,
+    pub burst: bool = false,
+    @std.Json(rename: "type") pub kind: u64 = REACTION_NORMAL,
+}
+
+@derive(Copy, std.Json)
+pub struct MessageReactionRemoveAll {
+    pub channel_id: Id,
+    pub message_id: Id,
+    pub guild_id: Option<Id> = .None,
+}
+
+@derive(std.Json)
+pub struct MessageReactionRemoveEmoji {
+    pub channel_id: Id,
+    pub message_id: Id,
+    pub guild_id: Option<Id> = .None,
+    pub emoji: ReactionEmoji,
+}
+
+priv fn ReactionEmoji.check_identity(emoji: ReactionEmoji) fails { Error } {
+    if emoji.id.is_none() && !(emoji.name is .Some(name) && !name.is_empty()) {
+        fail Error { reason: "unreadable event payload" }
+    }
+}
+
+pub fn Event.message_reaction_add(e: Event) -> Option<MessageReactionAdd> fails { Error } {
+    let .Some(add) = e.decode<MessageReactionAdd>("MESSAGE_REACTION_ADD")? else { return .None }
+    add.emoji.check_identity()?
+    if add.member.take() is .Some(member) {
+        member.guild_id = add.guild_id
+        add.member = .Some(move member)
+    }
+    .Some(move add)
+}
+
+pub fn Event.message_reaction_remove(e: Event) -> Option<MessageReactionRemove> fails { Error } {
+    let .Some(remove) = e.decode<MessageReactionRemove>("MESSAGE_REACTION_REMOVE")? else { return .None }
+    remove.emoji.check_identity()?
+    .Some(move remove)
+}
+
+pub fn Event.message_reaction_remove_all(e: Event) -> Option<MessageReactionRemoveAll> fails { Error } {
+    e.decode<MessageReactionRemoveAll>("MESSAGE_REACTION_REMOVE_ALL")?
+}
+
+pub fn Event.message_reaction_remove_emoji(e: Event) -> Option<MessageReactionRemoveEmoji> fails { Error } {
+    let .Some(remove) = e.decode<MessageReactionRemoveEmoji>("MESSAGE_REACTION_REMOVE_EMOJI")? else { return .None }
+    remove.emoji.check_identity()?
+    .Some(move remove)
+}

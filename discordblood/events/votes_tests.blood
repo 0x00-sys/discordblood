@@ -1,0 +1,31 @@
+namespace discordblood
+
+test "poll vote additions identify the server, voter and selected answer" {
+    let json = r#"{"guild_id":"10","channel_id":"20","message_id":"30","user_id":"40","answer_id":7,"future":[1]}"#
+    let event = Event { shard: 2, name: "MESSAGE_POLL_VOTE_ADD", json: json.clone() }
+    let vote = event.message_poll_vote_add()?.get()?
+    assert vote.guild_id == .Some(Id { value: 10 }) && vote.channel_id.value == 20 && vote.message_id.value == 30
+    assert vote.user_id.value == 40 && vote.answer_id == 7
+    assert event.message_poll_vote_remove()?.is_none() && event.json == json
+}
+
+test "poll vote removals in a DM need no server" {
+    let event = Event { shard: 0, name: "MESSAGE_POLL_VOTE_REMOVE", json:
+        r#"{"channel_id":"20","message_id":"30","user_id":"40","answer_id":9}"# }
+    let vote = event.message_poll_vote_remove()?.get()?
+    assert vote.guild_id.is_none() && vote.channel_id.value == 20 && vote.message_id.value == 30
+    assert vote.user_id.value == 40 && vote.answer_id == 9 && event.message_poll_vote_add()?.is_none()
+}
+
+test "poll vote decoders skip unrelated events and leave malformed payloads intact" {
+    let event = Event { shard: 1, name: "FUTURE_EVENT", json: "not JSON" }
+    assert event.message_poll_vote_add()?.is_none() && event.message_poll_vote_remove()?.is_none()
+    event.name = "MESSAGE_POLL_VOTE_ADD"
+    event.json = r#"{"channel_id":"20","message_id":"30","user_id":"40"}"#
+    assert (try event.message_poll_vote_add()) is .Err(Error { reason: "unreadable event payload" })
+    event.name = "MESSAGE_POLL_VOTE_REMOVE"
+    let json = r#"{"channel_id":"20","message_id":"30","user_id":"bad","answer_id":7}"#
+    event.json = json.clone()
+    assert (try event.message_poll_vote_remove()) is .Err(Error { reason: "unreadable event payload" })
+    assert event.json == json && event.shard == 1
+}
