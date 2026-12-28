@@ -1,0 +1,71 @@
+namespace discordblood
+
+test "guild command permissions keep application defaults and special targets" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("fake-bot", Options { intents: 0 })
+        defer bot.close()
+        let app = Id { value: 10 }
+        let guild = Id { value: 20 }
+        let path = "/api/v10/applications/10/guilds/20/commands/permissions"
+        let response = r#"[{"id":"10","application_id":"10","guild_id":"20","permissions":[{"id":"20","type":1,"permission":false},{"id":"19","type":3,"permission":true}]},{"id":"30","application_id":"10","guild_id":"20","permissions":[]}]"#
+        http.ClientStubCtrl.on(.Get, .Target { target: path }, 200, response)
+
+        let listed = bot.guild_command_permissions(app, guild)?
+        assert listed.len() == 2 && listed[0].id == app
+        assert listed[0].application_id == app && listed[0].guild_id == guild
+        let defaults = listed[0].permissions
+        assert defaults.len() == 2
+        assert defaults[0].kind == COMMAND_PERMISSION_ROLE && defaults[0].id == guild && !defaults[0].permission
+        assert defaults[1].kind == COMMAND_PERMISSION_CHANNEL && defaults[1].id.value == 19 && defaults[1].permission
+        assert listed[1].id.value == 30 && listed[1].permissions.is_empty()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1 && seen[0].body == .Empty
+        assert seen[0].headers.get("authorization") == .Some("Bot fake-bot")
+        assert bot.limits.with({ mut l => l.buckets.contains("GET /applications/:app/guilds/20/commands/permissions") })
+    }
+}
+
+test "command permissions preserve unknown target types and share a route across commands" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("fake-bot", Options { intents: 0 })
+        defer bot.close()
+        let app = Id { value: 10 }
+        let guild = Id { value: 20 }
+        let path = "/api/v10/applications/10/guilds/20/commands"
+        let response = r#"{"id":"30","application_id":"10","guild_id":"20","permissions":[{"id":"9007199254740993","type":2,"permission":true},{"id":"41","type":99,"permission":false}]}"#
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path/30/permissions" }, 200, response)
+        http.ClientStubCtrl.on_get("$path/31/permissions", 200, r#"{"id":"31","application_id":"10","guild_id":"20","permissions":[]}"#)
+
+        let result = bot.command_permissions(app, guild, Id { value: 30 })?
+        assert result.id.value == 30 && result.application_id == app && result.guild_id == guild
+        assert result.permissions.len() == 2
+        let user = result.permissions[0]
+        assert user.kind == COMMAND_PERMISSION_USER && user.id.value == 9007199254740993 && user.permission
+        let unknown = result.permissions[1]
+        assert unknown.kind == 99 && unknown.id.value == 41 && !unknown.permission
+        assert bot.command_permissions(app, guild, Id { value: 31 })?.permissions.is_empty()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        for request in seen {
+            assert request.body == .Empty && request.headers.get("authorization") == .Some("Bot fake-bot")
+        }
+        let routes = bot.limits.with { mut l => l.buckets.keys() }
+        assert routes.len() == 1 && routes.contains("GET /applications/:app/guilds/20/commands/:command/permissions")
+    }
+}
+
+test "command permissions distinguish empty lists, HTTP errors and malformed replies" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let bot = Bot.new("fake-bot", Options { intents: 0 })
+        defer bot.close()
+        let app = Id { value: 10 }
+        let guild = Id { value: 20 }
+        let path = "/api/v10/applications/10/guilds/20/commands"
+        http.ClientStubCtrl.on_get("$path/permissions", 200, "[]")
+        http.ClientStubCtrl.on_get("$path/30/permissions", 403, r#"{"code":50013,"message":"fake-bot"}"#)
+        http.ClientStubCtrl.on_get("$path/31/permissions", 200, r#"{"id":"31","application_id":"10","guild_id":"20","permissions":[{"id":"fake-bot","type":1,"permission":false}]}"#)
+        assert bot.guild_command_permissions(app, guild)?.is_empty()
+        assert (try bot.command_permissions(app, guild, Id { value: 30 })) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+        assert (try bot.command_permissions(app, guild, Id { value: 31 })) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+    }
+}

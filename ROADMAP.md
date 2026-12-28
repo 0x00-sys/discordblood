@@ -25,7 +25,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Set the large server threshold in Identify
 - [ ] Pace Identify writes per token and bucket from the end of each write
 - [ ] Time out silent connections waiting for READY or RESUMED, allowing long replays
-- [ ] Reject dispatches before READY on a fresh login but allow replay on resume
+- [x] Reject dispatches before READY on a fresh login but allow replay on resume
 - [ ] Reconnect when dispatches continue without heartbeat ACKs while reads are active
 - [ ] Count presence updates from completed writes
 - [ ] Share one send limit across gateway commands and reserve room for heartbeats
@@ -43,7 +43,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Give handlers the previous cached message on edit or deletion
 - [ ] Update last message IDs for messages and new forum or media posts
 - [ ] Update or clear the last pin time on CHANNEL_PINS_UPDATE
-- [ ] Sync active threads for the parents named in THREAD_LIST_SYNC or the whole server
+- [x] Sync active threads for the parents named in THREAD_LIST_SYNC or the whole server
 - [ ] Evict archived threads and children of deleted channels
 - [ ] Track thread membership changes, including removal of the bot
 - [ ] Cache presences from server events and member chunks without clearing omitted user fields
@@ -53,7 +53,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Track soundboard changes and full list replacements
 - [ ] Track stage instances from server creation through deletion
 - [ ] Track scheduled events and preserve attendance counts across partial updates
-- [ ] Decode typing events with the channel and user
+- [x] Decode typing events with the channel and user
 - [ ] Decode ban and unban events
 - [ ] Decode invite creation and deletion
 - [ ] Decode integration changes
@@ -71,13 +71,13 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Recover missing server IDs on message events from cached channels
 - [ ] Read reply targets and forwarded message snapshots
 - [ ] Read message interaction metadata and resolved command targets
-- [ ] Preserve string and integer nonces on incoming messages
+- [x] Preserve string and integer nonces on incoming messages
 - [x] Read embed media details, including audio, video and dimensions
 - [x] Read server incident timestamps for raids, DM spam and restrictions
 - [x] Read unusual DM activity expiry without rejecting members on malformed dates
 - [x] Read forum tags, layout and default reactions from channels
 - [ ] Decode rich presence activities with timestamps, assets and application IDs
-- [ ] Build avatar URLs with server, user and default avatar fallbacks
+- [x] Build avatar URLs with server, user and default avatar fallbacks
 - [ ] Resolve mentions in message text without revealing hidden channels
 - [ ] Use the highest colored role, preferring the older role on ties
 - [ ] Calculate member and message author permissions from one consistent cache snapshot
@@ -157,10 +157,10 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 - [ ] Search server messages with filters and pagination
 - [ ] Search channel threads by name, tags and archive state
-- [ ] Return index progress and retry delay for HTTP 202 from either search
+- [x] Return index progress and retry delay for HTTP 202 from either search
 - [ ] Follow announcement channels
 - [ ] Crosspost announcement messages
-- [ ] List voice regions
+- [x] List voice regions
 - [ ] Set and clear voice channel status
 - [ ] Fetch voice states and edit stage suppression and requests to speak
 - [ ] Read back channel video quality, forum defaults and thread message totals
@@ -176,7 +176,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 ### Commands and interactions
 
-- [ ] List command permissions in a server and fetch them for one command
+- [x] List command permissions in a server and fetch them for one command
 - [ ] Edit one command's permissions with an OAuth2 bearer token
 - [ ] Register Activity entry point handlers and respond with an Activity launch
 - [ ] Request a locale and read localized command, option and choice text
@@ -188,9 +188,9 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 ### Users and applications
 
 - [x] Fetch users by ID and read the bot's own profile
-- [ ] Change the bot's username and set or clear its avatar and banner
+- [x] Change the bot's username and set or clear its avatar and banner
 - [ ] Fetch avatars, server icons and splashes from the CDN without credentials
-- [ ] Read the current OAuth2 authorization with a bearer token
+- [x] Read the current OAuth2 authorization with a bearer token
 - [ ] Fetch OpenID Connect user info and public keys
 - [ ] List the authorized user's connections
 - [ ] Fetch the authorized user's membership in a server
@@ -203,7 +203,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 ### Social SDK
 
-- [ ] Create, fetch, edit and delete lobbies with bot authorization
+- [x] Create, fetch, edit and delete lobbies with bot authorization
 - [ ] Add, update and remove lobby members, including bulk changes
 - [ ] Create or join a lobby and leave it with user authorization
 - [ ] Link and unlink lobby channels
@@ -296,7 +296,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [ ] Keep bounded Opus queues across reconnects and release them on leave
 - [ ] Skip the receive queue and reader when deafened
 - [ ] Advance RTP timestamps across pauses and wraparound
-- [ ] Parse RTP source lists and header extensions without passing extension data to Opus
+- [x] Parse RTP source lists and header extensions without passing extension data to Opus
 - [ ] Report persistent unknown speakers and decryption failures per SSRC without flooding logs
 
 ## Before 0.1.0

@@ -1,0 +1,30 @@
+namespace discordblood
+
+/// Custom avatars accept powers of two from 16 to 4096. Other sizes are ignored.
+pub fn User.avatar_url(user: User, size: u64 = 0) -> str {
+    if user.avatar is .Some(hash) && !hash.is_empty() {
+        return custom_avatar_url("https://cdn.discordapp.com/avatars/${user.id}/", hash, size)
+    }
+    let index = if user.discriminator == "0" {
+        (user.id.value >> 22) % 6
+    } else {
+        (std.num.parse_u64(user.discriminator) ?? 0) % 5
+    }
+    "https://cdn.discordapp.com/embed/avatars/$index.png"
+}
+
+/// Falls back to the user's avatar. Returns an empty string without a user.
+pub fn Member.avatar_url(member: Member, size: u64 = 0) -> str {
+    let .Some(user) = member.user else { return "" }
+    if member.guild_id is .Some(guild) && member.avatar is .Some(hash) && !hash.is_empty() {
+        return custom_avatar_url("https://cdn.discordapp.com/guilds/$guild/users/${user.id}/avatars/", hash, size)
+    }
+    user.avatar_url(size)
+}
+
+priv fn custom_avatar_url(move url: str, hash: str, size: u64) -> str {
+    std.url.encode_component(mut url, hash)
+    url.push(if hash.starts_with("a_") { ".gif" } else { ".png" })
+    if size >= 16 && size <= 4096 && (size & (size - 1)) == 0 { url.push("?size=$size") }
+    url
+}

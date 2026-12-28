@@ -104,8 +104,11 @@ priv fn Session.hello(mut s: Session, json: str, now: u64, jitter: u64, token: s
 }
 
 priv fn Session.dispatch(mut s: Session, f: Frame) -> Step {
-    s.heard = true
     let name = f.t.clone() ?? ""
+    if name != "READY" && (s.resume.is_none() || s.interval == 0) {
+        return .Reconnect { reason: "unexpected dispatch before READY" }
+    }
+    s.heard = true
     let seq = f.s ?? 0
     if name == "READY" {
         let r = std.json.decode<Ready>(f.d) catch { _ => return .Reconnect { reason: "unreadable READY" } }

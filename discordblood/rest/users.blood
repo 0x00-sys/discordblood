@@ -1,9 +1,21 @@
 namespace discordblood
 
+/// Use .Set with an image data URI or .Clear to remove the avatar or banner.
+@derive(std.Json)
+pub struct CurrentUserEdit {
+    @std.Json(omit_empty) pub username: Option<str> = .None,
+    @std.Json(omit_empty) pub avatar: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub banner: std.FieldPatch<str> = .Unchanged,
+}
+
 pub fn Bot.user(b: Bot, user: Id) -> User needs { Io } fails { Error } {
     b.request(.Get, "/users/$user", "GET /users/:user", "")?.decode<User>()?
 }
 
 pub fn Bot.current_user(b: Bot) -> User needs { Io } fails { Error } {
     b.request(.Get, "/users/@me", "GET /users/:user", "")?.decode<User>()?
+}
+
+pub fn Bot.edit_current_user(b: Bot, edit: CurrentUserEdit) -> User needs { Io } fails { Error } {
+    b.request(.Patch, "/users/@me", "PATCH /users/@me", std.json.encode(edit))?.decode<User>()?
 }

@@ -28,6 +28,24 @@ test "a new session identifies, a saved one resumes" {
     assert s.ready
 }
 
+test "only a resume can replay dispatches before the session is ready" {
+    let event = r#"{"op":0,"s":2,"t":"FUTURE_EVENT","d":42}"#
+    for name in ["PRESENCE_UPDATE", "RESUMED", "FUTURE_EVENT"] {
+        let fresh = Session.new(0, 1, 0)
+        assert get(mut fresh, HELLO, 0) == .Identify
+        let frame = "{\"op\":0,\"s\":2,\"t\":\"$name\",\"d\":42}"
+        assert get(mut fresh, frame, 1) == .Reconnect { reason: "unexpected dispatch before READY" }
+        assert !fresh.ready && fresh.resume.is_none()
+    }
+    let s = started()
+    s.opened(1)
+    assert get(mut s, event, 1) is .Reconnect { .. }
+    s.opened(2)
+    assert get(mut s, HELLO, 2) is .Send(_)
+    assert get(mut s, event, 3) == .Dispatch { name: "FUTURE_EVENT", json: "42" }
+    assert !s.ready && s.resume is .Some(r) && r.seq == 2
+}
+
 test "the first heartbeat waits for the jitter" {
     let s = Session.new(0, 1, 0)
     s.opened(0)

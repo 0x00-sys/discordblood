@@ -33,3 +33,41 @@ test "user reads propagate Discord errors and reject profiles without an ID" {
         assert (try b.current_user()) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
     }
 }
+
+test "current user edits omit unchanged fields and clear either image independently" {
+    assert std.json.encode(CurrentUserEdit {}) == "{}"
+    assert std.json.encode(CurrentUserEdit { username: .Some("helper") }) == r#"{"username":"helper"}"#
+    assert std.json.encode(CurrentUserEdit { avatar: .Clear }) == r#"{"avatar":null}"#
+    assert std.json.encode(CurrentUserEdit { banner: .Clear }) == r#"{"banner":null}"#
+}
+
+test "current user edits send image data and return the updated bot profile" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_patch("/api/v10/users/@me", 200,
+            r#"{"id":"30","username":"helper","bot":true,"avatar":"abc","banner":"def"}"#)
+        let me = b.edit_current_user(CurrentUserEdit {
+            username: .Some("helper"), avatar: .Set("data:image/png;base64,AAAA"), banner: .Set("data:image/gif;base64,BBBB"),
+        })?
+        assert me.id.value == 30 && me.username == "helper" && me.bot
+        assert me.avatar == .Some("abc") && me.banner == .Some("def")
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1 && seen[0].headers.get("authorization") == .Some("Bot test")
+        assert seen[0].body is .Json { data } &&
+            data == r#"{"username":"helper","avatar":"data:image/png;base64,AAAA","banner":"data:image/gif;base64,BBBB"}"#
+        assert b.limits.with { mut l => l.buckets.contains("PATCH /users/@me") }
+    }
+}
+
+test "current user edits send null to clear both images without renaming the bot" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_patch("/api/v10/users/@me", 200, r#"{"id":"30","avatar":null,"banner":null}"#)
+        let me = b.edit_current_user(CurrentUserEdit { avatar: .Clear, banner: .Clear })?
+        assert me.avatar.is_none() && me.banner.is_none()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body is .Json { data } && data == r#"{"avatar":null,"banner":null}"#
+    }
+}

@@ -1,0 +1,62 @@
+namespace discordblood
+
+test "only the OAuth2 request uses the access token" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/oauth2/@me", 200,
+            r#"{"application":{"id":"5","name":"app"},"scopes":["identify","future"],"expires":"2026-07-13T01:02:03.456Z","user":{"id":"6"},"unknown":true}"#)
+        let auth = b.oauth2_current_authorization(std.Redacted.new("fake-access"))?
+        assert auth.application.id.value == 5 && auth.scopes == ["identify", "future"]
+        assert auth.user is .Some(user) && user.id.value == 6
+        http.ClientStubCtrl.on_get("/api/v10/users/@me", 200, r#"{"id":"7"}"#)
+        assert b.current_user()?.id.value == 7
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && seen[0].body == .Empty
+        assert seen[0].headers.get("authorization") == .Some("Bearer fake-access")
+        assert seen[1].headers.get("authorization") == .Some("Bot test")
+        assert b.limits.with { mut l => l.buckets.len() == 2 && l.buckets.contains("Bearer GET /oauth2/@me") }
+    }
+}
+
+test "OAuth2 authorization without identify has no user" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/oauth2/@me", 200,
+            r#"{"application":{"id":"5","name":"app"},"scopes":[],"expires":"2026-07-13T01:02:03+00:00"}"#)
+        let auth = b.oauth2_current_authorization(std.Redacted.new("fake"))?
+        assert auth.user.is_none() && auth.scopes.is_empty()
+    }
+}
+
+test "OAuth2 credentials and response bodies stay out of errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        for bad in ["", "Bearer fake", "fake\r\nother"] {
+            assert (try b.oauth2_current_authorization(std.Redacted.new(bad.clone()))) is .Err(Error { reason: "invalid OAuth2 access token" })
+        }
+        let other = Bot.new("test", Options { intents: 0, api: "https://discord.com.example/api" })
+        defer other.close()
+        let access = std.Redacted.new("fake-access")
+        assert (try other.oauth2_current_authorization(access)) is .Err(Error { reason: "invalid Discord API base" })
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_get("/api/v10/oauth2/@me", 401, r#"{"code":0,"message":"fake-access"}"#)
+        assert (try b.oauth2_current_authorization(access)) is .Err(Error { reason: "Discord returned HTTP 401 (code 0)" })
+    }
+}
+
+test "OAuth2 rejects missing scopes and invalid expiry" {
+    for body in [
+        r#"{"application":{"id":"5","name":"app"},"expires":"2026-07-13T01:02:03Z"}"#,
+        r#"{"application":{"id":"5","name":"app"},"scopes":[],"expires":"bad"}"#,
+    ] {
+        provide { RestTestHost, http.Client.Stub(.empty()) } {
+            let b = Bot.new("test", Options { intents: 0 })
+            defer b.close()
+            http.ClientStubCtrl.on_get("/api/v10/oauth2/@me", 200, body)
+            assert (try b.oauth2_current_authorization(std.Redacted.new("fake"))).is_err()
+        }
+    }
+}

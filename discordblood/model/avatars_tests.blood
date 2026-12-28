@@ -1,0 +1,50 @@
+namespace discordblood
+
+test "user avatar URLs keep the hash in one path segment" {
+    let user = User { id: Id { value: 7 }, avatar: .Some("abc") }
+    assert user.avatar_url() == "https://cdn.discordapp.com/avatars/7/abc.png"
+    user.avatar = .Some("a_abc")
+    assert user.avatar_url(128) == "https://cdn.discordapp.com/avatars/7/a_abc.gif?size=128"
+    user.avatar = .Some("x/y?z#")
+    assert user.avatar_url() == "https://cdn.discordapp.com/avatars/7/x%2Fy%3Fz%23.png"
+}
+
+test "default avatars use the snowflake timestamp or the legacy discriminator" {
+    let user = std.json.decode<User>(r#"{"id":"50331647","discriminator":"0","avatar":null}"#)?
+    assert user.avatar_url(128) == "https://cdn.discordapp.com/embed/avatars/5.png"
+    user.id = Id { value: 50331648 }
+    assert user.avatar_url() == "https://cdn.discordapp.com/embed/avatars/0.png"
+    user.avatar = .Some("")
+    user.discriminator = "0009"
+    assert user.avatar_url() == "https://cdn.discordapp.com/embed/avatars/4.png"
+    user.discriminator = "bad"
+    assert user.avatar_url() == "https://cdn.discordapp.com/embed/avatars/0.png"
+}
+
+test "members prefer the server avatar then the user avatar then the default" {
+    let member = std.json.decode<Member>(r#"{"guild_id":"8","avatar":"abc","user":{"id":"7","avatar":"a_def"}}"#)?
+    assert member.avatar_url(16) == "https://cdn.discordapp.com/guilds/8/users/7/avatars/abc.png?size=16"
+    member.avatar = .Some("a_abc")
+    assert member.avatar_url(4096) == "https://cdn.discordapp.com/guilds/8/users/7/avatars/a_abc.gif?size=4096"
+    member.avatar = .Some("")
+    assert member.avatar_url(64) == "https://cdn.discordapp.com/avatars/7/a_def.gif?size=64"
+    member.avatar = .None
+    member.user = .Some(User { id: Id { value: 4194304 } })
+    assert member.avatar_url() == "https://cdn.discordapp.com/embed/avatars/1.png"
+}
+
+test "partial members need both IDs to use a server avatar" {
+    let member = Member { avatar: .Some("abc"), guild_id: .Some(Id { value: 8 }) }
+    assert member.avatar_url().is_empty()
+    member.guild_id = .None
+    member.user = .Some(User { id: Id { value: 7 }, avatar: .Some("def") })
+    assert member.avatar_url() == "https://cdn.discordapp.com/avatars/7/def.png"
+}
+
+test "avatar URLs omit unsupported sizes" {
+    let user = User { id: Id { value: 7 }, avatar: .Some("abc") }
+    let sizes: Vec<u64> = [8, 24, 8192]
+    for size in sizes {
+        assert user.avatar_url(size) == user.avatar_url()
+    }
+}
