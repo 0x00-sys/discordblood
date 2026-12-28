@@ -8,5 +8,5 @@ blood build stress.main --release -o /tmp/stress-bot || exit 1
 trap 'kill $fake' EXIT
 sleep 0.5
 timeout "${LIMIT:-60}" /tmp/stress-bot; code=$?
-curl -fsS http://127.0.0.1:18090/stats || exit 1
+curl --fail-with-body -sS http://127.0.0.1:18090/stats || exit 1
 exit $code

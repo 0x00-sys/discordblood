@@ -1,0 +1,10 @@
+namespace stress
+
+test "stress requires every scheduled send even when all dispatches arrived" {
+    assert all_posts_sent(2, 8000, 800, 20)
+    assert !all_posts_sent(2, 8000, 800, 19)
+    assert !all_posts_sent(2, 8000, 800, 0)
+    assert !all_posts_sent(2, 8000, 800, 21)
+    assert all_posts_sent(3, 21, 2, 33)
+    assert all_posts_sent(1, 5, 1, 5)
+}
