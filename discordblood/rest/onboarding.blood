@@ -1,0 +1,118 @@
+namespace discordblood
+
+pub const ONBOARDING_DEFAULT: u64 = 0
+pub const ONBOARDING_ADVANCED: u64 = 1
+pub const ONBOARDING_MULTIPLE_CHOICE: u64 = 0
+pub const ONBOARDING_DROPDOWN: u64 = 1
+
+@derive(std.Json)
+pub struct GuildOnboarding {
+    pub guild_id: Id,
+    pub prompts: Vec<OnboardingPrompt>,
+    pub default_channel_ids: Vec<Id>,
+    pub enabled: bool,
+    pub mode: u64 = ONBOARDING_DEFAULT,
+}
+
+@derive(std.Json)
+pub struct OnboardingPrompt {
+    pub id: Id,
+    @std.Json(rename: "type") pub kind: u64,
+    pub title: str,
+    pub options: Vec<OnboardingOption>,
+    pub single_select: bool,
+    pub required: bool,
+    pub in_onboarding: bool,
+}
+
+@derive(std.Json)
+pub struct OnboardingOption {
+    pub id: Id,
+    pub title: str,
+    pub description: Option<str>,
+    pub channel_ids: Vec<Id>,
+    pub role_ids: Vec<Id>,
+    pub emoji: Option<OnboardingEmoji>,
+}
+
+@derive(std.Json)
+pub struct OnboardingEmoji {
+    pub id: Option<Id>,
+    pub name: Option<str>,
+    pub animated: bool = false,
+}
+
+/// Omit a list to keep it. Send an empty list to clear it.
+@derive(std.Json)
+pub struct GuildOnboardingEdit {
+    @std.Json(omit_empty) pub prompts: Option<Vec<OnboardingPromptEdit>> = .None,
+    @std.Json(omit_empty) pub default_channel_ids: Option<Vec<Id>> = .None,
+    @std.Json(omit_empty) pub enabled: Option<bool> = .None,
+    @std.Json(omit_empty) pub mode: Option<u64> = .None,
+}
+
+@derive(std.Json)
+pub struct OnboardingPromptEdit {
+    /// Discord requires an ID even for a new prompt. Use zero for a new one.
+    pub id: Id,
+    @std.Json(rename: "type") pub kind: u64 = ONBOARDING_MULTIPLE_CHOICE,
+    pub title: str,
+    pub options: Vec<OnboardingOptionEdit>,
+    pub single_select: bool = false,
+    pub required: bool = false,
+    pub in_onboarding: bool = true,
+}
+
+@derive(std.Json)
+pub struct OnboardingOptionEdit {
+    @std.Json(omit_empty) pub id: Option<Id> = .None,
+    pub title: str,
+    pub description: Option<str> = .None,
+    pub channel_ids: Vec<Id> = [],
+    pub role_ids: Vec<Id> = [],
+    @std.Json(omit_empty) pub emoji_id: Option<Id> = .None,
+    @std.Json(omit_empty) pub emoji_name: Option<str> = .None,
+    @std.Json(omit_empty) pub emoji_animated: Option<bool> = .None,
+}
+
+pub fn Bot.guild_onboarding(b: Bot, guild: Id) -> GuildOnboarding needs { Io } fails { Error } {
+    let path = "/guilds/$guild/onboarding"
+    b.request(.Get, path, "GET $path", "")?.decode<GuildOnboarding>()?
+}
+
+pub fn Bot.edit_guild_onboarding(b: Bot, guild: Id, edit: GuildOnboardingEdit) -> GuildOnboarding needs { Io } fails { Error } {
+    if edit.mode is .Some(mode) && mode > ONBOARDING_ADVANCED { fail Error { reason: "invalid onboarding mode" } }
+    if edit.default_channel_ids is .Some(ids) && ids.len() > 500 {
+        fail Error { reason: "onboarding allows at most 500 default channels" }
+    }
+    if edit.prompts is .Some(prompts) {
+        if prompts.len() > 15 { fail Error { reason: "onboarding allows at most 15 prompts" } }
+        for prompt in prompts { prompt.check()? }
+    }
+    let path = "/guilds/$guild/onboarding"
+    b.request(.Put, path, "PUT $path", std.json.encode(edit))?.decode<GuildOnboarding>()?
+}
+
+priv fn OnboardingPromptEdit.check(prompt: OnboardingPromptEdit) fails { Error } {
+    if prompt.kind > ONBOARDING_DROPDOWN { fail Error { reason: "invalid onboarding prompt type" } }
+    if prompt.title.is_empty() || prompt.title.char_count() > 100 {
+        fail Error { reason: "an onboarding prompt title needs 1 to 100 characters" }
+    }
+    if prompt.options.is_empty() || prompt.options.len() > 50 {
+        fail Error { reason: "an onboarding prompt needs 1 to 50 options" }
+    }
+    for option in prompt.options {
+        if option.title.is_empty() || option.title.char_count() > 50 {
+            fail Error { reason: "an onboarding option title needs 1 to 50 characters" }
+        }
+        if option.description is .Some(text) && text.char_count() > 100 {
+            fail Error { reason: "an onboarding option description allows at most 100 characters" }
+        }
+        if option.emoji_name is .Some(name) && name.char_count() > 100 {
+            fail Error { reason: "an onboarding emoji name allows at most 100 characters" }
+        }
+        if option.channel_ids.len() > 50 || option.role_ids.len() > 50 {
+            fail Error { reason: "an onboarding option allows at most 50 channels and 50 roles" }
+        }
+    }
+}
