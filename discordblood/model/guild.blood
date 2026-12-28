@@ -16,6 +16,7 @@ pub struct Guild {
     pub roles: Vec<Role> = [],
     pub emojis: Vec<Emoji> = [],
     pub stickers: Vec<Sticker> = [],
+    pub stage_instances: Vec<StageInstance> = [],
     pub members: Vec<Member> = [],
     pub channels: Vec<Channel> = [],
     pub threads: Vec<Channel> = [],
