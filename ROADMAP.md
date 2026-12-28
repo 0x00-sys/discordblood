@@ -92,6 +92,37 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [x] Match each audio stream to its speaker and forget it when they leave
 - [ ] Receive and decrypt Opus frames for each speaker
 
+## Voice parity with discordgo
+
+Compared discordgo `a23b69d` with discordblood `0d243b3` and the join, speaking, gateway and transport branches.
+Signaling and recovery can use test backends. Secure audio needs a verified RTP backend with XChaCha20-Poly1305 support.
+Keep signaling and routing in discordblood. Leave MLS and frame encryption to an app-supplied DAVE backend.
+
+- [ ] Send Media Sink Wants (op 15) only when configured. Check `any` and each SSRC (0 to 100) and resend the latest settings on fresh sessions
+- [ ] Let callers combine microphone, soundshare and priority speaking flags
+- [ ] Deliver speaking flags and speaker IDs to handlers without delaying disconnects
+- [ ] Apply voice server updates in order after joining. Disconnect on a null endpoint and wait for its replacement
+- [ ] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
+- [ ] Cancel in-flight handshakes and UDP discovery on close
+- [ ] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
+- [ ] Apply the voice message size limit during resume and back off after repeated oversized messages
+- [ ] Send UDP keepalives and recover from write failures only if the socket is still current
+- [ ] Replace a pending WebSocket resume with one fresh join on UDP failure
+- [ ] Ignore stale events, retries and teardown from a previous connection or join
+- [ ] Restore active voice connections after a shard reconnect with the latest channel, mute and deaf settings
+- [ ] Create a DAVE backend per fresh session and advertise its supported version in Identify
+- [ ] Tell DAVE the local SSRC and report each remote participant joining or leaving once
+- [ ] Reject malformed DAVE messages before calling the backend
+- [ ] Stop media before closing DAVE and reject callbacks from a closed session
+- [ ] Hold the current Opus frame during DAVE transitions and expose readiness to callers
+- [ ] Route marked frames from peers that switch to DAVE before the local transition
+- [ ] Require a working transport backend before accepting the negotiated mode or consuming queued audio
+- [ ] Keep bounded Opus queues across reconnects and release them on leave
+- [ ] Skip the receive queue and reader when deafened
+- [ ] Advance RTP timestamps across pauses and wraparound
+- [ ] Parse RTP source lists and header extensions without passing extension data to Opus
+- [ ] Report persistent unknown speakers and decryption failures per SSRC without flooding logs
+
 ## Before 0.1.0
 
 - [ ] A run against the real Discord with a test bot
