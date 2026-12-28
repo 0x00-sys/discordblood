@@ -8,6 +8,8 @@ pub struct Options {
     pub intents: u64,
     /// 0 asks Discord how many.
     pub shards: u64 = 0,
+    /// Ask for individually compressed zlib payloads.
+    pub compress: bool = false,
     /// How many handlers can run at once. Each worker and shard keeps a thread, and Blood has about 256.
     pub workers: u64 = 16,
     /// How many events may wait for a worker. When it is full, shards stop reading, and nothing is lost.
