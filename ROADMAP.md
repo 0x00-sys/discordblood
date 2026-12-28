@@ -185,7 +185,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Request a locale and read localized command, option and choice text
 - [x] Return callback data when an interaction uses `with_response=true`
 - [x] Upload files in interaction callbacks
-- [ ] Upload files in original response edits and followups
+- [x] Upload files in original response edits and followups
 - [ ] Add a poll when completing a deferred reply
 
 ### Users and applications
