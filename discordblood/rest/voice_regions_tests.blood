@@ -1,0 +1,41 @@
+namespace discordblood
+
+test "voice regions keep string IDs, flags and separate routes per guild" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/voice/regions", 200,
+            r#"[{"id":"us-east","name":"US East","optimal":true,"deprecated":false,"custom":false},
+                {"id":"old","name":"Old","optimal":false,"deprecated":true,"custom":false}]"#)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/9007199254740993/regions", 200,
+            r#"[{"id":"vip-event","name":"Event","optimal":false,"deprecated":false,"custom":true}]"#)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/21/regions", 200, "[]")
+        let regions = b.voice_regions()?
+        assert regions.len() == 2 && regions[0].id == "us-east" && regions[0].name == "US East"
+        assert regions[0].optimal && !regions[0].deprecated && !regions[0].custom
+        assert regions[1].id == "old" && regions[1].deprecated && !regions[1].optimal
+        let guild = b.guild_voice_regions(Id { value: 9007199254740993 })?
+        assert guild.len() == 1 && guild[0].id == "vip-event" && guild[0].custom
+        assert b.guild_voice_regions(Id { value: 21 })?.is_empty()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3
+        for request in seen {
+            assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bot test")
+        }
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 3 && routes.contains("GET /voice/regions")
+        assert routes.contains("GET /guilds/9007199254740993/regions") && routes.contains("GET /guilds/21/regions")
+    }
+}
+
+test "voice regions reject missing IDs and propagate Discord errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/voice/regions", 200,
+            r#"[{"name":"East","optimal":true,"deprecated":false,"custom":false}]"#)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/40/regions", 404, r#"{"code":10004,"message":"Unknown Guild"}"#)
+        assert (try b.voice_regions()) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.guild_voice_regions(Id { value: 40 })) is .Err(Error { reason: "Discord returned HTTP 404 (code 10004)" })
+    }
+}

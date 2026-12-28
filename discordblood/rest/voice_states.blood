@@ -1,0 +1,62 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct UserVoiceState {
+    pub guild_id: Option<Id> = .None,
+    pub channel_id: Option<Id>,
+    pub user_id: Id,
+    pub member: Option<Member> = .None,
+    pub session_id: str = "",
+    pub deaf: bool = false,
+    pub mute: bool = false,
+    pub self_deaf: bool = false,
+    pub self_mute: bool = false,
+    pub self_stream: bool = false,
+    pub self_video: bool = false,
+    pub suppress: bool = false,
+    pub request_to_speak_timestamp: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct CurrentUserVoiceStateEdit {
+    @std.Json(omit_empty) pub channel_id: Option<Id> = .None,
+    @std.Json(omit_empty) pub suppress: Option<bool> = .None,
+    /// Set a present or future ISO 8601 timestamp. .Clear withdraws the request.
+    @std.Json(omit_empty) pub request_to_speak_timestamp: std.FieldPatch<str> = .Unchanged,
+}
+
+@derive(Copy, std.Json)
+pub struct UserVoiceStateEdit {
+    @std.Json(omit_empty) pub channel_id: Option<Id> = .None,
+    @std.Json(omit_empty) pub suppress: Option<bool> = .None,
+}
+
+pub fn Bot.current_user_voice_state(b: Bot, guild: Id) -> Option<UserVoiceState> needs { Io } fails { Error } {
+    fetch_voice_state(b, guild, "@me")?
+}
+
+pub fn Bot.user_voice_state(b: Bot, guild: Id, user: Id) -> Option<UserVoiceState> needs { Io } fails { Error } {
+    fetch_voice_state(b, guild, "$user")?
+}
+
+priv fn fetch_voice_state(b: Bot, guild: Id, user: str) -> Option<UserVoiceState> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/voice-states"
+    let reply = b.request(.Get, "$path/$user", "GET $path/:user", "")?
+    let .Some(state) = reply.decode<Option<UserVoiceState>>()? else { return .None }
+    state.guild_id = .Some(guild)
+    if state.member.take() is .Some(member) {
+        member.guild_id = .Some(guild)
+        state.member = .Some(move member)
+    }
+    .Some(move state)
+}
+
+pub fn Bot.edit_current_user_voice_state(b: Bot, guild: Id, edit: CurrentUserVoiceStateEdit) needs { Io } fails { Error } {
+    let path = "/guilds/$guild/voice-states/@me"
+    let _ = b.request(.Patch, path, "PATCH $path", std.json.encode(edit))?
+}
+
+pub fn Bot.edit_user_voice_state(b: Bot, guild: Id, user: Id, edit: UserVoiceStateEdit) needs { Io } fails { Error } {
+    let path = "/guilds/$guild/voice-states"
+    let _ = b.request(.Patch, "$path/$user", "PATCH $path/:user", std.json.encode(edit))?
+}

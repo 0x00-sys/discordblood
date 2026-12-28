@@ -1,0 +1,66 @@
+namespace discordblood
+
+priv const RTP_TAG_BYTES: u64 = 16
+
+pub struct VoiceRtpPacket {
+    pub sequence: u16,
+    pub timestamp: u32,
+    pub ssrc: u32,
+    pub marker: bool,
+    pub payload_type: u8,
+    pub extension_profile: Option<u16>,
+    pub header: [u8],
+    pub ciphertext: [u8],
+    pub nonce_counter: u32,
+    priv sources: [u8],
+    priv extension_bytes: u64,
+    priv padded: bool,
+}
+
+/// For Discord's rtpsize modes, authenticate header as additional data. The ciphertext includes the tag.
+pub fn VoiceRtpPacket.parse(packet: [u8]) -> Option<VoiceRtpPacket> from { packet } {
+    if packet.len() < 12 || (packet[0] & 0xc0) != 0x80 { return .None }
+    let sources_end = 12 + 4 * (packet[0] & 0x0f).to_u64()
+    let header_end = sources_end
+    let extension_profile: Option<u16> = .None
+    let extension_bytes: u64 = 0
+    if (packet[0] & 0x10) != 0 {
+        header_end += 4
+        if packet.len() < header_end { return .None }
+        extension_profile = .Some(std.bytes.load_u16_be(packet, sources_end))
+        extension_bytes = 4 * std.bytes.load_u16_be(packet, sources_end + 2).to_u64()
+    }
+    let nonce_at = packet.len() - 4
+    if nonce_at <= header_end + extension_bytes + RTP_TAG_BYTES { return .None }
+    .Some(VoiceRtpPacket {
+        sequence: std.bytes.load_u16_be(packet, 2),
+        timestamp: std.bytes.load_u32_be(packet, 4),
+        ssrc: std.bytes.load_u32_be(packet, 8),
+        marker: (packet[1] & 0x80) != 0,
+        payload_type: packet[1] & 0x7f,
+        extension_profile,
+        header: packet[..header_end],
+        ciphertext: packet[header_end..nonce_at],
+        nonce_counter: std.bytes.load_u32_be(packet, nonce_at),
+        sources: packet[12..sources_end],
+        extension_bytes,
+        padded: (packet[0] & 0x20) != 0,
+    })
+}
+
+pub fn VoiceRtpPacket.csrc(p: VoiceRtpPacket, index: u64) -> Option<u32> {
+    if index >= p.sources.len() / 4 { return .None }
+    .Some(std.bytes.load_u32_be(p.sources, 4 * index))
+}
+
+/// Pass the authenticated transport plaintext. The returned media may still need DAVE decryption.
+pub fn VoiceRtpPacket.payload(p: VoiceRtpPacket, plaintext: [u8]) -> Option<[u8]> from { plaintext } {
+    let end = plaintext.len()
+    if end <= p.extension_bytes || end + RTP_TAG_BYTES != p.ciphertext.len() { return .None }
+    if p.padded {
+        let padding = plaintext[end - 1].to_u64()
+        if padding == 0 || padding >= end - p.extension_bytes { return .None }
+        end -= padding
+    }
+    .Some(plaintext[p.extension_bytes..end])
+}

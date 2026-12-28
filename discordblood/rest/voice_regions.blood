@@ -1,0 +1,20 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct VoiceRegion {
+    pub id: str,
+    pub name: str,
+    pub optimal: bool,
+    pub deprecated: bool,
+    pub custom: bool,
+}
+
+pub fn Bot.voice_regions(b: Bot) -> Vec<VoiceRegion> needs { Io } fails { Error } {
+    b.request(.Get, "/voice/regions", "GET /voice/regions", "")?.decode<Vec<VoiceRegion>>()?
+}
+
+/// Includes VIP regions when the guild has access to them.
+pub fn Bot.guild_voice_regions(b: Bot, guild: Id) -> Vec<VoiceRegion> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/regions"
+    b.request(.Get, path, "GET $path", "")?.decode<Vec<VoiceRegion>>()?
+}

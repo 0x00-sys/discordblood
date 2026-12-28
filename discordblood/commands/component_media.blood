@@ -1,0 +1,104 @@
+namespace discordblood
+
+@derive(Copy, std.Json)
+pub struct ContentScanMetadata { pub flags: u64 }
+
+/// Only url is sent to Discord.
+pub struct UnfurledMediaItem {
+    pub url: str,
+    pub proxy_url: Option<str> = .None,
+    pub width: Option<u64> = .None,
+    pub height: Option<u64> = .None,
+    pub content_type: Option<str> = .None,
+    pub attachment_id: Option<Id> = .None,
+    pub loading_state: u64 = 0,
+    pub flags: u64 = 0,
+    pub placeholder: Option<str> = .None,
+    pub placeholder_version: Option<u64> = .None,
+    pub content_scan_metadata: Option<ContentScanMetadata> = .None,
+}
+
+@derive(std.Json)
+priv struct MediaResponse {
+    url: str,
+    proxy_url: Option<str>,
+    width: Option<u64>,
+    height: Option<u64>,
+    content_type: Option<str>,
+    attachment_id: Option<Id>,
+    loading_state: u64 = 0,
+    flags: u64 = 0,
+    placeholder: Option<str>,
+    placeholder_version: Option<u64>,
+    content_scan_metadata: Option<ContentScanMetadata>,
+}
+
+impl std.Json for UnfurledMediaItem {
+    fn to_json(item: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "{\"url\":")
+        std.Json.to_json(item.url, mut out, mut at)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let item: MediaResponse = std.Json.from_json_at(bytes, mut at, depth)?
+        UnfurledMediaItem {
+            url: item.url, proxy_url: item.proxy_url, width: item.width, height: item.height,
+            content_type: item.content_type, attachment_id: item.attachment_id, loading_state: item.loading_state,
+            flags: item.flags, placeholder: item.placeholder, placeholder_version: item.placeholder_version,
+            content_scan_metadata: item.content_scan_metadata,
+        }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "unfurled media item", found: .Missing }
+    }
+}
+
+/// Discord supplies name and size in responses.
+pub struct FileComponent {
+    pub kind: u64 = 13,
+    pub id: Option<u64> = .None,
+    /// Use attachment:// followed by the uploaded filename.
+    pub file: UnfurledMediaItem,
+    pub spoiler: bool = false,
+    pub name: Option<str> = .None,
+    pub size: Option<u64> = .None,
+}
+
+@derive(std.Json)
+priv struct FileComponentPayload {
+    @std.Json(rename: "type") kind: u64 = 13,
+    @std.Json(omit_empty) id: Option<u64> = .None,
+    file: UnfurledMediaItem,
+    spoiler: bool = false,
+    @std.Json(omit_empty) name: Option<str> = .None,
+    @std.Json(omit_empty) size: Option<u64> = .None,
+}
+
+impl std.Json for FileComponent {
+    fn to_json(item: Self, mut out: [u8], mut at: u64) {
+        std.Json.to_json(FileComponentPayload {
+            kind: item.kind, id: item.id, file: UnfurledMediaItem { url: item.file.url.clone() }, spoiler: item.spoiler,
+        }, mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let item: FileComponentPayload = std.Json.from_json_at(bytes, mut at, depth)?
+        FileComponent {
+            kind: item.kind, id: item.id, file: item.file, spoiler: item.spoiler, name: item.name, size: item.size,
+        }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "file component", found: .Missing }
+    }
+}

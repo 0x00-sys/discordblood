@@ -24,9 +24,6 @@ pub struct Section {
 }
 
 @derive(std.Json)
-pub struct UnfurledMediaItem { pub url: str }
-
-@derive(std.Json)
 pub struct Thumbnail {
     @std.Json(rename: "type") pub kind: u64 = 11,
     @std.Json(omit_empty) pub id: Option<u64> = .None,
@@ -47,15 +44,6 @@ pub struct MediaGallery {
 pub struct MediaGalleryItem {
     pub media: UnfurledMediaItem,
     @std.Json(omit_empty) pub description: Option<str> = .None,
-    pub spoiler: bool = false,
-}
-
-@derive(std.Json)
-pub struct FileComponent {
-    @std.Json(rename: "type") pub kind: u64 = 13,
-    @std.Json(omit_empty) pub id: Option<u64> = .None,
-    /// Use attachment:// followed by the uploaded filename.
-    pub file: UnfurledMediaItem,
     pub spoiler: bool = false,
 }
 

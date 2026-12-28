@@ -1,26 +1,22 @@
 namespace discordblood
 
-@derive(std.Json)
+pub const EMBED_MEDIA_IS_ANIMATED: u64 = 1 << 5
+
+/// Sending an embed keeps only the URLs of its images and omits audio, video, type and flags.
 pub struct Embed {
-    @std.Json(omit_empty: true)
+    pub kind: str = "",
     pub title: str = "",
-    @std.Json(omit_empty: true)
     pub description: str = "",
-    @std.Json(omit_empty: true)
     pub url: str = "",
-    @std.Json(omit_empty: true)
     pub timestamp: str = "",
-    @std.Json(omit_empty: true)
     pub color: Option<u64> = .None,
-    @std.Json(omit_empty: true)
     pub footer: Option<EmbedFooter> = .None,
-    @std.Json(omit_empty: true)
     pub author: Option<EmbedAuthor> = .None,
-    @std.Json(omit_empty: true)
     pub thumbnail: Option<EmbedImage> = .None,
-    @std.Json(omit_empty: true)
     pub image: Option<EmbedImage> = .None,
-    @std.Json(omit_empty: true)
+    pub video: Option<EmbedVideo> = .None,
+    pub audio: Option<EmbedAudio> = .None,
+    pub flags: u64 = 0,
     pub fields: Vec<EmbedField> = [],
 }
 
@@ -48,5 +44,110 @@ pub struct EmbedFooter {
     pub icon_url: str = "",
 }
 
+pub struct EmbedImage {
+    pub url: str,
+    pub proxy_url: str = "",
+    pub width: Option<u64> = .None,
+    pub height: Option<u64> = .None,
+    pub content_type: Option<str> = .None,
+    pub placeholder: Option<str> = .None,
+    pub placeholder_version: Option<u64> = .None,
+    pub description: Option<str> = .None,
+    pub flags: u64 = 0,
+}
+
 @derive(std.Json)
-pub struct EmbedImage { pub url: str }
+pub struct EmbedVideo {
+    pub url: Option<str> = .None,
+    pub proxy_url: str = "",
+    pub width: Option<u64> = .None,
+    pub height: Option<u64> = .None,
+    pub content_type: Option<str> = .None,
+    pub placeholder: Option<str> = .None,
+    pub placeholder_version: Option<u64> = .None,
+    pub description: Option<str> = .None,
+    pub flags: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct EmbedAudio {
+    pub url: Option<str> = .None,
+    pub proxy_url: str = "",
+    pub content_type: Option<str> = .None,
+    pub description: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct EmbedPayload {
+    @std.Json(rename: "type", omit_empty: true) kind: str = "",
+    @std.Json(omit_empty) title: str = "",
+    @std.Json(omit_empty) description: str = "",
+    @std.Json(omit_empty) url: str = "",
+    @std.Json(omit_empty) timestamp: str = "",
+    @std.Json(omit_empty) color: Option<u64> = .None,
+    @std.Json(omit_empty) footer: Option<EmbedFooter> = .None,
+    @std.Json(omit_empty) author: Option<EmbedAuthor> = .None,
+    @std.Json(omit_empty) thumbnail: Option<EmbedImage> = .None,
+    @std.Json(omit_empty) image: Option<EmbedImage> = .None,
+    @std.Json(omit_empty) video: Option<EmbedVideo> = .None,
+    @std.Json(omit_empty) audio: Option<EmbedAudio> = .None,
+    @std.Json(omit_empty) flags: Option<u64> = .None,
+    @std.Json(omit_empty) fields: Vec<EmbedField> = [],
+}
+
+@derive(std.Json)
+priv struct EmbedImageUrl { url: str }
+
+impl std.Json for EmbedImage {
+    fn to_json(image: Self, mut out: [u8], mut at: u64) {
+        std.Json.to_json(EmbedImageUrl { url: image.url.clone() }, mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let media: EmbedVideo = std.Json.from_json_at(bytes, mut at, depth)?
+        let .Some(url) = media.url else { fail std.json.Bad { at, expected: "image URL", found: .Missing } }
+        EmbedImage {
+            url: url.clone(), proxy_url: media.proxy_url, width: media.width, height: media.height,
+            content_type: media.content_type, placeholder: media.placeholder, placeholder_version: media.placeholder_version,
+            description: media.description, flags: media.flags,
+        }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "embed image", found: .Missing }
+    }
+}
+
+impl std.Json for Embed {
+    fn to_json(embed: Self, mut out: [u8], mut at: u64) {
+        let payload = EmbedPayload {
+            title: embed.title.clone(), description: embed.description.clone(), url: embed.url.clone(),
+            timestamp: embed.timestamp.clone(), color: embed.color, footer: embed.footer.clone(),
+            author: embed.author.clone(), thumbnail: embed.thumbnail.clone(),
+            image: embed.image.clone(), fields: embed.fields.clone(),
+        }
+        std.Json.to_json(payload, mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let data: EmbedPayload = std.Json.from_json_at(bytes, mut at, depth)?
+        Embed {
+            kind: data.kind, title: data.title, description: data.description, url: data.url,
+            timestamp: data.timestamp, color: data.color, footer: data.footer, author: data.author,
+            thumbnail: data.thumbnail, image: data.image, video: data.video, audio: data.audio,
+            flags: data.flags ?? 0, fields: data.fields,
+        }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "embed", found: .Missing }
+    }
+}

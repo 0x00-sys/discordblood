@@ -103,6 +103,53 @@ test "v2 webhook sends and edits enable components and preserve valid flags" {
     }
 }
 
+test "v2 gallery and file details stay out of edits that reuse a container" {
+    let response = r#"{
+        "type":17,"id":1,"components":[
+            {"type":12,"id":2,"items":[{"description":"Clip","spoiler":true,"media":{
+                "url":"attachment://clip.mp4","proxy_url":"https://cdn.example/clip.mp4",
+                "width":1280,"height":720,"content_type":"video/mp4","attachment_id":"9007199254740993",
+                "loading_state":2,"flags":4,"placeholder":"hash","placeholder_version":1,
+                "content_scan_metadata":{"flags":5}
+            }}]},
+            {"type":13,"id":3,"file":{"url":"attachment://report.pdf","content_type":"application/pdf"},
+             "name":"report.pdf","size":2048,"spoiler":true}
+        ]
+    }"#
+    let component = std.json.decode<MessageComponent>(response)?
+    let .Container(box) = component else { assert false; return }
+    let .Gallery(gallery) = box.components[0] else { assert false; return }
+    let media = gallery.items[0].media
+    assert media.proxy_url == .Some("https://cdn.example/clip.mp4")
+    assert media.width == .Some(1280) && media.height == .Some(720)
+    assert media.content_type == .Some("video/mp4")
+    assert media.attachment_id == .Some(Id { value: 9007199254740993 })
+    assert media.loading_state == 2 && media.flags == 4
+    assert media.placeholder == .Some("hash") && media.placeholder_version == .Some(1)
+    assert media.content_scan_metadata is .Some(scan) && scan.flags == 5
+    let .File(file) = box.components[1] else { assert false; return }
+    assert file.name == .Some("report.pdf") && file.size == .Some(2048)
+    assert file.file.content_type == .Some("application/pdf")
+    assert file.file.content_scan_metadata.is_none()
+    let edit = MessageEdit { components_v2: .Some([component]) }
+    let body = std.json.encode(edit)
+    assert body.contains(r#""components":[{"type":17,"id":1,"components":[{"type":12,"id":2,"items":[{"media":{"url":"attachment://clip.mp4"},"description":"Clip","spoiler":true}]},{"type":13,"id":3,"file":{"url":"attachment://report.pdf"},"spoiler":true}],"spoiler":false}]"#)
+}
+
+test "v2 thumbnail media keeps future values and accepts null dimensions" {
+    let thumbnail = std.json.decode<Thumbnail>(r#"{
+        "type":11,"size":4,"media":{
+            "url":"https://example.com/image","width":null,"height":null,"loading_state":99,
+            "flags":4294967297,"placeholder_version":42,"content_scan_metadata":{"flags":1024},"future":true
+        }
+    }"#)?
+    assert thumbnail.media.width.is_none() && thumbnail.media.height.is_none()
+    assert thumbnail.media.loading_state == 99 && thumbnail.media.flags == 4294967297
+    assert thumbnail.media.placeholder_version == .Some(42)
+    assert thumbnail.media.content_scan_metadata is .Some(scan) && scan.flags == 1024
+    assert std.json.encode(thumbnail) == r#"{"type":11,"media":{"url":"https://example.com/image"},"spoiler":false,"size":4}"#
+}
+
 test "v2 uploads bind file and media references to new or retained attachments" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("test", Options { intents: 0 })

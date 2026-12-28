@@ -1,0 +1,113 @@
+namespace discordblood
+
+test "lobby requests use bot authorization and return the lobby from Discord" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let path = "/api/v10/lobbies/17"
+        http.ClientStubCtrl.on_post("/api/v10/lobbies", 201, r#"{"id":"17","application_id":"18","metadata":{"mode":"ranked"},"members":[{"id":"19","metadata":null,"flags":1,"additional_name":"Blue"}]}"#)
+        http.ClientStubCtrl.on_get(path, 200, r#"{"id":"17","application_id":"18","metadata":null,"members":[{"id":"19","metadata":{"team":"blue"}}],"linked_channel":{"id":"20","type":0}}"#)
+        http.ClientStubCtrl.on_patch(path, 200, r#"{"id":"17","application_id":"18","metadata":null,"members":[]}"#)
+        http.ClientStubCtrl.on_delete(path, 204, "")
+
+        let metadata: Map<str, str> = Map.new()
+        metadata.insert("mode", "ranked")
+        let member = LobbyMemberParams {
+            id: Id { value: 19 }, metadata: .Clear, flags: .Some(LOBBY_MEMBER_CAN_LINK_LOBBY), additional_name: .Set("Blue"),
+        }
+        let created = b.create_lobby(LobbyParams {
+            metadata: .Set(metadata), members: .Some([member]), idle_timeout_seconds: .Some(300),
+        })?
+        assert created.id.value == 17 && created.application_id.value == 18
+        assert created.metadata is .Some(fields) && fields.get("mode")? == "ranked"
+        assert created.members.len() == 1 && created.members[0].id.value == 19
+        assert created.members[0].metadata.is_none() && created.members[0].flags == LOBBY_MEMBER_CAN_LINK_LOBBY
+        assert created.members[0].additional_name == .Some("Blue")
+
+        let fetched = b.lobby(created.id)?
+        assert fetched.metadata.is_none() && fetched.members[0].flags == 0
+        assert fetched.members[0].metadata is .Some(info) && info.get("team")? == "blue"
+        assert fetched.linked_channel is .Some(channel) && channel.id.value == 20
+        let edited = b.edit_lobby(created.id, LobbyParams { metadata: .Clear, members: .Some([]) })?
+        assert edited.members.is_empty() && edited.linked_channel.is_none()
+        b.delete_lobby(created.id)?
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 4
+        for request in seen { assert request.headers.get("authorization") == .Some("Bot test") }
+        assert seen[0].body == .Json { data: r#"{"metadata":{"mode":"ranked"},"members":[{"id":"19","metadata":null,"flags":1,"additional_name":"Blue"}],"idle_timeout_seconds":300}"# }
+        assert seen[1].body.is_empty() && seen[3].body.is_empty()
+        assert seen[2].body == .Json { data: r#"{"metadata":null,"members":[]}"# }
+    }
+}
+
+test "lobby edits distinguish omitted fields from empty values and nulls" {
+    assert std.json.encode(LobbyParams {}) == "{}"
+    assert std.json.encode(LobbyParams { idle_timeout_seconds: .Some(5) }) == r#"{"idle_timeout_seconds":5}"#
+    assert std.json.encode(LobbyParams { metadata: .Set(Map.new()) }) == r#"{"metadata":{}}"#
+    let first = LobbyMemberParams { id: Id { value: 1 } }
+    let second = LobbyMemberParams { id: Id { value: 2 }, metadata: .Set(Map.new()), flags: .Some(0), additional_name: .Clear }
+    let edit = LobbyParams { members: .Some([first, second]) }
+    assert std.json.encode(edit) == r#"{"members":[{"id":"1"},{"id":"2","metadata":{},"flags":0,"additional_name":null}]}"#
+}
+
+test "lobby requests accept the inclusive limits" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let body = r#"{"id":"17","application_id":"18","metadata":{},"members":[]}"#
+        http.ClientStubCtrl.on_post("/api/v10/lobbies", 201, body)
+        http.ClientStubCtrl.on_patch("/api/v10/lobbies/17", 200, body)
+        let members: Vec<LobbyMemberParams> = []
+        for i in 1..=25 { members.push(LobbyMemberParams { id: Id { value: i } }) }
+        members[0].additional_name = .Set(std.text.repeat("é", 80))
+        let metadata: Map<str, str> = Map.new()
+        metadata.insert("key", std.text.repeat("é", 997))
+        let lobby = b.create_lobby(LobbyParams {
+            metadata: .Set(metadata), members: .Some(members), idle_timeout_seconds: .Some(5),
+        })?
+        assert lobby.metadata is .Some(fields) && fields.is_empty()
+        let _ = b.edit_lobby(lobby.id, LobbyParams { idle_timeout_seconds: .Some(604800) })?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[1].body == .Json { data: r#"{"idle_timeout_seconds":604800}"# }
+    }
+}
+
+test "lobby limits reject invalid requests before sending them" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 17 }
+        let invalid: Vec<u64> = [4, 604801]
+        for seconds in invalid {
+            assert (try b.create_lobby(LobbyParams { idle_timeout_seconds: .Some(seconds) })).is_err()
+        }
+        let members: Vec<LobbyMemberParams> = []
+        for i in 1..=26 { members.push(LobbyMemberParams { id: Id { value: i } }) }
+        assert (try b.edit_lobby(id, LobbyParams { members: .Some(members) })).is_err()
+        for name in ["", std.text.repeat("x", 81)] {
+            let member = LobbyMemberParams { id, additional_name: .Set(name.clone()) }
+            assert (try b.create_lobby(LobbyParams { members: .Some([member]) })).is_err()
+        }
+        let metadata: Map<str, str> = Map.new()
+        metadata.insert("a", std.text.repeat("é", 997))
+        metadata.insert("b", "cd")
+        assert (try b.edit_lobby(id, LobbyParams { metadata: .Set(metadata.clone()) })).is_err()
+        let member = LobbyMemberParams { id, metadata: .Set(metadata) }
+        assert (try b.create_lobby(LobbyParams { members: .Some([member]) })).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "lobby reads share a route across IDs and report invalid replies and HTTP errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/lobbies/7", 200, r#"{"id":"7","members":[]}"#)
+        http.ClientStubCtrl.on_get("/api/v10/lobbies/8", 404, r#"{"code":10031}"#)
+        assert (try b.lobby(Id { value: 7 })) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.lobby(Id { value: 8 })) is .Err(Error { reason: "Discord returned HTTP 404 (code 10031)" })
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 1 && routes.contains("GET /lobbies/:lobby")
+    }
+}

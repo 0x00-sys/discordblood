@@ -12,7 +12,9 @@ priv fn cache_role(mut c: Cache, shard: u64, guild: Id, role: Role) {
 priv fn cache_channel(mut c: Cache, shard: u64, guild: Option<Id>, channel: Channel) {
     let ch = channel.clone()
     ch.guild_id = guild
-    cache_put(mut c, .Channel(ch.id), Record { shard, guild, channel: .Some(ch.id), json: std.json.encode(ch) })
+    cache_put(mut c, .Channel(ch.id), Record {
+        shard, guild, channel: .Some(ch.id), thread_parent: cached_thread_parent(ch), json: std.json.encode(ch),
+    })
 }
 
 priv fn mark_unavailable(mut c: Cache, id: Id, shard: u64) fails { std.json.Bad } {
