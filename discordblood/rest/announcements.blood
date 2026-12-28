@@ -1,0 +1,16 @@
+namespace discordblood
+
+@derive(Copy, std.Json)
+pub struct FollowedChannel {
+    pub channel_id: Id,
+    pub webhook_id: Id,
+}
+
+@derive(Copy, std.Json)
+priv struct FollowTarget { webhook_channel_id: Id }
+
+pub fn Bot.follow_announcement_channel(b: Bot, source: Id, target: Id) -> FollowedChannel needs { Io } fails { Error } {
+    let path = "/channels/$source/followers"
+    let body = FollowTarget { webhook_channel_id: target }
+    b.request(.Post, path, "POST $path", std.json.encode(body))?.decode<FollowedChannel>()?
+}

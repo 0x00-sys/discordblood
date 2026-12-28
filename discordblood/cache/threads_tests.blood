@@ -68,3 +68,97 @@ test "thread sync removes stale records before applying the shared cache limit" 
     thread_sync(b, r#"{"guild_id":"3","threads":[]}"#)
     assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
 }
+
+test "archiving a thread drops its messages and reopening starts clean" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })
+    defer b.close()
+    let id = Id { value: 4 }
+    remember_guild(b)
+    remember(b, 4)
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":"5","channel_id":"4","guild_id":"3"}"# })
+    cache_event(b, Event { shard: 0, name: "THREAD_UPDATE", json: r#"{"id":"4","type":11,"guild_id":"3","parent_id":"2","thread_metadata":{"archived":true,"archive_timestamp":"2026-10-30T12:00:00Z","auto_archive_duration":60}}"# })
+    assert b.cached_channel(id).is_none() && b.cached_message(Id { value: 5 }).is_none()
+    assert b.cached_message(id).is_some() && b.cached_channel(Id { value: 2 }).is_some()
+    cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":"4","type":11,"guild_id":"3","parent_id":"2","name":"reopened"}"# })
+    assert b.cached_channel(id) is .Some(t) && t.name == .Some("reopened")
+    assert b.cached_message(Id { value: 5 }).is_none()
+}
+
+test "partial thread events retain scope and reject conflicting archives" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 4 })
+    defer b.close()
+    let id = Id { value: 4 }
+    cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":"4","type":12,"guild_id":"3","parent_id":"2","name":"old"}"# })
+    cache_event(b, Event { shard: 0, name: "THREAD_UPDATE", json: r#"{"id":"4","name":"new"}"# })
+    assert b.cached_channel(id) is .Some(t) && t.name == .Some("new") && t.guild_id == .Some(Id { value: 3 }) && t.parent_id == .Some(Id { value: 2 })
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":"5","channel_id":"4"}"# })
+    for json in [
+        r#"{"id":"4","guild_id":"6","thread_metadata":{"archived":true}}"#,
+        r#"{"id":"4","parent_id":"7","thread_metadata":{"archived":true}}"#,
+        r#"{"id":"4","type":0,"thread_metadata":{"archived":true}}"#,
+        r#"{"id":"4","thread_metadata":{"archived":"yes"}}"#,
+        r#"{"thread_metadata":{"archived":true}}"#,
+    ] {
+        cache_event(b, Event { shard: 0, name: "THREAD_UPDATE", json: json.clone() })
+        assert b.cached_channel(id).is_some() && b.cached_message(Id { value: 5 }).is_some()
+    }
+    cache_event(b, Event { shard: 0, name: "THREAD_UPDATE", json: r#"{"id":"4","thread_metadata":{"archived":true}}"# })
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+}
+
+test "channel deletion evicts only its child threads and their messages in that guild" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 16 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"3","channels":[{"id":"2","type":15},{"id":"9","type":0,"parent_id":"2"}],"threads":[{"id":"4","type":11,"parent_id":"2"},{"id":"5","type":10,"parent_id":"2"},{"id":"6","type":12,"parent_id":"8"},{"id":"7","type":12}]}"# })
+    cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":"10","type":11,"guild_id":"11","parent_id":"2"}"# })
+    remember(b, 12)
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":"13","channel_id":"4","guild_id":"3"}"# })
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":"14","channel_id":"6","guild_id":"3"}"# })
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":"15","channel_id":"10","guild_id":"11"}"# })
+    cache_event(b, Event { shard: 0, name: "CHANNEL_DELETE", json: r#"{"id":"2"}"# })
+    let removed: Vec<u64> = [2, 4, 5]
+    let kept: Vec<u64> = [6, 7, 9, 10]
+    for id in removed { assert b.cached_channel(Id { value: id }).is_none() }
+    for id in kept { assert b.cached_channel(Id { value: id }).is_some() }
+    for id in 12..14 { assert b.cached_message(Id { value: id }).is_none() }
+    for id in 14..16 { assert b.cached_message(Id { value: id }).is_some() }
+}
+
+test "a thread message keeps its parent after eviction and an edit" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":"4","type":11,"guild_id":"3","parent_id":"2"}"# })
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":"5","channel_id":"4","guild_id":"3"}"# })
+    assert b.cached_channel(Id { value: 4 }).is_none()
+    cache_event(b, Event { shard: 0, name: "MESSAGE_UPDATE", json: r#"{"id":"5","channel_id":"4","content":"new"}"# })
+    cache_event(b, Event { shard: 0, name: "CHANNEL_DELETE", json: r#"{"id":"2","guild_id":"8"}"# })
+    assert b.cached_message(Id { value: 5 }) is .Some(m) && m.content == "new"
+    cache_event(b, Event { shard: 0, name: "CHANNEL_DELETE", json: r#"{"id":"2","guild_id":"3"}"# })
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+}
+
+test "archived snapshots never take a slot and uncached archives clear surviving messages" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+    defer b.close()
+    remember(b, 1)
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"6","threads":[{"id":"4","type":11,"thread_metadata":{"archived":true,"archive_timestamp":"2026-10-30T12:00:00Z","auto_archive_duration":60}}]}"# })
+    cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":"4","type":11,"guild_id":"6","thread_metadata":{"archived":true,"archive_timestamp":"2026-10-30T12:00:00Z","auto_archive_duration":60}}"# })
+    assert b.cached_message(Id { value: 1 }).is_some() && b.cached_channel(Id { value: 4 }).is_none()
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":"5","channel_id":"4","guild_id":"6"}"# })
+    cache_event(b, Event { shard: 0, name: "THREAD_UPDATE", json: r#"{"id":"4","guild_id":"6","thread_metadata":{"archived":true}}"# })
+    assert b.cached_message(Id { value: 5 }).is_none() && b.cached_guild(Id { value: 6 }).is_some()
+}
+
+test "thread sync retains active messages and clears stale messages" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })
+    defer b.close()
+    thread_sync(b, r#"{"guild_id":"3","threads":[{"id":"4","type":11,"parent_id":"2"},{"id":"5","type":11,"parent_id":"2"}]}"#)
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":"6","channel_id":"4","guild_id":"3"}"# })
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":"7","channel_id":"5","guild_id":"3"}"# })
+    thread_sync(b, r#"{"guild_id":"3","channel_ids":["8"],"threads":[{"id":"4","type":11,"parent_id":"8","thread_metadata":{"archived":true,"archive_timestamp":"2026-10-30T12:00:00Z","auto_archive_duration":60}}]}"#)
+    assert b.cached_channel(Id { value: 4 }).is_some() && b.cached_message(Id { value: 6 }).is_some()
+    thread_sync(b, r#"{"guild_id":"3","channel_ids":["2"],"threads":[{"id":"4","type":11,"parent_id":"2"}]}"#)
+    assert b.cached_message(Id { value: 6 }).is_some() && b.cached_message(Id { value: 7 }).is_none()
+    thread_sync(b, r#"{"guild_id":"3","threads":[{"id":"4","type":11,"thread_metadata":{"archived":true,"archive_timestamp":"2026-10-30T12:00:00Z","auto_archive_duration":60}}]}"#)
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+}

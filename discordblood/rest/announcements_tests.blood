@@ -1,0 +1,32 @@
+namespace discordblood
+
+test "following an announcement channel posts the target and returns the source and webhook" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let source = Id { value: 7 }
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/followers", 200, r#"{"channel_id":"7","webhook_id":"9"}"#)
+        let followed = b.follow_announcement_channel(source, Id { value: 8 })?
+        assert followed.channel_id == source && followed.webhook_id.value == 9
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1
+        assert seen[0].body == .Json { data: r#"{"webhook_channel_id":"8"}"# }
+        assert seen[0].headers.get("authorization") == .Some("Bot test")
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.contains("POST /channels/7/followers")
+    }
+}
+
+test "following an announcement channel rejects incomplete replies and preserves permission errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let target = Id { value: 8 }
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/followers", 200, r#"{"channel_id":"7"}"#)
+        let bad = try b.follow_announcement_channel(Id { value: 7 }, target)
+        assert bad is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        http.ClientStubCtrl.on_post("/api/v10/channels/6/followers", 403, r#"{"code":50013}"#)
+        let .Err(denied) = try b.follow_announcement_channel(Id { value: 6 }, target) else { assert false; return }
+        assert denied.status == .Some(403) && denied.code == .Some(50013)
+    }
+}

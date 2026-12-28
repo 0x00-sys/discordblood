@@ -1,0 +1,36 @@
+namespace discordblood
+
+test "guild bans and unbans expose the guild and user and keep unknown fields in the raw event" {
+    let json = r#"{"guild_id":"7","user":{"id":"9","username":"Sam","future":true},"extra":1}"#
+    let event = Event { shard: 2, name: "GUILD_BAN_ADD", json: json.clone() }
+    let .Some(ban) = event.guild_ban_add()? else { assert false; return }
+    assert ban.guild_id.value == 7 && ban.user.id.value == 9
+    assert ban.user.username == "Sam"
+    assert event.guild_ban_remove()?.is_none() && event.json == json
+
+    event.name = "GUILD_BAN_REMOVE"
+    let .Some(unban) = event.guild_ban_remove()? else { assert false; return }
+    assert unban.guild_id == ban.guild_id && unban.user.id == ban.user.id
+    assert event.guild_ban_add()?.is_none() && event.json == json
+}
+
+test "ban accessors skip unrelated events without parsing" {
+    let event = Event { shard: 0, name: "FUTURE_EVENT", json: "not JSON" }
+    assert event.guild_ban_add()?.is_none() && event.guild_ban_remove()?.is_none()
+}
+
+test "malformed bans and unbans fail without changing the raw event" {
+    for json in [
+        r#"{"user":{"id":"9"}}"#,
+        r#"{"guild_id":"7"}"#,
+        r#"{"guild_id":"7","user":{}}"#,
+        r#"{"guild_id":"7","user":{"id":"bad"}}"#,
+    ] {
+        let event = Event { shard: 2, name: "GUILD_BAN_ADD", json: json.clone() }
+        assert (try event.guild_ban_add()) is .Err(Error { reason: "unreadable event payload" })
+        assert event.json == json && event.name == "GUILD_BAN_ADD" && event.shard == 2
+        event.name = "GUILD_BAN_REMOVE"
+        assert (try event.guild_ban_remove()) is .Err(Error { reason: "unreadable event payload" })
+        assert event.json == json && event.name == "GUILD_BAN_REMOVE" && event.shard == 2
+    }
+}

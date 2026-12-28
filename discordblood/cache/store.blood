@@ -49,9 +49,9 @@ priv fn cache_put(mut c: Cache, key: CacheKey, move record: Record) {
     c.entries.insert(key, move record)
 }
 
-priv fn forget(mut c: Cache, matches: (Record) -> bool) {
+priv fn forget(mut c: Cache, matches: (CacheKey, Record) -> bool) {
     let keys: Vec<CacheKey> = []
-    c.entries.for_each { key, item => if matches(item) { keys.push(key) } }
+    c.entries.for_each { key, item => if matches(key, item) { keys.push(key) } }
     for key in keys { cache_remove(mut c, key) }
 }
 
@@ -72,7 +72,7 @@ priv struct Removed { id: Id, unavailable: bool = false }
 priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
     match e.name {
         "READY" => {
-            forget(mut c) { item => item.shard == e.shard }
+            forget(mut c) { _, item => item.shard == e.shard }
             cache_user(mut c, e.shard, std.json.decode<CacheReady>(e.json)?.user)
         },
         "USER_UPDATE" => cache_user(mut c, e.shard, std.json.decode<User>(e.json)?),
@@ -86,12 +86,13 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
         "GUILD_DELETE" => {
             let g = std.json.decode<Removed>(e.json)?
             if g.unavailable { mark_unavailable(mut c, g.id, e.shard)? }
-            else { forget(mut c) { item => item.guild == .Some(g.id) } }
+            else { forget(mut c) { _, item => item.guild == .Some(g.id) } }
         },
-        "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
             let ch = std.json.decode<Channel>(e.json)?
             cache_channel(mut c, e.shard, ch.guild_id, ch)
         },
+        "THREAD_CREATE" | "THREAD_UPDATE" | "THREAD_DELETE" | "CHANNEL_DELETE" => cache_thread_event(mut c, e)?,
         "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
             let change = std.json.decode<RoleChange>(e.json)?
             cache_role(mut c, e.shard, change.guild_id, change.role)
@@ -99,10 +100,6 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
         "GUILD_ROLE_DELETE" => {
             let change = std.json.decode<RoleDelete>(e.json)?
             cache_remove(mut c, .Role(change.role_id))
-        },
-        "CHANNEL_DELETE" | "THREAD_DELETE" => {
-            let ch = std.json.decode<Removed>(e.json)?
-            forget(mut c) { item => item.channel == .Some(ch.id) }
         },
         "MESSAGE_CREATE" | "MESSAGE_UPDATE" => cache_message(mut c, e)?,
         "MESSAGE_DELETE" => {
