@@ -206,7 +206,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 ### Social SDK
 
 - [x] Create, fetch, edit and delete lobbies with bot authorization
-- [ ] Add, update and remove lobby members, including bulk changes
+- [x] Add, update and remove lobby members, including bulk changes
 - [ ] Create or join a lobby and leave it with user authorization
 - [ ] Link and unlink lobby channels
 - [ ] Create linked channel invites for yourself or another member
