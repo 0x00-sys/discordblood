@@ -1,0 +1,145 @@
+namespace discordblood
+
+test "guild and channel invites distinguish absent metadata from zero uses" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/invites", 200,
+            r#"[{"type":0,"code":"ab","guild":{"id":"10","name":"Server"},"channel":{"id":"20","type":0},"roles":null}]"#)
+        http.ClientStubCtrl.on_get("/api/v10/channels/20/invites", 200,
+            r#"[{"type":0,"code":"ab","inviter":{"id":"30"},"uses":0,"max_uses":2,"max_age":60,"temporary":false,"created_at":"2026-01-01T00:00:00Z","flags":1,"roles":[{"id":"40","name":"Guest"}]}]"#)
+        let guild = b.guild_invites(Id { value: 10 })?
+        assert guild.len() == 1 && guild[0].uses.is_none()
+        assert guild[0].guild is .Some(g) && g.name == "Server"
+        assert guild[0].channel is .Some(ch) && ch.id.value == 20
+        let channel = b.channel_invites(Id { value: 20 })?
+        assert channel.len() == 1 && channel[0].code == "ab"
+        assert channel[0].inviter is .Some(user) && user.id.value == 30
+        assert channel[0].uses == .Some(0) && channel[0].max_uses == .Some(2)
+        assert channel[0].max_age == .Some(60) && channel[0].temporary == .Some(false)
+        assert channel[0].created_at == .Some("2026-01-01T00:00:00Z") && channel[0].flags == 1
+        assert channel[0].roles is .Some(roles) && roles[0].name == "Guest"
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.contains("GET /guilds/10/invites") && routes.contains("GET /channels/20/invites")
+    }
+}
+
+test "guild vanity URLs allow a null code" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/vanity-url", 200, r#"{"code":"discord-blood","uses":42}"#)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/11/vanity-url", 200, r#"{"code":null,"uses":0}"#)
+        let set = b.guild_vanity_url(Id { value: 10 })?
+        let unset = b.guild_vanity_url(Id { value: 11 })?
+        assert set.code == .Some("discord-blood") && set.uses == 42
+        assert unset.code.is_none() && unset.uses == 0
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.contains("GET /guilds/10/vanity-url") && routes.contains("GET /guilds/11/vanity-url")
+    }
+}
+
+test "invite lookups and deletion keep codes and query parameters out of rate limit keys" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let path = "/api/v10/invites"
+        let event = Id { value: 42 }
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path/Ab-9_" }, 200, r#"{"type":99,"code":"Ab-9_","channel":null,"expires_at":null}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path/b?with_counts=true" }, 200,
+            r#"{"type":0,"code":"b","approximate_member_count":15,"approximate_presence_count":0}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path/c?guild_scheduled_event_id=42" }, 200,
+            r#"{"type":0,"code":"c","guild_scheduled_event":{"id":"42","name":"Launch","channel_id":null}}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path/d?with_counts=true&guild_scheduled_event_id=42" }, 200,
+            r#"{"type":0,"code":"d","expires_at":"2026-01-01T00:00:00Z"}"#)
+        http.ClientStubCtrl.on_delete("$path/Ab-9_", 200, r#"{"type":0,"code":"Ab-9_"}"#)
+        let plain = b.invite("Ab-9_", InviteQuery {})?
+        assert plain.kind == 99 && plain.channel.is_none() && plain.expires_at.is_none()
+        let counts = b.invite("b", InviteQuery { with_counts: true })?
+        assert counts.approximate_member_count == .Some(15) && counts.approximate_presence_count == .Some(0)
+        let scheduled = b.invite("c", InviteQuery { guild_scheduled_event_id: .Some(event) })?
+        assert scheduled.guild_scheduled_event is .Some(e) && e.id == event && e.name == "Launch"
+        let both = b.invite("d", InviteQuery { with_counts: true, guild_scheduled_event_id: .Some(event) })?
+        assert both.expires_at == .Some("2026-01-01T00:00:00Z")
+        assert b.delete_invite("Ab-9_")?.code == "Ab-9_"
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 2 && routes.contains("GET /invites/:code") && routes.contains("DELETE /invites/:code")
+        for request in http.ClientStubCtrl.requests() {
+            assert request.body == .Empty && request.headers.get("authorization") == .Some("Bot test")
+        }
+    }
+}
+
+test "invite creation sends an empty object for defaults and preserves explicit zero values and IDs" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 20 }
+        let user = Id { value: std.u64.MAX }
+        let app = Id { value: 30 }
+        http.ClientStubCtrl.on_post("/api/v10/channels/20/invites", 200, r#"{"type":0,"code":"ab"}"#)
+        http.ClientStubCtrl.on_post("/api/v10/channels/21/invites", 200,
+            r#"{"type":0,"code":"cd","target_type":1,"target_user":{"id":"18446744073709551615"}}"#)
+        http.ClientStubCtrl.on_post("/api/v10/channels/22/invites", 200,
+            r#"{"type":0,"code":"ef","target_type":2,"target_application":{"id":"30","name":"Game"}}"#)
+        assert b.create_invite(channel, InviteCreate {})?.code == "ab"
+        let stream = b.create_invite(Id { value: 21 }, InviteCreate {
+            max_age: .Some(0), max_uses: .Some(0), temporary: .Some(false), unique: .Some(true),
+            target_type: .Some(INVITE_TARGET_STREAM), target_user_id: .Some(user),
+        })?
+        assert stream.target_user is .Some(u) && u.id == user
+        let activity = b.create_invite(Id { value: 22 }, InviteCreate {
+            max_age: .Some(604800), max_uses: .Some(100), target_type: .Some(INVITE_TARGET_EMBEDDED_APPLICATION),
+            target_application_id: .Some(app), target_user_ids: .Some([user]), role_ids: .Some([Id { value: 40 }]),
+        })?
+        assert activity.target_application is .Some(a) && a.id == app
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3 && seen[0].body == .Json { data: "{}" }
+        assert seen[1].body == .Json { data: r#"{"max_age":0,"max_uses":0,"temporary":false,"unique":true,"target_type":1,"target_user_id":"18446744073709551615"}"# }
+        assert seen[2].body == .Json { data: r#"{"max_age":604800,"max_uses":100,"target_type":2,"target_application_id":"30","target_user_ids":["18446744073709551615"],"role_ids":["40"]}"# }
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        for id in 20..=22 { assert routes.contains("POST /channels/$id/invites") }
+    }
+}
+
+test "invite creation rejects invalid limits and mismatched targets before HTTP" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 10 }
+        let users: Vec<Id> = []
+        for n in 1..=1001 { users.push(Id { value: n }) }
+        for data in [
+            InviteCreate { max_age: .Some(604801) }, InviteCreate { max_uses: .Some(101) },
+            InviteCreate { target_user_ids: .Some(users) }, InviteCreate { target_user_id: .Some(id) },
+            InviteCreate { target_type: .Some(1) }, InviteCreate { target_type: .Some(2) },
+            InviteCreate { target_type: .Some(1), target_application_id: .Some(id) },
+            InviteCreate { target_type: .Some(2), target_user_id: .Some(id), target_application_id: .Some(id) },
+            InviteCreate { target_type: .Some(3) },
+        ] { assert (try b.create_invite(id, data)).is_err() }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "unsafe invite codes cannot change the path or query" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        for code in ["", ".", "..", "a/b", "a?b", "a#b", "a b", "a\\b", "a\n", "%2f", "%252e", "a／b", "https://discord.gg/a"] {
+            assert (try b.invite(code, InviteQuery { with_counts: true })) is .Err(Error { reason: "invalid invite code" })
+            assert (try b.delete_invite(code)) is .Err(Error { reason: "invalid invite code" })
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "invite failures do not expose codes or response bodies" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/invites/private", 404, r#"{"code":10006,"message":"private"}"#)
+        http.ClientStubCtrl.on_delete("/api/v10/invites/private", 200, r#"{"type":0,"private":"secret"}"#)
+        assert (try b.invite("private", InviteQuery {})) is .Err(Error { reason: "Discord returned HTTP 404 (code 10006)" })
+        assert (try b.delete_invite("private")) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+    }
+}
