@@ -19,7 +19,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Read interactions and their options
 - [x] Reply, defer, edit and follow up
 - [x] Autocomplete
-- [ ] Buttons and select menus
+- [x] Buttons and select menus
 - [ ] Modals
 - [ ] Components v2
 
@@ -41,15 +41,15 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Roles
 - [x] Invites
 - [x] Manage webhooks
-- [ ] Webhook messages
+- [x] Webhook messages
 - [x] Emojis
 - [x] Stickers
 - [x] Soundboard
-- [ ] Scheduled events
+- [x] Scheduled events
 - [ ] Stages
 - [ ] Auto moderation
 - [ ] Audit log
-- [ ] Application
+- [x] Application
 - [ ] Entitlements
 - [ ] Subscriptions
 
@@ -63,7 +63,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 ## Cache
 
 - [x] Optional message cache, off by default, with a size limit and partial updates
-- [ ] Servers, channels, threads and roles within the same cache limit
+- [x] Servers, channels, threads and roles within the same cache limit
 - [ ] Users, members and member chunks within the same cache limit
 
 ## Voice
@@ -89,7 +89,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Leave the channel and cancel pending joins and reconnects
 - [ ] Signal speaking before audio and send five frames of silence before stopping
 - [ ] Encrypt and send Opus frames when DAVE is ready, paced by frame duration
-- [ ] Match each audio stream to its speaker and forget it when they leave
+- [x] Match each audio stream to its speaker and forget it when they leave
 - [ ] Receive and decrypt Opus frames for each speaker
 
 ## Before 0.1.0

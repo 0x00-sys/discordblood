@@ -1,0 +1,233 @@
+namespace discordblood
+
+pub const BUTTON_PRIMARY: u64 = 1
+pub const BUTTON_SECONDARY: u64 = 2
+pub const BUTTON_SUCCESS: u64 = 3
+pub const BUTTON_DANGER: u64 = 4
+pub const BUTTON_LINK: u64 = 5
+pub const BUTTON_PREMIUM: u64 = 6
+
+pub const SELECT_STRING: u64 = 3
+pub const SELECT_USER: u64 = 5
+pub const SELECT_ROLE: u64 = 6
+pub const SELECT_MENTIONABLE: u64 = 7
+pub const SELECT_CHANNEL: u64 = 8
+
+@derive(std.Json)
+pub struct ActionRow {
+    @std.Json(rename: "type") pub kind: u64 = 1,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub components: RowComponents,
+}
+
+pub enum RowComponents { Buttons(Vec<Button>), Select(SelectMenu) }
+
+@derive(std.Json)
+pub struct ComponentEmoji {
+    @std.Json(omit_empty) pub name: str = "",
+    @std.Json(omit_empty) pub id: Option<Id> = .None,
+    @std.Json(omit_empty) pub animated: Option<bool> = .None,
+}
+
+@derive(std.Json)
+pub struct Button {
+    @std.Json(rename: "type") pub kind: u64 = 2,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub style: u64 = BUTTON_PRIMARY,
+    @std.Json(omit_empty) pub custom_id: str = "",
+    @std.Json(omit_empty) pub label: str = "",
+    @std.Json(omit_empty) pub emoji: Option<ComponentEmoji> = .None,
+    @std.Json(omit_empty) pub url: str = "",
+    @std.Json(omit_empty) pub sku_id: Option<Id> = .None,
+    pub disabled: bool = false,
+}
+
+@derive(std.Json)
+pub struct SelectMenu {
+    @std.Json(rename: "type") pub kind: u64 = SELECT_STRING,
+    @std.Json(omit_empty) pub id: Option<u64> = .None,
+    pub custom_id: str,
+    @std.Json(omit_empty) pub placeholder: str = "",
+    pub min_values: u64 = 1,
+    pub max_values: u64 = 1,
+    @std.Json(omit_empty) pub options: Vec<SelectOption> = [],
+    @std.Json(omit_empty) pub default_values: Vec<SelectDefault> = [],
+    @std.Json(omit_empty) pub channel_types: Vec<u64> = [],
+    pub disabled: bool = false,
+}
+
+@derive(std.Json)
+pub struct SelectOption {
+    pub label: str,
+    pub value: str,
+    @std.Json(omit_empty) pub description: str = "",
+    @std.Json(omit_empty) pub emoji: Option<ComponentEmoji> = .None,
+    pub default: bool = false,
+}
+
+@derive(Copy, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum SelectDefault { User { id: Id }, Role { id: Id }, Channel { id: Id } }
+
+@derive(Copy, std.Json)
+priv struct ComponentKind { @std.Json(rename: "type") kind: u64 }
+
+impl std.Json for RowComponents {
+    fn to_json(row: Self, mut out: [u8], mut at: u64) {
+        match row {
+            .Buttons(buttons) => std.Json.to_json(buttons, mut out, mut at),
+            .Select(menu) => {
+                std.json.put(mut out, mut at, "[")
+                std.Json.to_json(menu, mut out, mut at)
+                std.json.put(mut out, mut at, "]")
+            },
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let probe = at
+        let kinds: Vec<ComponentKind> = std.Json.from_json_at(bytes, mut probe, depth)?
+        if kinds.len() == 1 && is_select(kinds[0].kind) {
+            let menus: Vec<SelectMenu> = std.Json.from_json_at(bytes, mut at, depth)?
+            return .Select(menus[0].clone())
+        }
+        for item in kinds {
+            if item.kind != 2 { fail std.json.Bad { at, expected: "buttons or one select menu", found: .OpenList } }
+        }
+        .Buttons(std.Json.from_json_at(bytes, mut at, depth)?)
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "row components", found: .Missing }
+    }
+}
+
+priv fn is_select(kind: u64) -> bool {
+    kind == SELECT_STRING || (kind >= SELECT_USER && kind <= SELECT_CHANNEL)
+}
+
+priv fn check_components(rows: Vec<ActionRow>) fails { Error } {
+    if rows.is_empty() { return }
+    if rows.len() > 5 { fail Error { reason: "a message can have at most 5 action rows" } }
+    let ids = Set.new<u64>()
+    let custom = Set.new<str>()
+    for row in rows {
+        if row.kind != 1 { fail Error { reason: "expected an action row" } }
+        check_component_id(mut ids, row.id)?
+        match row.components {
+            .Buttons(buttons) => {
+                if buttons.is_empty() || buttons.len() > 5 { fail Error { reason: "a button row needs 1 to 5 buttons" } }
+                for button in buttons {
+                    check_component_id(mut ids, button.id)?
+                    check_button(button, mut custom)?
+                }
+            },
+            .Select(menu) => {
+                check_component_id(mut ids, menu.id)?
+                check_custom_id(mut custom, menu.custom_id)?
+                check_select(menu)?
+            },
+        }
+    }
+}
+
+priv fn check_component_id(mut ids: Set<u64>, id: Option<u64>) fails { Error } {
+    if id is .Some(n) && n != 0 && (n > 2147483647 || !ids.insert(n)) {
+        fail Error { reason: "component IDs must be unique 32-bit integers" }
+    }
+}
+
+priv fn check_custom_id(mut ids: Set<str>, id: str) fails { Error } {
+    if id.is_empty() || id.char_count() > 100 || !ids.insert(id.clone()) {
+        fail Error { reason: "custom IDs must be unique and have 1 to 100 characters" }
+    }
+}
+
+priv fn check_component_emoji(emoji: Option<ComponentEmoji>) fails { Error } {
+    if emoji is .Some(e) && ((e.id.is_none() && e.name.is_empty()) || e.name.char_count() > 32) {
+        fail Error { reason: "a component emoji needs an ID or a name of up to 32 characters" }
+    }
+}
+
+priv fn check_button(button: Button, mut custom: Set<str>) fails { Error } {
+    if button.kind != 2 || button.style < BUTTON_PRIMARY || button.style > BUTTON_PREMIUM {
+        fail Error { reason: "invalid button type or style" }
+    }
+    if button.style == BUTTON_PREMIUM {
+        if button.sku_id.is_none() || !button.custom_id.is_empty() || !button.url.is_empty() ||
+            !button.label.is_empty() || button.emoji.is_some() {
+            fail Error { reason: "a premium button needs a SKU without a custom ID, URL, label or emoji" }
+        }
+        return
+    }
+    if button.sku_id.is_some() { fail Error { reason: "only premium buttons accept a SKU" } }
+    if button.label.char_count() > 80 || (button.label.is_empty() && button.emoji.is_none()) {
+        fail Error { reason: "a button needs a label of up to 80 characters or an emoji" }
+    }
+    check_component_emoji(button.emoji)?
+    if button.style == BUTTON_LINK {
+        if button.url.is_empty() || button.url.char_count() > 512 || !button.custom_id.is_empty() {
+            fail Error { reason: "a link button needs a URL of up to 512 characters and no custom ID" }
+        }
+    } else {
+        if !button.url.is_empty() { fail Error { reason: "only link buttons accept a URL" } }
+        check_custom_id(mut custom, button.custom_id)?
+    }
+}
+
+priv fn check_select(menu: SelectMenu) fails { Error } {
+    if !is_select(menu.kind) { fail Error { reason: "unknown select menu type" } }
+    if menu.placeholder.char_count() > 150 { fail Error { reason: "a select placeholder can have at most 150 characters" } }
+    if menu.max_values < 1 || menu.max_values > 25 || menu.min_values > menu.max_values {
+        fail Error { reason: "invalid select menu range" }
+    }
+    if menu.kind != SELECT_CHANNEL && !menu.channel_types.is_empty() {
+        fail Error { reason: "only channel selects accept channel types" }
+    }
+    if !menu.channel_types.is_empty() {
+        let types = Set.new<u64>()
+        for kind in menu.channel_types {
+            if !types.insert(kind) { fail Error { reason: "duplicate channel type" } }
+        }
+    }
+    if menu.kind == SELECT_STRING {
+        if !menu.default_values.is_empty() { fail Error { reason: "set string defaults on the options" } }
+        check_select_options(menu)?
+        return
+    }
+    if !menu.options.is_empty() { fail Error { reason: "only string selects accept options" } }
+    let count = menu.default_values.len()
+    if count > 0 && (count < menu.min_values || count > menu.max_values) {
+        fail Error { reason: "select defaults must fit the selection range" }
+    }
+    for value in menu.default_values {
+        let valid = match value {
+            .User { .. } => menu.kind == SELECT_USER || menu.kind == SELECT_MENTIONABLE,
+            .Role { .. } => menu.kind == SELECT_ROLE || menu.kind == SELECT_MENTIONABLE,
+            .Channel { .. } => menu.kind == SELECT_CHANNEL,
+        }
+        if !valid { fail Error { reason: "default value does not match the select menu" } }
+    }
+}
+
+priv fn check_select_options(menu: SelectMenu) fails { Error } {
+    if menu.options.len() < menu.max_values || menu.options.len() > 25 {
+        fail Error { reason: "a string select needs enough options for the selection range and at most 25" }
+    }
+    let values = Set.new<str>()
+    let defaults: u64 = 0
+    for option in menu.options {
+        if option.label.is_empty() || option.label.char_count() > 100 || option.value.is_empty() ||
+            option.value.char_count() > 100 || option.description.char_count() > 100 {
+            fail Error { reason: "invalid select option label, value or description" }
+        }
+        check_component_emoji(option.emoji)?
+        if !values.insert(option.value.clone()) { fail Error { reason: "duplicate select option value" } }
+        if option.default { defaults += 1 }
+    }
+    if defaults > menu.max_values { fail Error { reason: "too many default options" } }
+}

@@ -45,7 +45,7 @@ pub fn Bot.create_message_with_files(b: Bot, channel: Id, data: MessageSend, fil
 pub fn Bot.edit_message_with_files(
     b: Bot, channel: Id, message: Id, data: MessageEdit, keep: Vec<Id>, files: Vec<Upload>,
 ) -> Message needs { Io } fails { Error } {
-    if data.embeds is .Some(embeds) && embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
+    check_message_edit(data)?
     let payload = UploadEdit { message: data.clone(), attachments: upload_attachments(keep, files)? }
     let path = "/channels/$channel/messages"
     b.upload_message(.Patch, "$path/$message", "PATCH $path/:id", std.json.encode(payload), files)?

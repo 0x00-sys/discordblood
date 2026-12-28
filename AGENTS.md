@@ -55,7 +55,7 @@ Test what you changed, once it is worth testing. Don't run everything after each
 
 - While working: `check`, and the tests of the file you changed.
 - Docs, comments or templates: no tests.
-- Before a pull request: `check`, and the tests that cover the change. CI runs all of them.
+- Before a pull request: `check`, and the tests that cover the change.
 - Changes to `gateway/`, `bot.blood` or `rest/limits.blood`: also one stress run, at the end.
 - Claims about speed or memory: `bench/run.sh`, three runs, nothing else running. Otherwise don't touch it.
 - Don't rerun a test that passed if nothing it covers has changed.
@@ -87,7 +87,9 @@ This applies to docs, comments, issues, pull requests and commits.
 - One feature or fix each. Branch from `main`, named like `feat/typed-messages`.
 - The title is a conventional commit: `feat(rest): add channel endpoints`.
 - Fill in the template. Update `ROADMAP.md` and the README in the same pull request if they change.
-- Squash merge once CI is green.
+- Squash merge after review and local checks pass.
+- CI runs the full test suite and stress test only on pushes to `main`, including docs changes.
+- The lead checks CI on `main` every ten merges and at completion. If CI fails, pause merges until the fix is verified.
 
 ## Say who you are
 
