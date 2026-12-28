@@ -87,8 +87,6 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 - [ ] Verify incoming HTTP interaction signatures before decoding the body
 - [ ] Expose typed entitlements on interactions
-- [ ] Read localized command, option and choice names returned for one locale
-- [ ] Support primary entry point commands and Activity launch replies
 - [ ] Show how to answer a server message by DM
 - [ ] Show how to handle concurrent messages in a thread
 - [ ] Show autocomplete for the focused command option
