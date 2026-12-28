@@ -296,7 +296,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [ ] Keep bounded Opus queues across reconnects and release them on leave
 - [ ] Skip the receive queue and reader when deafened
 - [ ] Advance RTP timestamps across pauses and wraparound
-- [ ] Parse RTP source lists and header extensions without passing extension data to Opus
+- [x] Parse RTP source lists and header extensions without passing extension data to Opus
 - [ ] Report persistent unknown speakers and decryption failures per SSRC without flooding logs
 
 ## Before 0.1.0
