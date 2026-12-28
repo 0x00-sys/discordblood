@@ -22,9 +22,8 @@ pub struct Session {
     /// 0 until Discord has said hello.
     interval: u64 = 0,
     next_beat: u64 = 0,
-    /// When the last heartbeat went out, until it is acknowledged.
+    /// Time of the oldest unanswered heartbeat.
     unacked: Option<u64> = .None,
-    /// Whether an event came since the last heartbeat. Then a late ACK is only stuck behind a backlog.
     heard: bool = false,
     pub latency: Option<u64> = .None,
     pub ready: bool = false,
@@ -122,7 +121,6 @@ priv fn Session.dispatch(mut s: Session, f: Frame) -> Step {
     .Dispatch { name, json: f.d.clone() }
 }
 
-/// Sends a heartbeat, and gives Discord a full interval from now to acknowledge it.
 priv fn Session.beat(mut s: Session, now: u64) -> Step {
     if s.unacked.is_none() { s.unacked = .Some(now) }
     s.heard = false
@@ -131,19 +129,27 @@ priv fn Session.beat(mut s: Session, now: u64) -> Step {
     .Send("{\"op\":1,\"d\":$seq}")
 }
 
+priv fn Session.ack_deadline(s: Session) -> Option<u64> {
+    let .Some(at) = s.unacked else { return .None }
+    // Dispatches can queue ahead of an ACK. Allow at most one extra interval.
+    let limit = at.saturating_add(2 * s.interval)
+    .Some(if s.heard { limit } else { std.num.min(limit, s.next_beat) })
+}
+
 /// What is due at `now`. Call it at least as often as [[Session.wake_at]] says.
 pub fn Session.tick(mut s: Session, now: u64) -> Step {
     if s.interval == 0 {
         if now.saturating_sub(s.opened_at) >= HELLO_TIMEOUT { return .Reconnect { reason: "no hello" } }
         return .Nothing
     }
+    if s.ack_deadline() is .Some(at) && now >= at { return .Reconnect { reason: "missed heartbeat ACK" } }
     if now < s.next_beat { return .Nothing }
-    if s.unacked.is_some() && !s.heard { return .Reconnect { reason: "missed heartbeat ACK" } }
     s.beat(now)
 }
 
 pub fn Session.wake_at(s: Session) -> u64 {
-    if s.interval == 0 { s.opened_at + HELLO_TIMEOUT } else { s.next_beat }
+    if s.interval == 0 { return s.opened_at + HELLO_TIMEOUT }
+    std.num.min(s.next_beat, s.ack_deadline() ?? s.next_beat)
 }
 
 /// Handles the end of a connection. Returns false if reconnecting can't help, such as with a wrong token.
