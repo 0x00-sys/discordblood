@@ -72,7 +72,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Read reply targets and forwarded message snapshots
 - [ ] Read message interaction metadata and resolved command targets
 - [ ] Preserve string and integer nonces on incoming messages
-- [ ] Read embed media details, including audio, video and dimensions
+- [x] Read embed media details, including audio, video and dimensions
 - [x] Read server incident timestamps for raids, DM spam and restrictions
 - [x] Read unusual DM activity expiry without rejecting members on malformed dates
 - [x] Read forum tags, layout and default reactions from channels
