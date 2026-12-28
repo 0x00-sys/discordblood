@@ -115,7 +115,6 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Threads
 - [x] Thread members
 - [x] Servers
-- [x] Guild integrations
 - [x] Members
 - [x] Bans
 - [x] Roles
@@ -144,7 +143,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [ ] Read and update onboarding prompts and default channels
 - [ ] Read and edit welcome screens, including clearing fields
 - [ ] Read new member home settings and handle an empty response
-- [ ] List and delete integrations
+- [x] List and delete integrations
 - [ ] Preview and start a member prune for 1 to 30 days
 - [ ] Set and clear incident restrictions on invites and direct messages
 - [ ] List, filter, approve and reject join requests
