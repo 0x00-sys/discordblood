@@ -1,0 +1,172 @@
+namespace discordblood
+
+priv fn thread_ready(b: Bot) {
+    cache_event(b, Event { shard: 0, name: "READY", json: r#"{"user":{"id":"9","bot":true}}"# })
+}
+
+priv fn thread_changes(b: Bot, move json: str) {
+    cache_event(b, Event { shard: 0, name: "THREAD_MEMBERS_UPDATE", json: move json })
+}
+
+test "guild threads recover omitted membership IDs even after the ready user leaves the cache" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 4 })
+    defer b.close()
+    let thread = Id { value: 4 }
+    let bot = Id { value: 9 }
+    thread_ready(b)
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"3","channels":[{"id":"2","type":0}],"threads":[{"id":"5","type":10},{"id":"4","type":11,"parent_id":"2","member_count":2,"member":{"join_timestamp":"first","flags":1}}]}"# })
+    assert b.cached_user(bot).is_none()
+    assert b.cached_thread_member(Id { value: 5 }, bot).is_none()
+    let .Some(before) = b.cached_thread_member(thread, bot) else { assert false; return }
+    assert before.id == thread && before.user_id == bot && before.flags == 1
+    thread_changes(b, r#"{"id":"4","guild_id":"3","member_count":1,"removed_member_ids":["7"]}"#)
+    assert b.cached_thread_member(thread, bot).is_some()
+    assert b.cached_channel(thread) is .Some(t) && t.member_count == 1
+    thread_changes(b, r#"{"id":"4","guild_id":"3","member_count":0,"removed_member_ids":["9"]}"#)
+    assert b.cached_thread_member(thread, bot).is_none()
+    assert b.cached_channel(thread) is .Some(t) && t.member_count == 0
+    assert before.join_timestamp == "first"
+}
+
+test "thread member updates refresh the bot independently of other users and the guild" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 10 })
+    defer b.close()
+    let thread = Id { value: 4 }
+    let guild = Id { value: 3 }
+    let bot = Id { value: 9 }
+    let other = Id { value: 7 }
+    thread_ready(b)
+    cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":"4","type":12,"guild_id":"3","parent_id":"2","member":{"id":"4","user_id":"9","join_timestamp":"first","flags":1}}"# })
+    assert b.cached_thread_member(thread, bot) is .Some(m) && m.flags == 1
+    cache_event(b, Event { shard: 0, name: "THREAD_MEMBER_UPDATE", json: r#"{"id":"4","guild_id":"3","user_id":"9","join_timestamp":"first","flags":0}"# })
+    cache_event(b, Event { shard: 0, name: "THREAD_UPDATE", json: r#"{"id":"4","name":"renamed"}"# })
+    let join = r#"{"guild_id":"3","id":"4","member_count":50,"added_members":[{"id":"4","user_id":"7","join_timestamp":"second","flags":2,"member":{"user":{"id":"7","username":"Pat"},"nick":"P"},"presence":null}]}"#
+    thread_changes(b, join.clone())
+    thread_changes(b, join.clone())
+    assert b.cached_thread_member(thread, bot) is .Some(m) && m.flags == 0
+    assert b.cached_thread_member(thread, other) is .Some(m) && m.member is .Some(g) && g.guild_id == .Some(guild)
+    assert b.cached_member(guild, other) is .Some(m) && m.nick == .Some("P")
+    assert b.cached_channel(thread) is .Some(t) && t.member_count == 50 && t.name == .Some("renamed")
+    assert b.cache.with({ mut c => c.entries.len() }) == 6
+    thread_changes(b, r#"{"guild_id":"3","id":"4","member_count":1,"removed_member_ids":["9"]}"#)
+    assert b.cached_thread_member(thread, bot).is_none() && b.cached_thread_member(thread, other).is_some()
+    thread_changes(b, r#"{"guild_id":"3","id":"4","member_count":1,"removed_member_ids":["7"],"added_members":[{"user_id":"9","join_timestamp":"again","flags":3}]}"#)
+    assert b.cached_thread_member(thread, bot) is .Some(m) && m.join_timestamp == "again"
+    assert b.cached_thread_member(thread, other).is_none() && b.cached_member(guild, other).is_some()
+}
+
+test "thread sync replaces only the bot membership of retained threads in scope" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 10 })
+    defer b.close()
+    let bot = Id { value: 9 }
+    let other = Id { value: 7 }
+    let first = Id { value: 4 }
+    let second = Id { value: 5 }
+    thread_ready(b)
+    thread_sync(b, r#"{"guild_id":"3","threads":[{"id":"4","type":11,"parent_id":"2"},{"id":"5","type":12,"parent_id":"6"}],"members":[{"id":"5","user_id":"9","join_timestamp":"b","flags":2},{"id":"4","user_id":"9","join_timestamp":"a","flags":1}]}"#)
+    assert b.cached_thread_member(first, bot) is .Some(m) && m.flags == 1
+    thread_changes(b, r#"{"guild_id":"3","id":"4","member_count":2,"added_members":[{"user_id":"7","join_timestamp":"other","flags":3}]}"#)
+    thread_sync(b, r#"{"guild_id":"3","channel_ids":["2"],"threads":[{"id":"4","type":11,"parent_id":"2"}],"members":[{"id":"5","user_id":"9","join_timestamp":"bad","flags":0}]}"#)
+    assert b.cached_thread_member(first, bot).is_some()
+    thread_sync(b, r#"{"guild_id":"3","channel_ids":["2"],"threads":[{"id":"4","type":11,"parent_id":"2"}],"members":[]}"#)
+    assert b.cached_thread_member(first, bot).is_none() && b.cached_thread_member(first, other).is_some()
+    assert b.cached_thread_member(second, bot) is .Some(m) && m.flags == 2
+    thread_sync(b, r#"{"guild_id":"3","threads":[],"members":[]}"#)
+    assert b.cached_thread_member(second, bot).is_none() && b.cached_thread_member(first, other).is_none()
+    assert b.cache.with({ mut c => c.guild_sizes.is_empty() })
+}
+
+test "invalid thread members never change counts or remove the bot" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })
+    defer b.close()
+    let thread = Id { value: 4 }
+    let bot = Id { value: 9 }
+    thread_ready(b)
+    remember_guild(b)
+    cache_event(b, Event { shard: 0, name: "THREAD_MEMBER_UPDATE", json: r#"{"id":"4","guild_id":"3","join_timestamp":"first","flags":1}"# })
+    for json in [
+        r#"{"id":"4","guild_id":"6","member_count":5,"removed_member_ids":["9"]}"#,
+        r#"{"id":"4","guild_id":"3","member_count":5,"removed_member_ids":["9"],"added_members":[{"id":"5","user_id":"7","join_timestamp":"bad","flags":0}]}"#,
+        r#"{"id":"4","guild_id":"3","member_count":5,"removed_member_ids":["9"],"added_members":[{"join_timestamp":"bad","flags":0}]}"#,
+        r#"{"id":"4","guild_id":"3","member_count":5,"removed_member_ids":["9"],"added_members":[{"user_id":"7","member":{"user":{"id":"8"}},"join_timestamp":"bad","flags":0}]}"#,
+        r#"{"id":"2","guild_id":"3","member_count":5,"added_members":[{"user_id":"7","join_timestamp":"bad","flags":0}]}"#,
+    ] { thread_changes(b, json.clone()) }
+    cache_event(b, Event { shard: 0, name: "THREAD_MEMBER_UPDATE", json: r#"{"id":"4","guild_id":"3","user_id":"7","join_timestamp":"bad","flags":2}"# })
+    assert b.cached_thread_member(thread, bot) is .Some(m) && m.flags == 1
+    assert b.cached_thread_member(thread, Id { value: 7 }).is_none()
+    assert b.cached_channel(thread) is .Some(t) && t.member_count == 0
+    assert b.cached_channel(Id { value: 2 }) is .Some(t) && t.member_count == 0
+}
+
+test "a surviving thread membership respects removal and deletion after thread eviction" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    let thread = Id { value: 4 }
+    let bot = Id { value: 9 }
+    thread_ready(b)
+    for name in ["THREAD_MEMBERS_UPDATE", "THREAD_DELETE", "CHANNEL_DELETE", "THREAD_UPDATE", "GUILD_DELETE", "THREAD_LIST_SYNC"] {
+        cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":"4","type":11,"guild_id":"3","parent_id":"2","member":{"join_timestamp":"first","flags":1}}"# })
+        assert b.cached_channel(thread).is_none() && b.cached_thread_member(thread, bot).is_some()
+        cache_event(b, Event { shard: 0, name: "THREAD_MEMBER_UPDATE", json: r#"{"id":"4","guild_id":"3","user_id":"9","join_timestamp":"first","flags":2}"# })
+        assert b.cached_thread_member(thread, bot) is .Some(m) && m.flags == 2
+        thread_changes(b, r#"{"id":"4","guild_id":"3","member_count":1,"added_members":[{"user_id":"9","join_timestamp":"again","flags":3}]}"#)
+        assert b.cached_thread_member(thread, bot) is .Some(m) && m.flags == 3
+        let json = match name {
+            "THREAD_MEMBERS_UPDATE" => r#"{"guild_id":"3","id":"4","member_count":0,"removed_member_ids":["9"]}"#,
+            "THREAD_DELETE" => r#"{"guild_id":"3","id":"4"}"#,
+            "CHANNEL_DELETE" => r#"{"guild_id":"3","id":"2"}"#,
+            "THREAD_UPDATE" => r#"{"guild_id":"3","id":"4","thread_metadata":{"archived":true}}"#,
+            "GUILD_DELETE" => r#"{"id":"3"}"#,
+            _ => r#"{"guild_id":"3","channel_ids":["2"],"threads":[],"members":[]}"#,
+        }
+        cache_event(b, Event { shard: 0, name: name.clone(), json: move json })
+        assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+    }
+}
+
+test "one bulk thread update can evict its channel and earlier memberships" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+    defer b.close()
+    let thread = Id { value: 4 }
+    cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":"4","type":11,"guild_id":"3","parent_id":"2"}"# })
+    thread_changes(b, r#"{"id":"4","guild_id":"3","member_count":3,"added_members":[{"user_id":"6","join_timestamp":"a","flags":0},{"user_id":"7","join_timestamp":"b","flags":0},{"user_id":"8","join_timestamp":"c","flags":0}]}"#)
+    assert b.cached_channel(thread).is_none() && b.cached_thread_member(thread, Id { value: 6 }).is_none()
+    for id in 7..9 { assert b.cached_thread_member(thread, Id { value: id }).is_some() }
+    assert b.cache.with({ mut c => c.entries.len() }) == 2
+    cache_event(b, Event { shard: 0, name: "CHANNEL_DELETE", json: r#"{"id":"2","guild_id":"3"}"# })
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+}
+
+test "malformed embedded memberships do not discard the guild or invent a bot" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"3","threads":[{"id":"4","type":11,"member":{"flags":"bad"}},{"id":"5","type":11,"member":{"join_timestamp":"first","flags":1}}]}"# })
+    assert b.cached_guild(Id { value: 3 }).is_some()
+    for id in 4..6 { assert b.cached_channel(Id { value: id }).is_some() }
+    assert b.cache.with({ mut c => c.entries.len() }) == 3
+}
+
+test "added thread members update only the matching guild presence" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 12 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    remember_guild(b)
+    thread_changes(b, r#"{"guild_id":"3","id":"4","member_count":2,"added_members":[
+        {"user_id":"6","join_timestamp":"a","flags":0,"presence":null},
+        {"user_id":"7","join_timestamp":"b","flags":0,"member":{"user":{"id":"7","username":"Pat"}},"presence":{"user":{"id":"7","avatar":"a"},"status":"online"}}
+    ]}"#)
+    assert b.cached_presence(guild, user) is .Some(p) && p.status == "online" && p.user.username == "Pat" && p.user.avatar == .Some("a")
+    for presence in [
+        "null",
+        r#"{"user":{"id":"6","username":"wrong"},"status":"idle"}"#,
+        r#"{"user":{"id":"7","username":"wrong"},"guild_id":"5","status":"idle"}"#,
+    ] {
+        thread_changes(b, "{\"guild_id\":\"3\",\"id\":\"4\",\"member_count\":2,\"added_members\":[{\"user_id\":\"7\",\"join_timestamp\":\"b\",\"flags\":0,\"member\":{\"user\":{\"id\":\"7\"}},\"presence\":$presence}]}")
+        assert b.cached_presence(guild, user) is .Some(p) && p.status == "online" && p.user.username == "Pat" && p.user.avatar == .Some("a")
+    }
+    assert b.cached_presence(guild, Id { value: 6 }).is_none()
+    assert b.cached_presence(Id { value: 5 }, user).is_none()
+    thread_changes(b, r#"{"guild_id":"3","id":"4","member_count":1,"removed_member_ids":["7"]}"#)
+    assert b.cached_presence(guild, user).is_some()
+}

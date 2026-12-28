@@ -6,8 +6,10 @@ pub bundle Io = {
 
 pub struct Options {
     pub intents: u64,
-    /// 0 asks Discord how many.
+    /// Full shard count. Zero asks Discord how many.
     pub shards: u64 = 0,
+    /// Run only these zero-based IDs. Set the full count and supply a nonempty list without duplicates.
+    pub shard_ids: Option<Vec<u64>> = .None,
     /// Ask for individually compressed zlib payloads.
     pub compress: bool = false,
     /// How many handlers can run at once. Each worker and shard keeps a thread, and Blood has about 256.
@@ -23,7 +25,13 @@ pub struct Options {
     pub allow_any_server: bool = false,
 }
 
-pub struct Event { pub shard: u64, pub name: str, pub json: str }
+pub struct Event {
+    pub shard: u64,
+    pub name: str,
+    pub json: str,
+    /// The dispatch number within this shard's session.
+    pub sequence: Option<u64> = .None,
+}
 
 pub struct Error {
     pub reason: str,
@@ -36,12 +44,13 @@ impl std.Show for Error { fn show(x: Self, mut s: str) { s.push(x.reason) } }
 
 pub struct Bot {
     options: Options,
+    selected: Result<Vec<u64>, Error>,
     token: std.Redacted<str>,
     events: Vec<std.sync.Channel<Event>>,
     limits: std.sync.Mutex<Limits>,
     /// When each login bucket may log in again.
     logins: std.sync.Mutex<Map<u64, u64>>,
-    presence: std.sync.Mutex<str>,
+    presence: std.sync.Mutex<GatewayPresence>,
     presence_version: std.sync.Atomic<u64>,
     requests: std.sync.Mutex<GatewayRequests>,
     cache: std.sync.Mutex<Cache>,
@@ -57,9 +66,10 @@ pub fn Bot.new(token: str, options: Options) -> Bot requires options.workers > 0
         events.push_linear(move std.sync.Channel.new(options.queue / count + extra))
     }
     Bot {
-        options: options.clone(), token: std.Redacted.new(token.clone()), events,
+        options: options.clone(), selected: try selected_shards(options), token: std.Redacted.new(token.clone()), events,
         limits: std.sync.Mutex.new(Limits.new()), logins: std.sync.Mutex.new(Map.new()),
-        presence: std.sync.Mutex.new(""), presence_version: std.sync.Atomic.new(0),
+        presence: std.sync.Mutex.new(GatewayPresence { shards: std.num.max(options.shards, 1) }),
+        presence_version: std.sync.Atomic.new(0),
         requests: std.sync.Mutex.new(GatewayRequests {}),
         cache: std.sync.Mutex.new(Cache { limit: options.cache_limit }),
         fatal: std.sync.Mutex.new(.None), quit: std.sync.WaitFlag.new(),
@@ -67,7 +77,7 @@ pub fn Bot.new(token: str, options: Options) -> Bot requires options.workers > 0
 }
 
 pub fn Bot.close(move b: Bot) {
-    let Bot { options: _, token: _, events, limits, logins, presence, presence_version, requests, cache, fatal, quit } = move b
+    let Bot { options: _, selected: _, token: _, events, limits, logins, presence, presence_version, requests, cache, fatal, quit } = move b
     std.Vec.drain_with(move events) { move q => std.sync.Channel.release(move q) }
     let _ = std.sync.Mutex.into_inner(move limits)
     let _ = std.sync.Mutex.into_inner(move logins)
@@ -106,20 +116,48 @@ priv fn handle_batches(events: std.sync.Channel<Event>, on: ([Event]) -> ()) {
     }
 }
 
+priv fn selected_shards(options: Options) -> Vec<u64> fails { Error } {
+    let .Some(selection) = options.shard_ids else { return [] }
+    if options.shards == 0 { fail Error { reason: "set the full shard count when selecting shards" } }
+    if selection.is_empty() { fail Error { reason: "select at least one shard" } }
+    let ids = selection.clone()
+    ids.sort()
+    for i in 0..ids.len() {
+        if ids[i] >= options.shards { fail Error { reason: "shard ${ids[i]} is outside the shard count" } }
+        if i > 0 && ids[i] == ids[i - 1] { fail Error { reason: "duplicate shard ${ids[i]}" } }
+    }
+    ids
+}
+
 @inline
 priv fn Bot.run_workers(b: Bot, work: (u64) -> ()) needs { Io, std.sys.Stdio } fails { Error } {
+    let ids = b.selected.clone()?
     let g = b.gateway()?
     let count = if b.options.shards == 0 { std.num.max(g.shards, 1) } else { b.options.shards }
+    let local = if ids.is_empty() { count } else { ids.len() }
+    let n = if b.options.ordered { b.events.len_linear() } else { b.options.workers }
+    if local.saturating_add(n) >= std.tasks.Tasks.carrier_limit() {
+        fail Error { reason: "too many shards and workers for the thread pool" }
+    }
+    if b.options.shards == 0 {
+        let fits = b.presence.with { mut current =>
+            current.shards = count
+            presence_fits(b, current.json, count)
+        }
+        if !fits { fail Error { reason: "Identify with presence exceeds 4096 bytes" } }
+    }
     let pace = std.num.max(g.session_start_limit.max_concurrency, 1)
     scope {
         let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
-        let n = if b.options.ordered { b.events.len_linear() } else { b.options.workers }
         for i in 0..n {
             let index = if b.options.ordered { i } else { 0 }
             workers.push_linear(move fork { work(index) })
         }
         let shards: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
-        for id in 0..count { shards.push_linear(move fork { run_shard(b, id, count, pace, g.url) }) }
+        for i in 0..local {
+            let id = if ids.is_empty() { i } else { ids[i] }
+            shards.push_linear(move fork { run_shard(b, id, count, pace, g.url) })
+        }
         std.Vec.drain_with(move shards) { move t => t.join_ok() }
         for q in b.events.view_linear() { std.sync.Channel.close(q) }
         std.Vec.drain_with(move workers) { move t => t.join_ok() }

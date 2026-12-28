@@ -29,7 +29,6 @@ pub struct Session {
     next_beat: u64 = 0,
     /// Time of the oldest unanswered heartbeat.
     unacked: Option<u64> = .None,
-    heard: bool = false,
     pub latency: Option<u64> = .None,
     pub ready: bool = false,
 }
@@ -40,7 +39,7 @@ pub enum Step {
     Send(str),
     /// Log in with a new session. Discord limits how often, so the caller paces this one.
     Identify,
-    Dispatch { name: str, json: str },
+    Dispatch { name: str, json: str, sequence: Option<u64> },
     Reconnect { reason: str },
 }
 
@@ -119,7 +118,6 @@ priv fn Session.dispatch(mut s: Session, f: Frame) -> Step {
     if name != "READY" && (s.resume.is_none() || s.interval == 0) {
         return .Reconnect { reason: "unexpected dispatch before READY" }
     }
-    s.heard = true
     let seq = f.s ?? 0
     if name == "READY" {
         let r = std.json.decode<Ready>(f.d) catch { _ => return .Reconnect { reason: "unreadable READY" } }
@@ -132,12 +130,11 @@ priv fn Session.dispatch(mut s: Session, f: Frame) -> Step {
         s.ready = true
         s.startup = .Idle
     }
-    .Dispatch { name, json: f.d.clone() }
+    .Dispatch { name, json: f.d.clone(), sequence: f.s }
 }
 
 priv fn Session.beat(mut s: Session, now: u64) -> Step {
     if s.unacked.is_none() { s.unacked = .Some(now) }
-    s.heard = false
     s.next_beat = now.saturating_add(s.interval)
     let seq = if s.resume is .Some(r) { "${r.seq}" } else { "null" }
     .Send("{\"op\":1,\"d\":$seq}")
@@ -145,9 +142,7 @@ priv fn Session.beat(mut s: Session, now: u64) -> Step {
 
 priv fn Session.ack_deadline(s: Session) -> Option<u64> {
     let .Some(at) = s.unacked else { return .None }
-    // Dispatches can queue ahead of an ACK. Allow at most one extra interval.
-    let limit = at.saturating_add(2 * s.interval)
-    .Some(if s.heard { limit } else { std.num.min(limit, s.next_beat) })
+    .Some(at.saturating_add(s.interval))
 }
 
 /// What is due at `now`. Call it at least as often as [[Session.wake_at]] says.
@@ -183,8 +178,13 @@ pub fn Session.closed(mut s: Session, code: u64) -> bool {
 }
 
 pub fn Session.identify(s: Session, token: std.Redacted<str>, compress: bool = false) -> str {
+    identify_frame(s, token, compress, "")
+}
+
+priv fn identify_frame(s: Session, token: std.Redacted<str>, compress: bool, json: str) -> str {
     let t = std.json.encode(token.expose().to_owned())
-    "{\"op\":2,\"d\":{\"token\":$t,\"intents\":${s.intents},\"compress\":$compress,\"shard\":[${s.shard},${s.shards}],\"properties\":{\"os\":\"linux\",\"browser\":\"discordblood\",\"device\":\"discordblood\"}}}"
+    let presence = if json.is_empty() { "" } else { ",\"presence\":$json" }
+    "{\"op\":2,\"d\":{\"token\":$t,\"intents\":${s.intents},\"compress\":$compress,\"shard\":[${s.shard},${s.shards}],\"properties\":{\"os\":\"linux\",\"browser\":\"discordblood\",\"device\":\"discordblood\"}$presence}}"
 }
 
 /// The token goes to this address, so it must be Discord's, and encrypted.

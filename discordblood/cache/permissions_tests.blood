@@ -1,0 +1,147 @@
+namespace discordblood
+
+priv fn cache_permission_guild(b: Bot) {
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{
+        "id":"1","owner_id":"2","members":[{"user":{"id":"3"},"roles":["4"]}],
+        "roles":[{"id":"1","permissions":"3072"},{"id":"4","permissions":"65536"}],
+        "channels":[{"id":"7","type":0,"permission_overwrites":[
+            {"id":"3","type":1,"allow":"0","deny":"64"},
+            {"id":"4","type":0,"allow":"274877909056","deny":"0"},
+            {"id":"1","type":0,"allow":"0","deny":"2048"}
+        ]}],
+        "threads":[{"id":"8","type":11,"parent_id":"7"}]
+    }"# })
+}
+
+priv fn permission_message() -> Message {
+    Message {
+        id: Id { value: 9 }, channel_id: Id { value: 7 }, author: .Some(User { id: Id { value: 3 } }),
+        member: .Some(Member { roles: [Id { value: 4 }] }),
+    }
+}
+
+test "cached permissions combine roles and overwrites and follow role updates" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 7 })
+    defer b.close()
+    cache_permission_guild(b)
+    let now = std.time.Timestamp { ns: 0 }
+    let message = permission_message()
+    let user = Id { value: 3 }
+    let expected = PERMISSION_VIEW_CHANNEL | PERMISSION_READ_MESSAGE_HISTORY |
+        PERMISSION_SEND_MESSAGES | PERMISSION_SEND_MESSAGES_IN_THREADS
+    assert b.cached_channel_permissions(user, message.channel_id, now)? == expected
+    assert b.cached_message_permissions(message, now)? == expected
+    cache_event(b, Event { shard: 0, name: "GUILD_ROLE_UPDATE", json: r#"{"guild_id":"1","role":{"id":"4","permissions":"8"}}"# })
+    assert b.cached_channel_permissions(user, message.channel_id, now)? == PERMISSIONS_ALL
+    assert b.cached_message_permissions(message, now)? == PERMISSIONS_ALL
+}
+
+test "a message supplies its own membership and timeout without a cached member" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 7 })
+    defer b.close()
+    cache_permission_guild(b)
+    let now = std.time.Timestamp { ns: 0 }
+    let message = permission_message()
+    message.member = .Some(Member { roles: [] })
+    assert b.cached_message_permissions(message, now)? == PERMISSION_VIEW_CHANNEL
+    remember(b, 10)
+    remember(b, 11)
+    assert (try b.cached_channel_permissions(Id { value: 3 }, message.channel_id, now)).is_err()
+    message.member = .Some(Member { roles: [Id { value: 4 }], communication_disabled_until: .Some("2026-01-01T00:00:00Z") })
+    assert b.cached_message_permissions(message, now)? == (PERMISSION_VIEW_CHANNEL | PERMISSION_READ_MESSAGE_HISTORY)
+    assert message.member is .Some(m) && m.user.is_none()
+}
+
+test "cached thread permissions use the parent and fail if it leaves the cache or changes guild" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 7 })
+    defer b.close()
+    cache_permission_guild(b)
+    let now = std.time.Timestamp { ns: 0 }
+    let message = permission_message()
+    message.channel_id = Id { value: 8 }
+    let expected = PERMISSION_VIEW_CHANNEL | PERMISSION_READ_MESSAGE_HISTORY | PERMISSION_SEND_MESSAGES_IN_THREADS
+    assert b.cached_channel_permissions(Id { value: 3 }, message.channel_id, now)? == expected
+    assert b.cached_message_permissions(message, now)? == expected
+    for i in 10..13 { remember(b, i) }
+    assert b.cached_channel(message.channel_id).is_some()
+    assert (try b.cached_message_permissions(message, now)).is_err()
+    cache_permission_guild(b)
+    cache_event(b, Event { shard: 0, name: "CHANNEL_UPDATE", json: r#"{"id":"7","guild_id":"6","type":0}"# })
+    assert (try b.cached_channel_permissions(Id { value: 3 }, message.channel_id, now)).is_err()
+    assert (try b.cached_message_permissions(message, now)).is_err()
+}
+
+test "missing and mismatched message identities cannot borrow cached permissions" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 7 })
+    defer b.close()
+    cache_permission_guild(b)
+    let now = std.time.Timestamp { ns: 0 }
+    let message = permission_message()
+    message.member = .None
+    assert (try b.cached_message_permissions(message, now)).is_err()
+    message.member = .Some(Member { user: .Some(User { id: Id { value: 2 } }) })
+    assert (try b.cached_message_permissions(message, now)).is_err()
+    message.member = .Some(Member { guild_id: .Some(Id { value: 6 }) })
+    assert (try b.cached_message_permissions(message, now)).is_err()
+    message.member = .Some(Member {})
+    message.guild_id = .Some(Id { value: 6 })
+    assert (try b.cached_message_permissions(message, now)).is_err()
+    message.guild_id = .None
+    message.author = .None
+    assert (try b.cached_message_permissions(message, now)).is_err()
+}
+
+test "incomplete guilds and foreign roles never grant partial cached permissions" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 7 })
+    defer b.close()
+    let now = std.time.Timestamp { ns: 0 }
+    let user = Id { value: 3 }
+    let message = permission_message()
+    assert (try b.cached_channel_permissions(user, message.channel_id, now)).is_err()
+    for event in [
+        Event { shard: 0, name: "GUILD_ROLE_DELETE", json: r#"{"guild_id":"1","role_id":"1"}"# },
+        Event { shard: 0, name: "GUILD_ROLE_DELETE", json: r#"{"guild_id":"1","role_id":"4"}"# },
+        Event { shard: 0, name: "GUILD_ROLE_UPDATE", json: r#"{"guild_id":"6","role":{"id":"4","permissions":"8"}}"# },
+        Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"1","unavailable":true}"# },
+        Event { shard: 0, name: "CHANNEL_UPDATE", json: r#"{"id":"7","type":0,"guild_id":"1","flags":131072}"# },
+    ] {
+        cache_permission_guild(b)
+        cache_event(b, event)
+        assert (try b.cached_channel_permissions(user, message.channel_id, now)).is_err()
+        assert (try b.cached_message_permissions(message, now)).is_err()
+    }
+}
+
+test "concurrent guild replacements cannot mix cached roles and overwrites" {
+    provide { std.tasks.PoolTasks } {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })
+        defer b.close()
+        let a = Event { shard: 0, name: "GUILD_CREATE", json: r#"{
+            "id":"1","owner_id":"2","members":[{"user":{"id":"3"},"roles":["4"]}],
+            "roles":[{"id":"1","permissions":"1024"},{"id":"4","permissions":"2048"},{"id":"5","permissions":"8"}],
+            "channels":[{"id":"7","type":0,"permission_overwrites":[{"id":"4","type":0,"allow":"0","deny":"2048"}]}]
+        }"# }
+        let other = Event { shard: 0, name: "GUILD_CREATE", json: r#"{
+            "id":"1","owner_id":"2","members":[{"user":{"id":"3"},"roles":["5"]}],
+            "roles":[{"id":"1","permissions":"1024"},{"id":"4","permissions":"0"},{"id":"5","permissions":"0"}],
+            "channels":[{"id":"7","type":0,"permission_overwrites":[]}]
+        }"# }
+        let message = permission_message()
+        let now = std.time.Timestamp { ns: 0 }
+        cache_event(b, a)
+        scope {
+            let writer = fork {
+                for i in 0..64 {
+                    cache_event(b, other)
+                    cache_event(b, a)
+                }
+            }
+            for i in 0..64 {
+                let member = try b.cached_channel_permissions(Id { value: 3 }, message.channel_id, now)
+                assert member is .Ok(bits) && bits == PERMISSION_VIEW_CHANNEL
+                assert (try b.cached_message_permissions(message, now)) is .Ok(bits) && bits == PERMISSION_VIEW_CHANNEL
+            }
+            writer.join_ok()
+        }
+    }
+}

@@ -1,0 +1,42 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct ChannelInfoRequest {
+    pub guild_id: Id,
+    /// Discord currently supports "status" and "voice_start_time".
+    pub fields: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct ChannelInfoEvent {
+    pub guild_id: Id,
+    pub channels: Vec<ChannelInfo>,
+}
+
+@derive(std.Json)
+pub struct ChannelInfo {
+    pub id: Id,
+    pub status: Option<str> = .None,
+    /// Unix time in seconds.
+    pub voice_start_time: Option<i64> = .None,
+}
+
+pub fn Event.channel_info(e: Event) -> Option<ChannelInfoEvent> fails { Error } {
+    e.decode<ChannelInfoEvent>("CHANNEL_INFO")?
+}
+
+/// Queue a request on the guild's shard. Match channel info events by guild ID.
+pub fn Bot.request_channel_info(b: Bot, r: ChannelInfoRequest) fails { Error } {
+    if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
+    if r.guild_id.value == 0 { fail Error { reason: "expected a guild" } }
+    check_request_shard(b, r.guild_id)?
+    if r.fields.is_empty() || r.fields.contains("") { fail Error { reason: "expected channel info fields" } }
+    let frame = "{\"op\":43,\"d\":${std.json.encode(r)}}"
+    if frame.len() > 4096 { fail Error { reason: "channel info request exceeds 4096 bytes" } }
+    let accepted = b.requests.with { mut q =>
+        if q.pending.len() >= b.options.queue { return false }
+        q.pending.push(GatewayQuery { guild: r.guild_id, kind: .ChannelInfo, frame: frame.clone() })
+        true
+    }
+    if !accepted { fail Error { reason: "channel info request queue full" } }
+}

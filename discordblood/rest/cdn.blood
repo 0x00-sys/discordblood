@@ -1,0 +1,76 @@
+namespace discordblood
+
+/// Auto selects GIF for animated images and PNG otherwise.
+@derive(Copy)
+pub enum CdnFormat { Auto, Png, Jpeg, Webp, Avif, Gif }
+
+/// Default avatars always use Discord's fixed-size PNG.
+@derive(Copy)
+pub struct CdnOptions {
+    /// Powers of two from 16 to 4096. Other sizes are ignored.
+    pub size: u64 = 0,
+    pub format: CdnFormat = .Auto,
+}
+
+pub fn Bot.user_avatar(b: Bot, user: User, options: CdnOptions = CdnOptions {}) -> Vec<u8> needs { Io } fails { Error } {
+    b.cdn_image(user.avatar_url(), options)?
+}
+
+pub fn Bot.member_avatar(b: Bot, member: Member, options: CdnOptions = CdnOptions {}) -> Vec<u8> needs { Io } fails { Error } {
+    let url = member.avatar_url()
+    if url.is_empty() { fail Error { reason: "member has no user" } }
+    b.cdn_image(url, options)?
+}
+
+pub fn Bot.guild_icon(b: Bot, guild: Id, hash: str, options: CdnOptions = CdnOptions {}) -> Vec<u8> needs { Io } fails { Error } {
+    if hash.is_empty() { fail Error { reason: "guild has no icon" } }
+    b.cdn_image(custom_avatar_url("https://cdn.discordapp.com/icons/$guild/", hash, 0), options)?
+}
+
+pub fn Bot.guild_splash(b: Bot, guild: Id, hash: str, options: CdnOptions = CdnOptions {}) -> Vec<u8> needs { Io } fails { Error } {
+    if hash.is_empty() { fail Error { reason: "guild has no splash" } }
+    let url = "https://cdn.discordapp.com/splashes/$guild/"
+    std.url.encode_component(mut url, hash)
+    url.push(".png")
+    b.cdn_image(url, options)?
+}
+
+priv fn cdn_url(url: str, options: CdnOptions) -> str fails { Error } {
+    let invalid = Error { reason: "invalid Discord image URL" }
+    let path = url.strip_prefix("https://cdn.discordapp.com") catch { _ => fail invalid }
+    if !valid_rest_path(path) { fail invalid }
+    if path.starts_with("/embed/avatars/") { return url.clone() }
+    let animated = url.ends_with(".gif")
+    let extension = if animated { ".gif" } else { ".png" }
+    let result = url.strip_suffix(extension) catch { _ => fail invalid }
+    result.push(match options.format {
+        .Auto => extension,
+        .Png => ".png",
+        .Jpeg => ".jpeg",
+        .Webp => ".webp",
+        .Avif => ".avif",
+        .Gif => {
+            if !animated { fail Error { reason: "this image has no GIF" } }
+            ".gif"
+        },
+    })
+    let size = options.size
+    let sized = size >= 16 && size <= 4096 && (size & (size - 1)) == 0
+    if sized { result.push("?size=$size") }
+    if animated && (options.format is .Webp || options.format is .Avif) {
+        result.push(if sized { "&animated=true" } else { "?animated=true" })
+    }
+    result
+}
+
+priv fn Bot.cdn_image(b: Bot, url: str, options: CdnOptions) -> Vec<u8> needs { Io } fails { Error } {
+    if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
+    let request = http.ClientRequest.get(cdn_url(url, options)?)
+    let response = http.Client.execute(request) catch { _ => fail Error { reason: "no answer from Discord CDN" } }
+    let status = response.status.to_u64()
+    if status != 200 {
+        fail Error { reason: "Discord CDN returned HTTP $status", status: .Some(status) }
+    }
+    if response.body.is_empty() { fail Error { reason: "empty Discord image", status: .Some(status) } }
+    response.body
+}

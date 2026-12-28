@@ -1,7 +1,7 @@
 namespace discordblood
 
 @derive(Copy, Eq)
-priv enum QueryKind { Members, AllMembers, VoiceJoin(u64), VoiceLeave(u64) }
+priv enum QueryKind { Members, AllMembers, ChannelInfo, VoiceJoin(u64), VoiceLeave(u64) }
 
 priv struct GatewayQuery { guild: Id, kind: QueryKind, frame: str }
 
@@ -12,6 +12,13 @@ priv struct GatewayRequests {
     voice_generation: u64 = 0,
     voice_deadline: u64 = std.u64.MAX,
     voice_users: Map<u64, Id> = Map.new(),
+}
+
+priv fn check_request_shard(b: Bot, guild: Id) fails { Error } {
+    let .Ok(ids) = b.selected else { fail Error { reason: "invalid shard selection" } }
+    if ids.is_empty() { return }
+    let id = (guild.value >> 22) % b.options.shards
+    if !ids.contains(id) { fail Error { reason: "this bot does not run shard $id" } }
 }
 
 priv fn next_query(q: GatewayRequests, s: Session, now: u64) -> Option<GatewayQuery> {

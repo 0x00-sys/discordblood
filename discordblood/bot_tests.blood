@@ -1,5 +1,44 @@
 namespace discordblood
 
+test "selected shards keep their IDs and the full count" {
+    let options = Options { intents: 0, workers: 1, shards: 1024, shard_ids: .Some([999, 3]) }
+    assert selected_shards(options)? == [3, 999]
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v10/gateway/bot", 200, r#"{"url":"invalid","shards":2}"#)
+        let b = Bot.new("test", Options { shard_ids: .Some([999]), ..options })
+        defer b.close()
+        let .Err(e) = try b.run_batches({ _ => () }) else { assert false; return }
+        assert e.reason == "shard 999: not a Discord gateway"
+    }
+}
+
+test "invalid shard selections fail before discovery or queueing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for options in [
+            Options { intents: INTENTS_ALL, shard_ids: .Some([0]) },
+            Options { intents: INTENTS_ALL, shards: 3, shard_ids: .Some([]) },
+            Options { intents: INTENTS_ALL, shards: 3, shard_ids: .Some([0, 3]) },
+            Options { intents: INTENTS_ALL, shards: 3, shard_ids: .Some([1, 0, 1]) },
+        ] {
+            let b = Bot.new("test", options)
+            defer b.close()
+            assert (try b.request_members(MemberRequest { guild_id: Id { value: 1 }, filter: .All })).is_err()
+            assert (try b.run({ _ => () })).is_err()
+        }
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "running every shard checks the local thread budget before starting workers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v10/gateway/bot", 200, r#"{"url":"invalid","shards":65536}"#)
+        let b = Bot.new("test", Options { intents: 0, workers: 1 })
+        defer b.close()
+        let .Err(e) = try b.run({ _ => () }) else { assert false; return }
+        assert e.reason == "too many shards and workers for the thread pool"
+    }
+}
+
 test "a batch starts with one event while the queue is still open" {
     let events: std.sync.Channel<Event> = std.sync.Channel.new(1)
     defer std.sync.Channel.release(move events)
@@ -8,6 +47,7 @@ test "a batch starts with one event while the queue is still open" {
     handle_batches(events) { batch =>
         assert batch.len() == 1
         assert batch[0].shard == 2 && batch[0].name == "NEW_EVENT" && batch[0].json == "{}"
+        assert batch[0].sequence.is_none()
         calls += 1
         std.sync.Channel.close(events)
     }
@@ -18,7 +58,8 @@ test "a closed queue drains in bounded batches including the last partial batch"
     let events: std.sync.Channel<Event> = std.sync.Channel.new(67)
     defer std.sync.Channel.release(move events)
     for i in 0..67 {
-        assert events.try_send(Event { shard: i % 2, name: "MESSAGE_CREATE", json: "{\"id\":\"$i\"}" }).is_ok()
+        let event = Event { shard: i % 2, name: "MESSAGE_CREATE", json: "{\"id\":\"$i\"}", sequence: .Some(i / 2) }
+        assert events.try_send(move event).is_ok()
     }
     std.sync.Channel.close(events)
     let sizes: Vec<u64> = []
@@ -27,6 +68,7 @@ test "a closed queue drains in bounded batches including the last partial batch"
         sizes.push(batch.len())
         for event in batch {
             assert event.shard == seen % 2 && event.json == "{\"id\":\"$seen\"}"
+            assert event.sequence == .Some(seen / 2)
             seen += 1
         }
     }

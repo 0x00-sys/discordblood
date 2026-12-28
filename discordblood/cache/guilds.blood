@@ -28,19 +28,30 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     let g = std.json.decode<Guild>(e.json)?
     let guild = g.id
     if g.unavailable { mark_unavailable(mut c, guild, e.shard)?; return }
+    let threads: Vec<ChannelChange> = []
+    if e.name == "GUILD_CREATE" && !g.threads.is_empty() {
+        threads = std.json.Cursor.new(e.json).field("threads")?.decode<Vec<ChannelChange>>()?
+    }
     if e.name == "GUILD_CREATE" && c.guild_sizes.contains(guild) {
         forget(mut c) { _, item => item.guild == .Some(guild) }
     }
     let roles = std.mem.replace(mut g.roles, [])
     let json = if e.name == "GUILD_UPDATE" {
+        cache_members_and_presences(mut c, e, guild, [])?
         let patch = std.json.decode<Map<str, std.json.Value>>(e.json)?
-        for field in ["channels", "roles", "threads", "members"] { let _ = patch.remove(field) }
+        for field in ["channels", "roles", "threads", "members", "presences"] { let _ = patch.remove(field) }
         let fields = std.json.encode(patch)
         if c.entries.get_view(.Guild(guild)) is .Some(old) { merge_fields(old.json, fields)? } else { fields }
     } else {
-        for member in g.members { cache_member(mut c, e.shard, guild, member) }
+        cache_members_and_presences(mut c, e, guild, g.members)?
         for channel in g.channels { cache_channel(mut c, e.shard, .Some(guild), channel) }
-        for thread in g.threads { cache_channel(mut c, e.shard, .Some(guild), thread) }
+        for i in 0..g.threads.len() {
+            let thread = g.threads[i]
+            cache_channel(mut c, e.shard, .Some(guild), thread)
+            if threads.get_view(i) is .Some(entry) && entry.id == thread.id {
+                cache_embedded_member(mut c, e.shard, guild, thread, entry.raw_member)
+            }
+        }
         g.channels = []
         g.threads = []
         g.members = []

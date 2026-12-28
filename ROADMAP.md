@@ -11,6 +11,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Intents by name
 - [x] Handle events in batches
 - [x] Drain events held by busy shards on shutdown
+- [x] Hand off queued events before reconnecting so a busy worker cannot delay Hello
 - [x] An option to handle events of one channel in order
 
 ## Gateway and model parity with discordgo
@@ -19,22 +20,22 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 ### Shards and dispatch
 
-- [ ] Run selected shards while keeping the full shard count
+- [x] Run selected shards while keeping the full shard count
 - [ ] Cancel gateway connection setup when the bot stops
-- [ ] Set the initial presence in Identify
+- [x] Set the initial presence in Identify
 - [ ] Set the large server threshold in Identify
 - [ ] Pace Identify writes per token and bucket from the end of each write
 - [x] Time out silent connections waiting for READY or RESUMED, allowing long replays
 - [x] Reject dispatches before READY on a fresh login but allow replay on resume
-- [x] Reconnect when dispatches continue without heartbeat ACKs while reads are active
+- [x] Reconnect after one missed heartbeat ACK even when dispatches continue while reads are active
 - [ ] Count presence updates from completed writes
 - [ ] Share one send limit across gateway commands and reserve room for heartbeats
 - [ ] Report shard connections and disconnects to handlers, including terminal close codes
-- [ ] Expose the sequence number of each dispatch
+- [x] Expose the sequence number of each dispatch
 - [ ] Register and remove handlers during dispatch
 - [ ] Keep one-shot handlers safe under concurrent dispatch
-- [ ] Decode RATE_LIMITED with the opcode, retry delay and request metadata
-- [ ] Request channel info and decode CHANNEL_INFO
+- [x] Decode RATE_LIMITED with the opcode, retry delay and request metadata
+- [x] Request channel info and decode CHANNEL_INFO
 - [ ] Request soundboard sounds and decode SOUNDBOARD_SOUNDS
 
 ### Events and cache
@@ -45,8 +46,8 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Update or clear the last pin time on CHANNEL_PINS_UPDATE
 - [x] Sync active threads for the parents named in THREAD_LIST_SYNC or the whole server
 - [x] Evict archived threads and children of deleted channels
-- [ ] Track thread membership changes, including removal of the bot
-- [ ] Cache presences from server events and member chunks without clearing omitted user fields
+- [x] Track thread membership changes, including removal of the bot
+- [x] Cache presences from server events and member chunks without clearing omitted user fields
 - [ ] Track normal and burst reactions, including removals by emoji and duplicate bot events
 - [ ] Apply poll votes to known answers when results are cached
 - [ ] Refresh cached emoji and sticker lists from server events
@@ -57,19 +58,19 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Decode ban and unban events
 - [x] Decode invite creation and deletion
 - [x] Decode integration changes
-- [ ] Decode webhook update notifications
+- [x] Decode webhook update notifications
 - [x] Decode AutoMod rule changes and action executions
-- [ ] Decode new audit log entries
-- [ ] Decode application command permission changes
-- [ ] Decode entitlement changes
-- [ ] Decode subscription changes
+- [x] Decode new audit log entries
+- [x] Decode application command permission changes
+- [x] Decode entitlement changes
+- [x] Decode subscription changes
 
 ### Models and permissions
 
 - [x] Fill in server IDs on nested channels, threads and members in server events
 - [x] Link message members to their authors and server
 - [ ] Recover missing server IDs on message events from cached channels
-- [ ] Read reply targets and forwarded message snapshots
+- [x] Read reply targets and forwarded message snapshots
 - [ ] Read message interaction metadata and resolved command targets
 - [x] Preserve string and integer nonces on incoming messages
 - [x] Read embed media details, including audio, video and dimensions
@@ -80,15 +81,15 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Decode rich presence activities with timestamps, assets and application IDs
 - [x] Build avatar URLs with server, user and default avatar fallbacks
 - [ ] Resolve mentions in message text without revealing hidden channels
-- [ ] Use the highest colored role, preferring the older role on ties
-- [ ] Calculate member and message author permissions from one consistent cache snapshot
+- [x] Use the highest colored role, preferring the older role on ties
+- [x] Calculate member and message author permissions from one consistent cache snapshot
 - [ ] Distinguish the bot's denied access from unknown permissions for others in hidden channels
 
 ### Interactions and examples
 
-- [ ] Verify incoming HTTP interaction signatures before decoding the body
+- [x] Verify incoming HTTP interaction signatures before decoding the body
 - [x] Expose typed entitlements on interactions
-- [ ] Show how to answer a server message by DM
+- [x] Show how to answer a server message by DM
 - [ ] Show how to handle concurrent messages in a thread
 - [ ] Show autocomplete for the focused command option
 - [x] Show how to read a context menu's target message
@@ -161,18 +162,18 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Search channel threads by name, tags and archive state
 - [x] Return index progress and retry delay for HTTP 202 from either search
 - [x] Follow announcement channels
-- [ ] Crosspost announcement messages
+- [x] Crosspost announcement messages
 - [x] List voice regions
 - [x] Set and clear voice channel status
 - [x] Fetch voice states and edit stage suppression and requests to speak
 - [x] Read back channel video quality, forum defaults and thread message totals
 - [x] Add and remove invite target users individually and in bulk
-- [ ] Create invites with a CSV target list and reject conflicting inline IDs
-- [ ] Download or replace an invite's target list and check import status
+- [x] Create invites with a CSV target list and reject conflicting inline IDs
+- [x] Download or replace an invite's target list and check import status
 - [x] Accept raw and percent-encoded reaction emoji without double encoding
 - [ ] Set bot-wide allowed mentions and preserve explicit message overrides
-- [ ] Keep or remove attachments on edits without uploading a file
-- [ ] Send and edit webhook messages with files
+- [x] Keep or remove attachments on edits without uploading a file
+- [x] Send and edit webhook messages with files
 - [x] Create forum posts with files or components
 - [ ] Send and read shared client themes
 
@@ -181,9 +182,9 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] List command permissions in a server and fetch them for one command
 - [x] Edit one command's permissions with an OAuth2 bearer token
 - [ ] Register Activity entry point handlers and respond with an Activity launch
-- [ ] Request a locale and read localized command, option and choice text
+- [x] Request a locale and read localized command, option and choice text
 - [x] Return callback data when an interaction uses `with_response=true`
-- [ ] Upload files in interaction callbacks
+- [x] Upload files in interaction callbacks
 - [ ] Upload files in original response edits and followups
 - [ ] Add a poll when completing a deferred reply
 
@@ -191,8 +192,9 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 - [x] Fetch users by ID and read the bot's own profile
 - [x] Change the bot's username and set or clear its avatar and banner
-- [ ] Fetch avatars, server icons and splashes from the CDN without credentials
+- [x] Fetch avatars, server icons and splashes from the CDN without credentials
 - [x] Read the current OAuth2 authorization with a bearer token
+- [x] Restrict OAuth2 bearer tokens to Discord even when the bot uses a test server
 - [x] Fetch OpenID Connect user info and public keys
 - [x] List the authorized user's connections
 - [x] Fetch the authorized user's membership in a server
@@ -201,7 +203,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Read and update application role connection metadata
 - [x] Read, update and delete the authorized user's role connection
 - [x] Look up and unlink application identities, preserving escaped external IDs
-- [ ] Read and update identity profiles without replacing omitted data
+- [x] Read and update identity profiles without replacing omitted data
 
 ### Social SDK
 
@@ -209,7 +211,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Add, update and remove lobby members, including bulk changes
 - [x] Create or join a lobby and leave it with user authorization
 - [x] Link and unlink lobby channels
-- [ ] Create linked channel invites for yourself or another member
+- [x] Create linked channel invites for yourself or another member
 - [x] Send and list lobby messages
 - [ ] Update moderation metadata on lobby messages and game direct messages
 
@@ -220,9 +222,10 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Expose HTTP status, Discord code and retry delay as typed error fields
 - [ ] Cancel individual requests during rate limit waits, retries and HTTP calls
 - [ ] Set response size limits per request and report oversized replies separately
-- [ ] Set retry limits per request and allow callers to opt out of 429 retries
+- [x] Set retry limits per request and allow callers to opt out of 429 retries
 - [ ] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
 - [x] Stop retrying 429s without a positive delay. Pause the affected scope for non-JSON replies
+- [x] Separate OAuth2 route and global limits by access token while respecting shared resource limits
 - [ ] Honor absolute rate limit resets using the server date to account for clock skew
 - [ ] Apply 429 headers, including global scope, before reading a slow or oversized body
 - [ ] Track separate rate limits for webhook execution and message edits by webhook ID
@@ -278,9 +281,9 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 
 - [x] Send Media Sink Wants (op 15) only when configured. Check `any` and each SSRC (0 to 100) and resend the latest settings on fresh sessions
 - [x] Let callers combine microphone, soundshare and priority speaking flags
-- [ ] Deliver speaking flags and speaker IDs to handlers without delaying disconnects
+- [x] Deliver speaking flags and speaker IDs to handlers without delaying disconnects
 - [ ] Apply voice server updates in order after joining. Disconnect on a null endpoint and wait for its replacement
-- [ ] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
+- [x] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
 - [ ] Cancel in-flight handshakes and UDP discovery on close
 - [ ] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
 - [ ] Apply the voice message size limit during resume and back off after repeated oversized messages
@@ -290,7 +293,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [ ] Restore active voice connections after a shard reconnect with the latest channel, mute and deaf settings
 - [ ] Create a DAVE backend per fresh session and advertise its supported version in Identify
 - [ ] Tell DAVE the local SSRC and report each remote participant joining or leaving once
-- [ ] Reject malformed DAVE messages before calling the backend
+- [x] Reject malformed DAVE messages before calling the backend
 - [ ] Stop media before closing DAVE and reject callbacks from a closed session
 - [ ] Hold the current Opus frame during DAVE transitions and expose readiness to callers
 - [ ] Route marked frames from peers that switch to DAVE before the local transition
