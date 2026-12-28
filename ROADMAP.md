@@ -53,6 +53,101 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Entitlements
 - [x] Subscriptions
 
+## REST parity with discordgo
+
+Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation, stages and audit log branches.
+
+### Servers
+
+- [ ] Get and list templates. Keep numeric placeholder IDs and exact permission bits in snapshots
+- [ ] Create, sync, edit and delete templates
+- [ ] Read and update onboarding prompts and default channels
+- [ ] Read and edit welcome screens, including clearing fields
+- [ ] Read new member home settings and handle an empty response
+- [ ] List and delete integrations
+- [ ] Preview and start a member prune for 1 to 30 days
+- [ ] Set and clear incident restrictions on invites and direct messages
+- [ ] List, filter, approve and reject join requests
+- [ ] Read public widgets and build widget image URLs
+- [ ] Read and edit widget settings
+- [ ] Get member counts by role
+- [ ] Fetch computed server permissions for a member or role
+- [ ] Send URL-encoded audit log reasons on supported requests
+
+### Channels and messages
+
+- [ ] Search server messages with filters and pagination
+- [ ] Search channel threads by name, tags and archive state
+- [ ] Return index progress and retry delay for HTTP 202 from either search
+- [ ] Follow announcement channels
+- [ ] Crosspost announcement messages
+- [ ] List voice regions
+- [ ] Set and clear voice channel status
+- [ ] Fetch voice states and edit stage suppression and requests to speak
+- [ ] Read back channel video quality, forum defaults and thread message totals
+- [ ] Add and remove invite target users individually and in bulk
+- [ ] Create invites with a CSV target list and reject conflicting inline IDs
+- [ ] Download or replace an invite's target list and check import status
+- [ ] Accept raw and percent-encoded reaction emoji without double encoding
+- [ ] Set bot-wide allowed mentions and preserve explicit message overrides
+- [ ] Keep or remove attachments on edits without uploading a file
+- [ ] Send and edit webhook messages with files
+- [ ] Create forum posts with files or components
+- [ ] Send and read shared client themes
+
+### Commands and interactions
+
+- [ ] List command permissions in a server and fetch them for one command
+- [ ] Edit one command's permissions with an OAuth2 bearer token
+- [ ] Register Activity entry point handlers and respond with an Activity launch
+- [ ] Request a locale and read localized command, option and choice text
+- [ ] Return callback data when an interaction uses `with_response=true`
+- [ ] Upload files in interaction callbacks
+- [ ] Upload files in original response edits and followups
+- [ ] Add a poll when completing a deferred reply
+
+### Users and applications
+
+- [ ] Fetch users by ID and read the bot's own profile
+- [ ] Change the bot's username and set or clear its avatar and banner
+- [ ] Fetch avatars, server icons and splashes from the CDN without credentials
+- [ ] Read the current OAuth2 authorization with a bearer token
+- [ ] Fetch OpenID Connect user info and public keys
+- [ ] List the authorized user's connections
+- [ ] Fetch the authorized user's membership in a server
+- [ ] List the current user's application entitlements by SKU and consumption state
+- [ ] Query SKU subscriptions with OAuth2 without supplying a user ID
+- [ ] Read and update application role connection metadata
+- [ ] Read, update and delete the authorized user's role connection
+- [ ] Look up and unlink application identities, preserving escaped external IDs
+- [ ] Read and update identity profiles without replacing omitted data
+
+### Social SDK
+
+- [ ] Create, fetch, edit and delete lobbies with bot authorization
+- [ ] Add, update and remove lobby members, including bulk changes
+- [ ] Create or join a lobby and leave it with user authorization
+- [ ] Link and unlink lobby channels
+- [ ] Create linked channel invites for yourself or another member
+- [ ] Send and list lobby messages
+- [ ] Update moderation metadata on lobby messages and game direct messages
+
+### Requests and rate limits
+
+- [ ] Discover the Gateway URL without a bot token
+- [ ] Send raw request bodies with an explicit content type
+- [ ] Expose HTTP status, Discord code and retry delay as typed error fields
+- [ ] Cancel individual requests during rate limit waits, retries and HTTP calls
+- [ ] Set response size limits per request and report oversized replies separately
+- [ ] Set retry limits per request and allow callers to opt out of 429 retries
+- [ ] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
+- [ ] Stop retrying 429s without a positive delay. Pause the affected scope for non-JSON replies
+- [ ] Honor absolute rate limit resets using the server date to account for clock skew
+- [ ] Apply 429 headers, including global scope, before reading a slow or oversized body
+- [ ] Track separate rate limits for webhook execution and message edits by webhook ID
+- [ ] Share unauthenticated global limits across bots without blocking authenticated requests
+- [ ] Give interaction followups and edits short-lived limits per token without storing raw tokens
+
 ## Gateway
 
 - [x] Status and activity
