@@ -1,0 +1,100 @@
+namespace discordblood
+
+priv fn queue_voice_state(b: Bot, mut s: Session, seq: u64, json: str) needs { std.sys.Clock } {
+    assert queue_frame(b, mut s, "{\"op\":0,\"s\":$seq,\"t\":\"VOICE_STATE_UPDATE\",\"d\":$json}").is_none()
+}
+
+test "queued partial updates and stale disconnects preserve the voice join and cache" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES, cache_limit: 1, cache_types: .Some([.VoiceState]) })
+        defer b.close()
+        let s = Session.new(1, 2, INTENT_GUILD_VOICE_STATES)
+        assert get(mut s, HELLO, 0) == .Identify
+        let _ = get(mut s, READY, 0)
+        let guild = voice_request().guild_id
+        let user = Id { value: 9 }
+        start_voice_join(b)?
+        let joined = r#"{"guild_id":"4194304","user_id":"9","channel_id":"7","session_id":"abc"}"#
+        let partial = r#"{"guild_id":"4194304","user_id":"9","suppress":true}"#
+        let stale = r#"{"guild_id":"4194304","user_id":"9","channel_id":null,"session_id":"old"}"#
+        let leave = stale.replace("old", "abc")
+        queue_voice_state(b, mut s, 2, joined)
+        move_server(b, 3)
+        assert b.take_voice_credentials(guild).is_some()
+        let .Some(retry) = b.voice_reconnect(guild) else { assert false; return }
+        queue_voice_state(b, mut s, 4, partial)
+        assert retry.wait_until(0) && b.cached_voice_state(guild, user).get()?.suppress
+        queue_voice_state(b, mut s, 5, stale)
+        let current = b.cached_voice_state(guild, user).get()?
+        assert retry.wait_until(0) && current.channel_id == .Some(voice_request().channel_id) && current.session_id == "abc"
+        queue_voice_state(b, mut s, 6, leave)
+        assert !retry.wait_until(0) && b.voice_reconnect(guild).is_none() && b.cached_voice_state(guild, user).is_none()
+        let q = b.events.view_linear()
+        let .Ok(first) = q[0].try_recv() else { assert false; return }
+        let .Ok(edit) = q[0].try_recv() else { assert false; return }
+        let .Ok(ignored) = q[0].try_recv() else { assert false; return }
+        let .Ok(left) = q[0].try_recv() else { assert false; return }
+        assert first.json == joined && edit.json == partial && ignored.json == stale && left.json == leave
+        assert !edit.previous_voice_state().get()?.suppress
+        assert ignored.name == "VOICE_STATE_UPDATE" && ignored.previous_voice_state().is_none()
+        let before = left.previous_voice_state().get()?
+        assert before.suppress && before.session_id == "abc" && before.channel_id == current.channel_id
+    }
+}
+
+test "a pending voice join keeps either half of the handshake across partial updates" {
+    provide { std.sys.Clock.Fixed } {
+        for server_first in [true, false] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            start_voice_join(b)?
+            if server_first { voice_server(b) } else { voice_state(b) }
+            voice_dispatch(b, "VOICE_STATE_UPDATE", r#"{"guild_id":"4194304","user_id":"9","suppress":true}"#)
+            if server_first { voice_state(b) } else { voice_server(b) }
+            assert b.take_voice_credentials(voice_request().guild_id).is_some()
+        }
+    }
+}
+
+test "a pending move ignores disconnects for other sessions before and after the new state" {
+    provide { std.sys.Clock.Fixed } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = joined_voice(b)?
+        request_move(b)?
+        let stale = Event { shard: 1, name: "VOICE_STATE_UPDATE", sequence: .Some(13),
+            json: r#"{"guild_id":"4194304","user_id":"9","channel_id":null,"session_id":"old"}"# }
+        voice_event(b, stale, 2)
+        move_state(b, 14)
+        voice_event(b, Event { sequence: .Some(15), json: stale.json.replace("old", "abc"), ..stale }, 2)
+        move_server(b, 16)
+        assert b.take_voice_credentials(guild).get()?.session_id == "moved"
+    }
+}
+
+test "4014 keeps waiting across partial updates and ignores disconnects from other sessions" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for leave in [false, true] {
+            let g = expired_voice()
+            defer g.close()
+            let _ = voice_closed(mut g.recovery, .Some(4014), std.sys.Clock.now())
+            let e = Event { shard: 1, name: "VOICE_STATE_UPDATE",
+                json: r#"{"guild_id":"4194304","user_id":"9","channel_id":null,"session_id":"old"}"# }
+            assert g.move_update(e).is_none()
+            e.json = r#"{"guild_id":"4194304","user_id":"9","channel_id":"8","session_id":"moved"}"#
+            assert g.move_update(e).is_none()
+            e.json = r#"{"guild_id":"4194304","user_id":"9","suppress":true}"#
+            assert g.move_update(e).is_none()
+            e.json = r#"{"guild_id":"4194304","user_id":"9","channel_id":null,"session_id":"abc"}"#
+            assert g.move_update(e).is_none() && g.recovery() is .Some(.WaitForMove { .. })
+            if leave {
+                e.json = e.json.replace("abc", "moved")
+                assert g.move_update(e).is_none() && g.recovery() == .Some(.Stop)
+            } else {
+                let server = Event { shard: 1, name: "VOICE_SERVER_UPDATE",
+                    json: r#"{"guild_id":"4194304","endpoint":"a.discord.media","token":"second"}"# }
+                assert g.move_update(server).get()?.session_id == "moved"
+            }
+        }
+    }
+}

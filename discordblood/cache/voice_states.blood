@@ -55,7 +55,13 @@ priv fn cache_voice_update(mut c: Cache, mut e: Event) fails { std.json.Bad } {
         std.json.decode<UserVoiceState>(merge_fields(old.json, e.json)?)?
     } else { std.json.decode<UserVoiceState>(e.json)? }
     if !prepare_voice_state(c, guild, .Some(e.shard), mut state) { return }
-    if previous is .Some(old) { e.previous = .Some(PreviousRecord { json: old.json.clone() }) }
+    if previous is .Some(old) {
+        if state.channel_id.is_none() {
+            let session = std.json.Cursor.new(old.json).field("session_id")?.decode<str>()?
+            if different_voice_sessions(session, state.session_id) { return }
+        }
+        e.previous = .Some(PreviousRecord { json: old.json.clone() })
+    }
     if state.channel_id.is_none() { cache_remove(mut c, key) }
     else { cache_voice_state(mut c, e.shard, guild, state) }
 }
