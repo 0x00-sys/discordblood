@@ -261,7 +261,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [ ] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`
 - [ ] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
 - [x] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE
-- [ ] Handle DAVE transitions when people join or leave
+- [x] Handle DAVE transitions when people join or leave
 - [ ] Rejoin the group after an invalid MLS commit or welcome
 - [ ] Complete the join only when the requested channel has a secure voice connection
 - [ ] Resume voice and process missed messages while keeping the UDP connection and DAVE session
