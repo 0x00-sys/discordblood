@@ -1,0 +1,140 @@
+namespace discordblood
+
+test "identity profile reads and updates encode external delimiters as one path segment" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let user = Id { value: 20 }
+        let path = "/api/v10/applications/10/users/20/identities/player%2Fone%20%3F%23%25%2B/profile"
+        http.ClientStubCtrl.on(.Get, .Target { target: path.clone() }, 200, r#"{"username":"old","metadata":null,"data":null}"#)
+        http.ClientStubCtrl.on(.Patch, .Target { target: path }, 204, "")
+        assert b.application_identity_profile(app, user, "player/one ?#%+")?.username == .Some("old")
+        b.update_application_identity_profile(app, user, "player/one ?#%+", IdentityProfileUpdate { username: .Some("new") })?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && seen[1].body is .Json { data } && data == r#"{"username":"new"}"#
+    }
+}
+
+test "identity profiles read nullable fields, game metadata and typed stats" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let user = Id { value: 20 }
+        let path = "/api/v10/applications/10/users/20/identities"
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path/caf%C3%A9%20%2B/profile" }, 200, r#"{
+            "username":"player","metadata":{"team":{"ids":[1,2]}},"data":{
+                "primary":{"rank_name":"Silver","rank_image":{"url":"https://example.com/rank"},
+                           "playtime_hours":69.41,"total_wins":0},
+                "dynamic":[{"type":1,"name":"class","value":"mage"},
+                           {"type":2,"name":"score","value":12.5},
+                           {"type":3,"name":"icon","value":{"url":"https://example.com/icon"}},
+                           {"type":99,"name":"future","value":true}]
+            }}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path/other/profile" }, 200,
+            r#"{"username":null,"metadata":null,"data":null}"#)
+        let profile = b.application_identity_profile(app, user, "café +")?
+        assert profile.username == .Some("player")
+        assert profile.metadata is .Some(meta) && std.json.encode(meta.get("team")?) == r#"{"ids":[1,2]}"#
+        let .Some(data) = profile.data else { assert false; return }
+        assert data.primary is .Some(stats) && stats.rank_name == .Some("Silver") &&
+            stats.playtime_hours == .Some(69.41) && stats.total_wins == .Some(0) && stats.total_games.is_none() &&
+            stats.rank_image is .Some(image) && image.url == "https://example.com/rank"
+        assert data.dynamic.len() == 4
+        assert data.dynamic[0] is .Text { name: "class", value: "mage" }
+        assert data.dynamic[1] is .Number { name: "score", value } && value == 12.5
+        assert data.dynamic[2] is .Media { name: "icon", value } && value.url == "https://example.com/icon"
+        assert data.dynamic[3] is .Unknown(_)
+        assert std.json.encode(data.dynamic[3]) == r#"{"type":99,"name":"future","value":true}"#
+        let empty = b.application_identity_profile(app, user, "other")?
+        assert empty.username.is_none() && empty.metadata.is_none() && empty.data.is_none()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        for req in seen { assert req.body.is_empty() && req.headers.get("authorization") == .Some("Bot test") }
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["GET /applications/:app/users/:user/identities/:external/profile"]
+    }
+}
+
+test "identity profile replacements keep zero counters and fractional playtime" {
+    let json = r#"{"data":{"primary":{"playtime_hours":0.5,"total_wins":0,"current_period_wins":0,"#
+    json.push(r#""total_games":0,"current_period_games":0,"total_kills":0,"current_period_kills":0,"#)
+    json.push(r#""total_assists":0,"current_period_assists":0,"total_deaths":0,"current_period_deaths":0}}}"#)
+    assert std.json.encode(std.json.decode<IdentityProfileUpdate>(json)?) == json
+}
+
+test "identity profile updates preserve omitted data and clear only with an explicit replacement" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let user = Id { value: 20 }
+        let path = "/api/v10/applications/10/users/20/identities"
+        http.ClientStubCtrl.on(.Patch, .Target { target: "$path/new/profile" }, 201, "")
+        http.ClientStubCtrl.on(.Patch, .Target { target: "$path/caf%C3%A9%20%2B/profile" }, 204, "")
+        b.update_application_identity_profile(app, user, "new", IdentityProfileUpdate {})?
+        b.update_application_identity_profile(app, user, "café +", IdentityProfileUpdate { username: .Some("") })?
+        b.update_application_identity_profile(app, user, "café +", IdentityProfileUpdate { data: .Some(IdentityProfileData {}) })?
+        b.update_application_identity_profile(app, user, "café +", IdentityProfileUpdate {
+            username: .Some("player"),
+            data: .Some(IdentityProfileData {
+                primary: .Some(IdentityProfilePrimary { season: .Some(""), total_wins: .Some(0) }),
+                dynamic: [
+                    .Text { name: "class", value: "" },
+                    .Number { name: "score", value: 12.5 },
+                    .Media { name: "icon", value: IdentityProfileMedia { url: "https://example.com/icon" } },
+                ],
+            }),
+        })?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 4
+        for req in seen { assert req.headers.get("authorization") == .Some("Bot test") }
+        assert seen[0].body is .Json { data } && data == "{}"
+        assert seen[1].body is .Json { data } && data == r#"{"username":""}"#
+        assert seen[2].body is .Json { data } && data == r#"{"data":{}}"#
+        let expected = r#"{"username":"player","data":{"primary":{"season":"","total_wins":0},"dynamic":["#
+        expected.push(r#"{"type":1,"name":"class","value":""},{"type":2,"name":"score","value":12.5},"#)
+        expected.push(r#"{"type":3,"name":"icon","value":{"url":"https://example.com/icon"}}]}}"#)
+        assert seen[3].body is .Json { data } && data == expected
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["PATCH /applications/:app/users/:user/identities/:external/profile"]
+    }
+}
+
+test "identity profiles reject unsafe paths and nonfinite stats before HTTP" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let user = Id { value: 20 }
+        for bad in ["", "..", "a/../b", "a\\b", "a\r\n"] {
+            assert (try b.application_identity_profile(app, user, bad)).is_err()
+            assert (try b.update_application_identity_profile(app, user, bad, IdentityProfileUpdate {})).is_err()
+        }
+        for data in [
+            IdentityProfileData { primary: .Some(IdentityProfilePrimary { playtime_hours: .Some(std.f64.NAN) }) },
+            IdentityProfileData { dynamic: [.Number { name: "score", value: std.f64.INFINITY }] },
+        ] {
+            let update = IdentityProfileUpdate { data: .Some(data.clone()) }
+            assert (try b.update_application_identity_profile(app, user, "player", update)).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "identity profile errors do not expose the external ID or response body" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let user = Id { value: 20 }
+        let path = "/api/v10/applications/10/users/20/identities/private/profile"
+        http.ClientStubCtrl.on_get(path, 200, r#"{"data":{"dynamic":[{"type":2,"name":"score","value":"secret"}]}}"#)
+        http.ClientStubCtrl.on_patch(path, 403, r#"{"code":50001,"message":"secret"}"#)
+        assert (try b.application_identity_profile(app, user, "private")) is .Err(Error {
+            reason: "unreadable Discord response (HTTP 200)", status: .Some(200),
+        })
+        assert (try b.update_application_identity_profile(app, user, "private", IdentityProfileUpdate {})) is .Err(Error {
+            reason: "Discord returned HTTP 403 (code 50001)", status: .Some(403), code: .Some(50001),
+        })
+    }
+}
