@@ -160,7 +160,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [ ] Return index progress and retry delay for HTTP 202 from either search
 - [ ] Follow announcement channels
 - [ ] Crosspost announcement messages
-- [ ] List voice regions
+- [x] List voice regions
 - [ ] Set and clear voice channel status
 - [ ] Fetch voice states and edit stage suppression and requests to speak
 - [ ] Read back channel video quality, forum defaults and thread message totals
