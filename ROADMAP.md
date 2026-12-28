@@ -272,7 +272,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [x] Signal speaking before audio and send five frames of silence before stopping
 - [ ] Encrypt and send Opus frames when DAVE is ready, paced by frame duration
 - [x] Match each audio stream to its speaker and forget it when they leave
-- [ ] Receive and decrypt Opus frames for each speaker
+- [x] Receive and decrypt Opus frames for each speaker
 
 ## Voice parity with discordgo
 
