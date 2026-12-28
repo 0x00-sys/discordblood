@@ -24,6 +24,8 @@ pub struct Options {
     pub ordered: bool = false,
     /// Maximum cached records across all shards. Zero disables caching.
     pub cache_limit: u64 = 0,
+    /// Omit to cache all record types. An empty list caches none.
+    pub cache_types: Option<Vec<CacheType>> = .None,
     pub api: str = "https://discord.com/api/v10",
     /// Only for tests: allows a server that isn't Discord, without encryption.
     pub allow_any_server: bool = false,
@@ -37,6 +39,12 @@ pub struct Event {
     pub sequence: Option<u64> = .None,
     /// Cache hits before an edit or deletion, in ID list order for bulk deletes.
     pub previous_messages: Vec<PreviousMessage> = [],
+    pub previous: Option<PreviousRecord> = .None,
+}
+
+pub struct PreviousRecord {
+    priv json: str,
+    priv user: Option<std.Box<User>> = .None,
 }
 
 pub struct Error {
@@ -85,7 +93,7 @@ pub fn IdentifyLimiter.bot(limiter: IdentifyLimiter, token: str, options: Option
         presence: std.sync.Mutex.new(GatewayPresence { shards: std.num.max(options.shards, 1) }),
         presence_version: std.sync.Atomic.new(0),
         requests: std.sync.Mutex.new(GatewayRequests {}),
-        cache: std.sync.Mutex.new(Cache { limit: options.cache_limit }),
+        cache: std.sync.Mutex.new(Cache { limit: options.cache_limit, types: options.cache_types.clone() }),
         fatal: std.sync.Mutex.new(.None), quit: std.sync.WaitFlag.new(),
     }
 }

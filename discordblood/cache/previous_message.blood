@@ -34,6 +34,7 @@ priv fn cache_dispatch(b: Bot, mut e: Event) {
 }
 
 priv fn apply_dispatch(mut c: Cache, mut e: Event) fails { std.json.Bad } {
+    if !tracks(c, .Message) { return update_cache(mut c, mut e)? }
     match e.name {
         "MESSAGE_UPDATE" => {
             if save_message(mut c, e)? is .Some(previous) { e.previous_messages.push(move previous) }
@@ -46,6 +47,6 @@ priv fn apply_dispatch(mut c: Cache, mut e: Event) fails { std.json.Bad } {
             let m = std.json.decode<MessageDeleteBulk>(e.json)?
             for id in m.ids { delete_message(mut c, mut e, id, m.channel_id, m.guild_id) }
         },
-        _ => update_cache(mut c, e)?,
+        _ => update_cache(mut c, mut e)?,
     }
 }

@@ -1,0 +1,57 @@
+namespace discordblood
+
+@derive(Copy, Eq)
+pub enum CacheType {
+    Message, Guild, Channel, Thread, Role, User, Member, Presence, ThreadMember,
+    Emojis, Stickers, StageInstance, ScheduledEvent, SoundboardSound,
+}
+
+priv fn tracks(c: Cache, kind: CacheType) -> bool {
+    let .Some(types) = c.types else { return true }
+    types.contains(kind)
+}
+
+priv fn tracks_accounts(c: Cache) -> bool {
+    tracks(c, .Member) || tracks(c, .User) || tracks(c, .Presence)
+}
+
+priv fn tracks_channels(c: Cache) -> bool {
+    tracks(c, .Channel) || tracks(c, .Thread)
+}
+
+priv fn tracks_threads(c: Cache) -> bool {
+    tracks(c, .Thread) || tracks(c, .ThreadMember)
+}
+
+priv fn tracks_guild_field(c: Cache, field: str, creating: bool) -> bool {
+    match field {
+        "id" | "unavailable" => true,
+        "channels" => creating && tracks(c, .Channel),
+        "threads" => creating && tracks_threads(c),
+        "roles" => tracks(c, .Role),
+        "members" => creating && tracks_accounts(c),
+        "presences" => tracks(c, .Presence),
+        "emojis" => tracks(c, .Emojis),
+        "stickers" => tracks(c, .Stickers),
+        "stage_instances" => tracks(c, .StageInstance),
+        "guild_scheduled_events" => tracks(c, .ScheduledEvent),
+        "soundboard_sounds" => tracks(c, .SoundboardSound),
+        _ => tracks(c, .Guild),
+    }
+}
+
+priv fn selected_fields(e: Event, include: (str) -> bool) -> Event fails { std.json.Bad } {
+    let data = std.json.Cursor.new(e.json)
+    let selected = "{"
+    while data.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if !include(key) { continue }
+        if selected.len() > 1 { selected.push(",") }
+        selected.push(std.json.encode(key))
+        selected.push(":")
+        let end = data.offset()
+        selected.push(e.json[end - field.value.raw()?.len()..end])
+    }
+    selected.push("}")
+    Event { name: e.name.clone(), shard: e.shard, sequence: e.sequence, json: move selected }
+}

@@ -1,0 +1,46 @@
+namespace discordblood
+
+test "queued member edits and removal preserve the account and roles before each change" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+        defer b.close()
+        let s = started()
+        cache_event(b, Event { shard: 0, name: "GUILD_MEMBER_ADD", json: r#"{"guild_id":3,"user":{"id":7,"username":"old"},"nick":"One","roles":[5]}"# })
+        let patch = r#"{"guild_id":3,"user":{"id":7,"username":"next"},"nick":"Two","roles":[6]}"#
+        assert queue_frame(b, mut s, "{\"op\":0,\"s\":2,\"t\":\"GUILD_MEMBER_UPDATE\",\"d\":$patch}").is_none()
+        assert queue_frame(b, mut s, r#"{"op":0,"s":3,"t":"GUILD_MEMBER_UPDATE","d":{"guild_id":3,"user":{"id":7,"username":"last"},"nick":null}}"#).is_none()
+        assert queue_frame(b, mut s, r#"{"op":0,"s":4,"t":"GUILD_MEMBER_REMOVE","d":{"guild_id":3,"user":{"id":7}}}"#).is_none()
+        assert b.cached_member(Id { value: 3 }, Id { value: 7 }).is_none()
+        let q = b.events.view_linear()
+        let .Ok(edit) = q[0].try_recv() else { assert false; return }
+        assert edit.json == patch && edit.previous_message().is_none()
+        let first = edit.previous_member().get()?
+        assert first.user.get()?.username == "old" && first.nick == .Some("One") && first.roles == [Id { value: 5 }]
+        let .Ok(rename) = q[0].try_recv() else { assert false; return }
+        let second = rename.previous_member().get()?
+        assert second.user.get()?.username == "next" && second.nick == .Some("Two") && second.roles == [Id { value: 6 }]
+        let .Ok(remove) = q[0].try_recv() else { assert false; return }
+        let last = remove.previous_member().get()?
+        assert last.user.get()?.username == "last" && last.nick.is_none() && last.roles == second.roles
+    }
+}
+
+test "member snapshots require a matching shard and a cached membership" {
+    for limit in [0u64, 1u64] {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: limit })
+        defer b.close()
+        let json = r#"{"guild_id":3,"user":{"id":7,"username":"old"}}"#
+        let update = Event { shard: 0, name: "GUILD_MEMBER_UPDATE", json: json.clone() }
+        cache_dispatch(b, mut update)
+        assert update.previous_member().is_none()
+        for name in ["GUILD_MEMBER_UPDATE", "GUILD_MEMBER_REMOVE"] {
+            let other = Event { name: name.clone(), shard: 1, json: r#"{"guild_id":3,"user":{"id":7,"username":"wrong"}}"# }
+            cache_dispatch(b, mut other)
+            assert other.previous_member().is_none()
+        }
+        let remove = Event { shard: 0, name: "GUILD_MEMBER_REMOVE", json: move json }
+        cache_dispatch(b, mut remove)
+        if limit == 0 { assert remove.previous_member().is_none() }
+        else { assert remove.previous_member().get()?.user.get()?.username == "old" }
+    }
+}

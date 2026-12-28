@@ -4,7 +4,8 @@ pub const MESSAGE_EPHEMERAL: u64 = 1 << 6
 
 /// Set MessageSend.flags to .Some(MESSAGE_EPHEMERAL) for a private reply.
 pub fn Bot.respond(b: Bot, i: Interaction, data: MessageSend) needs { Io } fails { Error } {
-    let _ = interaction_callback(b, i.id, i.token.expose(), 4, response_message(data)?)?
+    let body = response_message(data, [], b.options.allowed_mentions)?
+    let _ = interaction_callback(b, i.id, i.token.expose(), 4, body)?
 }
 
 /// Finish a deferred reply with edit_original_response. Its visibility cannot change.
@@ -23,16 +24,19 @@ pub fn Bot.defer_update(b: Bot, i: Interaction) needs { Io } fails { Error } {
 }
 
 pub fn Bot.update_component_message(b: Bot, i: Interaction, edit: MessageEdit) needs { Io } fails { Error } {
-    let _ = interaction_callback(b, i.id, i.token.expose(), 7, component_update_data(i, edit)?)?
+    let body = component_update_data(i, edit, b.options.allowed_mentions)?
+    let _ = interaction_callback(b, i.id, i.token.expose(), 7, body)?
 }
 
-priv fn component_update_data(i: Interaction, edit: MessageEdit, keep: Vec<Id> = [], files: Vec<Upload> = []) -> str fails { Error } {
+priv fn component_update_data(
+    i: Interaction, edit: MessageEdit, defaults: AllowedMentions, keep: Vec<Id> = [], files: Vec<Upload> = [],
+) -> str fails { Error } {
     check_update(i)?
     if i.message is .Some(message) && (message.flags & MESSAGE_IS_COMPONENTS_V2) != 0 {
         let update = edit.clone()
         update.flags = .Some((edit.flags ?? (message.flags & MESSAGE_EDIT_FLAGS)) | MESSAGE_IS_COMPONENTS_V2)
-        response_edit(update, keep, files)?
-    } else { response_edit(edit, keep, files)? }
+        response_edit(update, keep, files, .None, defaults)?
+    } else { response_edit(edit, keep, files, .None, defaults)? }
 }
 
 priv fn check_update(i: Interaction) fails { Error } {
@@ -81,7 +85,9 @@ priv fn interaction_token(token: str) -> str {
     part
 }
 
-priv fn response_message(data: MessageSend, files: Vec<Upload> = []) -> str fails { Error } {
+priv fn response_message(
+    data: MessageSend, files: Vec<Upload> = [], defaults: AllowedMentions = AllowedMentions {},
+) -> str fails { Error } {
     if data.nonce.is_some() || data.enforce_nonce || !data.sticker_ids.is_empty() || data.message_reference.is_some() {
         fail Error { reason: "interaction messages cannot use nonces, stickers or message references" }
     }
@@ -90,7 +96,8 @@ priv fn response_message(data: MessageSend, files: Vec<Upload> = []) -> str fail
         fail Error { reason: "an interaction message needs content, an embed, a component or a poll" }
     }
     check_message_send(data, files, true)?
-    let json = "{\"allowed_mentions\":${std.json.encode(data.allowed_mentions)}"
+    let mentions = resolve_mentions(data.allowed_mentions, defaults)
+    let json = "{\"allowed_mentions\":${std.json.encode(mentions)}"
     if !data.content.is_empty() { json.push(",\"content\":${std.json.encode(data.content)}") }
     if !data.embeds.is_empty() { json.push(",\"embeds\":${std.json.encode(data.embeds)}") }
     if !data.components_v2.is_empty() { json.push(",\"components\":${std.json.encode(data.components_v2)}") }
@@ -105,12 +112,13 @@ priv fn response_message(data: MessageSend, files: Vec<Upload> = []) -> str fail
 
 priv fn response_edit(
     edit: MessageEdit, keep: Vec<Id> = [], files: Vec<Upload> = [], poll: Option<PollCreate> = .None,
+    defaults: AllowedMentions = AllowedMentions {},
 ) -> str fails { Error } {
     check_message_edit(edit, files, files.is_empty() || !keep.is_empty())?
     if edit.flags is .Some(flags) && (flags & MESSAGE_EPHEMERAL) != 0 {
         fail Error { reason: "an edit cannot make a message ephemeral" }
     }
-    let message = edit_payload(edit, true)
+    let message = edit_payload(edit, true, defaults)
     if poll is .Some(data) {
         if is_v2(message.flags) { fail Error { reason: "v2 messages cannot include a poll" } }
         check_poll(data)?
@@ -130,7 +138,7 @@ pub fn Bot.original_response(b: Bot, i: Interaction) -> Message needs { Io } fai
 pub fn Bot.edit_original_response(
     b: Bot, i: Interaction, edit: MessageEdit, poll: Option<PollCreate> = .None,
 ) -> Message needs { Io } fails { Error } {
-    let body = response_edit(edit, [], [], poll)?
+    let body = response_edit(edit, [], [], poll, b.options.allowed_mentions)?
     interaction_request(b, i, .Patch, "/messages/@original", body)?.decode<Message>()?
 }
 
@@ -139,7 +147,8 @@ pub fn Bot.delete_original_response(b: Bot, i: Interaction) needs { Io } fails {
 }
 
 pub fn Bot.create_followup(b: Bot, i: Interaction, data: MessageSend) -> Message needs { Io } fails { Error } {
-    interaction_request(b, i, .Post, "", response_message(data)?)?.decode<Message>()?
+    let body = response_message(data, [], b.options.allowed_mentions)?
+    interaction_request(b, i, .Post, "", body)?.decode<Message>()?
 }
 
 pub fn Bot.followup(b: Bot, i: Interaction, message: Id) -> Message needs { Io } fails { Error } {
@@ -147,7 +156,8 @@ pub fn Bot.followup(b: Bot, i: Interaction, message: Id) -> Message needs { Io }
 }
 
 pub fn Bot.edit_followup(b: Bot, i: Interaction, message: Id, edit: MessageEdit) -> Message needs { Io } fails { Error } {
-    interaction_request(b, i, .Patch, "/messages/$message", response_edit(edit)?)?.decode<Message>()?
+    let body = response_edit(edit, [], [], .None, b.options.allowed_mentions)?
+    interaction_request(b, i, .Patch, "/messages/$message", body)?.decode<Message>()?
 }
 
 pub fn Bot.delete_followup(b: Bot, i: Interaction, message: Id) needs { Io } fails { Error } {

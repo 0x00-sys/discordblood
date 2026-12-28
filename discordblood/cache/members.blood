@@ -22,7 +22,9 @@ pub fn Bot.cached_member(b: Bot, guild: Id, user: Id) -> Option<Member> {
 }
 
 priv fn cache_user(mut c: Cache, shard: u64, user: User) {
-    cache_put(mut c, .User(user.id), Record { shard, guild: .None, channel: .None, json: std.json.encode(user) })
+    if tracks(c, .User) {
+        cache_put(mut c, .User(user.id), Record { shard, guild: .None, channel: .None, json: std.json.encode(user) })
+    }
     let _ = c.member_users.modify(user.id) { mut item => item.account = user.clone() }
 }
 
@@ -37,6 +39,7 @@ priv fn cache_member(mut c: Cache, shard: u64, guild: Id, member: Member, item: 
     let user = if c.member_users.contains(account.id) || c.entries.contains(.User(account.id)) {
         merge_user(c, item.field("user")?)?
     } else { account.clone() }
+    if !tracks(c, .Member) { cache_user(mut c, shard, user); return }
     let key = CacheKey.Member { guild, user: user.id }
     let scoped = Member { guild_id: .Some(guild), user: .None, ..member.clone() }
     cache_user_record(mut c, key, user, Record { shard, guild: .Some(guild), channel: .None, json: std.json.encode(scoped) })
@@ -47,7 +50,7 @@ priv fn cache_user_record(mut c: Cache, key: CacheKey, user: User, move record: 
     let owner: Option<u64> = if key is .Member { .. } { .Some(record.shard) }
         else if c.entries.get_view(.User(user.id)) is .Some(old) { .Some(old.shard) }
         else { .None }
-    if owner is .Some(shard) {
+    if tracks(c, .User) && owner is .Some(shard) {
         cache_put(mut c, .User(user.id), Record { shard, guild: .None, channel: .None, json: std.json.encode(user) })
     }
     let fresh = !c.entries.contains(key)
@@ -76,7 +79,7 @@ priv fn merge_user(c: Cache, patch: std.json.Cursor, batch: Map<Id, User> = Map.
 
 priv fn cache_members_and_presences(mut c: Cache, e: Event, guild: Id, members: Vec<Member>) fails { std.json.Bad } {
     let data = std.json.Cursor.new(e.json)
-    let presences = data.opt_field("presences")?
+    let presences: Option<std.json.Cursor> = if tracks(c, .Presence) { data.opt_field("presences")? } else { .None }
     let batch = Map.new<Id, User>()
     if !members.is_empty() {
         let items = data.field("members")?
@@ -85,8 +88,9 @@ priv fn cache_members_and_presences(mut c: Cache, e: Event, guild: Id, members: 
             if (member.guild_id ?? guild) != guild { continue }
             cache_member(mut c, e.shard, guild, member, item)?
             // A large chunk can evict a member before its presence arrives in the same event.
-            if presences.is_some() && member.user is .Some(user) && c.member_users.get_view(user.id) is .Some(current) {
-                batch.insert(user.id, current.account.clone())
+            if presences.is_some() && member.user is .Some(user) {
+                let account = if c.member_users.get_view(user.id) is .Some(current) { current.account.clone() } else { user.clone() }
+                batch.insert(user.id, move account)
             }
         }
     }
@@ -96,15 +100,31 @@ priv fn cache_members_and_presences(mut c: Cache, e: Event, guild: Id, members: 
     }
 }
 
-priv fn cache_member_event(mut c: Cache, e: Event) fails { std.json.Bad } {
+pub fn Event.previous_member(e: Event) -> Option<Member> {
+    if e.name != "GUILD_MEMBER_UPDATE" && e.name != "GUILD_MEMBER_REMOVE" { return .None }
+    let .Some(old) = e.previous else { return .None }
+    let .Some(user) = old.user else { return .None }
+    let .Ok(member) = try std.json.decode<Member>(old.json) else { return .None }
+    member.user = .Some(user.get())
+    .Some(move member)
+}
+
+priv fn cache_member_event(mut c: Cache, mut e: Event) fails { std.json.Bad } {
     let member = std.json.decode<Member>(e.json)?
     let .Some(guild) = member.guild_id else { return }
     let .Some(user) = member.user else { return }
-    let key = CacheKey.Member { guild, user: user.id }
-    if e.name == "GUILD_MEMBER_UPDATE" {
-        if c.entries.get_view(key) is .Some(old) {
+    let id = user.id
+    let key = CacheKey.Member { guild, user: id }
+    if c.entries.get_view(key) is .Some(old) {
+        if old.shard != e.shard { return }
+        if e.name == "GUILD_MEMBER_UPDATE" {
             member = std.json.decode<Member>(merge_fields(old.json, e.json)?)?
         }
+        if e.name != "GUILD_MEMBER_ADD" && c.member_users.get_view(id) is .Some(current) {
+            e.previous = .Some(PreviousRecord { json: old.json.clone(), user: .Some(std.Box.new(current.account.clone())) })
+        }
+    }
+    if e.name == "GUILD_MEMBER_UPDATE" {
         cache_member(mut c, e.shard, guild, member, std.json.Cursor.new(e.json))?
         return
     }
@@ -119,6 +139,6 @@ priv fn cache_member_event(mut c: Cache, e: Event) fails { std.json.Bad } {
     if adding { cache_member(mut c, e.shard, guild, member, std.json.Cursor.new(e.json))? }
     else {
         cache_remove(mut c, key)
-        cache_remove(mut c, .Presence { guild, user: user.id })
+        cache_remove(mut c, .Presence { guild, user: id })
     }
 }

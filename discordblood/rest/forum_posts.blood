@@ -8,7 +8,7 @@ pub struct ForumMessage {
     pub components_v2: Vec<MessageComponent> = [],
     pub sticker_ids: Vec<Id> = [],
     pub flags: Option<u64> = .None,
-    pub allowed_mentions: AllowedMentions = AllowedMentions {},
+    pub allowed_mentions: AllowedMentions = AllowedMentions { inherit: true },
 }
 
 @derive(std.Json)
@@ -33,15 +33,15 @@ priv struct ForumMessagePayload {
     @std.Json(omit_empty) components: Vec<MessageComponent> = [],
     @std.Json(omit_empty) sticker_ids: Vec<Id> = [],
     @std.Json(omit_empty) flags: Option<u64> = .None,
-    allowed_mentions: AllowedMentions = AllowedMentions {},
+    allowed_mentions: AllowedMentions = AllowedMentions { inherit: true },
     @std.Json(omit_empty) attachments: Vec<AttachmentRequest> = [],
 }
 
-priv fn forum_message_payload(data: ForumMessage) -> ForumMessagePayload {
+priv fn forum_message_payload(data: ForumMessage, defaults: AllowedMentions = AllowedMentions {}) -> ForumMessagePayload {
     ForumMessagePayload {
         content: data.content.clone(), embeds: data.embeds.clone(), components: message_components(data.components, data.components_v2),
         sticker_ids: data.sticker_ids.clone(), flags: v2_flags(data.flags, !data.components_v2.is_empty()),
-        allowed_mentions: data.allowed_mentions.clone(),
+        allowed_mentions: resolve_mentions(data.allowed_mentions, defaults),
     }
 }
 
@@ -69,12 +69,19 @@ impl std.Json for ForumMessage {
 }
 
 @derive(std.Json)
-priv struct ForumUpload {
+priv struct ForumPostPayload {
     name: str,
     message: ForumMessagePayload,
     @std.Json(omit_empty) applied_tags: Vec<Id>,
     @std.Json(omit_empty) auto_archive_duration: Option<u64>,
     @std.Json(omit_empty) rate_limit_per_user: Option<u64>,
+}
+
+priv fn forum_post_payload(data: ForumPostCreate, defaults: AllowedMentions) -> ForumPostPayload {
+    ForumPostPayload {
+        name: data.name.clone(), message: forum_message_payload(data.message, defaults), applied_tags: data.applied_tags.clone(),
+        auto_archive_duration: data.auto_archive_duration, rate_limit_per_user: data.rate_limit_per_user,
+    }
 }
 
 priv fn check_forum_post(data: ForumPostCreate, files: Vec<Upload> = []) fails { Error } {
@@ -103,7 +110,8 @@ pub fn Bot.create_forum_post(b: Bot, channel: Id, data: ForumPostCreate, audit_r
     check_forum_post(data)?
     let path = "/channels/$channel/threads"
     let options = RequestOptions { audit_reason: audit_reason.clone() }
-    b.request(.Post, path, "POST $path", std.json.encode(data), options)?.decode<ForumPost>()?
+    let payload = forum_post_payload(data, b.options.allowed_mentions)
+    b.request(.Post, path, "POST $path", std.json.encode(payload), options)?.decode<ForumPost>()?
 }
 
 pub fn Bot.create_forum_post_with_files(
@@ -111,12 +119,8 @@ pub fn Bot.create_forum_post_with_files(
 ) -> ForumPost needs { Io } fails { Error } {
     let attachments = upload_attachments([], files)?
     check_forum_post(data, files)?
-    let message = forum_message_payload(data.message)
-    message.attachments = attachments
-    let payload = ForumUpload {
-        name: data.name.clone(), message, applied_tags: data.applied_tags.clone(),
-        auto_archive_duration: data.auto_archive_duration, rate_limit_per_user: data.rate_limit_per_user,
-    }
+    let payload = forum_post_payload(data, b.options.allowed_mentions)
+    payload.message.attachments = attachments
     let bytes = std.sys.Random.bytes(24) catch { _ => fail Error { reason: "cannot create upload boundary" } }
     let boundary = std.enc.hex_str(bytes)
     let body = multipart(std.json.encode(payload), files, boundary)?

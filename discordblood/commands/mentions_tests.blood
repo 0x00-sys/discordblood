@@ -1,0 +1,82 @@
+namespace discordblood
+
+priv fn stub_mention_requests() needs { http.ClientStubCtrl } {
+    let reply = r#"{"id":"44","channel_id":"9"}"#
+    http.ClientStubCtrl.on(.Post, .Target { target: UPLOAD_TARGET }, 204, "")
+    http.ClientStubCtrl.on(.Post, .Target { target: CALLBACK_TARGET }, 200, r#"{"interaction":{"id":"11","type":3}}"#)
+    http.ClientStubCtrl.on_post(FOLLOWUP_TARGET, 200, reply)
+    http.ClientStubCtrl.on_patch("$FOLLOWUP_TARGET/messages/@original", 200, reply)
+    http.ClientStubCtrl.on_patch("$FOLLOWUP_TARGET/messages/44", 200, reply)
+}
+
+test "interaction replies, updates and followups inherit mentions without changing shared messages" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let defaults = AllowedMentions { users: [Id { value: 7 }], replied_user: true }
+        let b = Bot.new("test", Options { intents: 0, allowed_mentions: defaults })
+        defer b.close()
+        let i = reply_interaction()?
+        let button = read_interaction(r#"{"id":"11","application_id":"22","token":"fake.token","type":3,"data":{"custom_id":"go","component_type":2}}"#)?
+        stub_mention_requests()
+        let data = MessageSend { content: "<@7>" }
+        let edit = MessageEdit { content: .Some("<@7>") }
+        let id = Id { value: 44 }
+        b.respond(i, data)?
+        let _ = b.respond_with_callback(i, data)?
+        b.update_component_message(button, edit)?
+        let _ = b.update_component_message_with_callback(button, edit)?
+        let _ = b.edit_original_response(i, edit)?
+        let _ = b.create_followup(i, data)?
+        let _ = b.edit_followup(i, id, edit)?
+        b.respond(i, MessageSend { content: "<@7>", allowed_mentions: AllowedMentions {} })?
+        let roles = AllowedMentions { parse: ["roles"] }
+        let _ = b.edit_followup(i, id, MessageEdit { content: .Some("<@7>"), allowed_mentions: roles })?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 9
+        let expected = r#"{"parse":[],"users":["7"],"replied_user":true}"#
+        for n in 0..7 {
+            let .Json { data: body } = seen[n].body else { assert false; return }
+            assert body.contains("\"allowed_mentions\":$expected")
+        }
+        assert seen[7].body == .Json { data: r#"{"type":4,"data":{"allowed_mentions":{"parse":[],"replied_user":false},"content":"<@7>"}}"# }
+        assert seen[8].body == .Json { data: r#"{"content":"<@7>","allowed_mentions":{"parse":["roles"],"replied_user":false}}"# }
+        assert std.json.encode(b.options.allowed_mentions) == expected
+        assert response_message(data)? == r#"{"allowed_mentions":{"parse":[],"replied_user":false},"content":"<@7>"}"#
+        assert response_edit(edit)? == r#"{"content":"<@7>","allowed_mentions":{"parse":[],"replied_user":false}}"#
+    }
+}
+
+test "interaction uploads respect bot mentions and explicit overrides including v2 updates" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0, allowed_mentions: AllowedMentions { parse: ["users"] } })
+        defer b.close()
+        let i = reply_interaction()?
+        let button = read_interaction(r#"{"id":"11","application_id":"22","token":"fake.token","type":3,
+            "message":{"id":"4","channel_id":"3","flags":32768},"data":{"custom_id":"go","component_type":2}}"#)?
+        stub_mention_requests()
+        let files: Vec<Upload> = [Upload { filename: "a.txt", data: [65] }]
+        let update = MessageEdit { components_v2: .Some([v2_text("<@7>")]) }
+        let id = Id { value: 44 }
+        b.respond_with_files(i, MessageSend {}, files)?
+        let _ = b.respond_with_files_and_callback(i, MessageSend {}, files)?
+        b.update_component_message_with_files(button, update, [], files)?
+        let _ = b.update_component_message_with_files_and_callback(button, update, [], files)?
+        let _ = b.edit_original_response_with_files(i, MessageEdit {}, [], files)?
+        let _ = b.create_followup_with_files(i, MessageSend {}, files)?
+        let _ = b.edit_followup_with_files(i, id, MessageEdit {}, [], files)?
+        assert update.flags.is_none() && update.allowed_mentions.parse.is_empty()
+        let silent = MessageEdit { allowed_mentions: AllowedMentions {}, ..update.clone() }
+        b.update_component_message_with_files(button, silent, [], files)?
+        let data = MessageSend { allowed_mentions: AllowedMentions { users: [Id { value: 7 }] } }
+        let _ = b.create_followup_with_files(i, data, files)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 9
+        for n in 0..7 {
+            let .Bytes { data: bytes } = seen[n].body else { assert false; return }
+            assert std.text.from_utf8(bytes)?.contains(r#""allowed_mentions":{"parse":["users"],"replied_user":false}"#)
+        }
+        let .Bytes { data: cleared } = seen[7].body else { assert false; return }
+        assert std.text.from_utf8(cleared)?.contains(r#""allowed_mentions":{"parse":[],"replied_user":false}"#)
+        let .Bytes { data: limited } = seen[8].body else { assert false; return }
+        assert std.text.from_utf8(limited)?.contains(r#""allowed_mentions":{"parse":[],"users":["7"],"replied_user":false}"#)
+    }
+}

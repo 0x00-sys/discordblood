@@ -13,7 +13,7 @@ pub fn Bot.create_followup_with_files(
     if !data.components_v2.is_empty() || is_v2(data.flags) {
         fail Error { reason: "cannot create a v2 followup with files" }
     }
-    let json = response_message(data, files)?
+    let json = response_message(data, files, b.options.allowed_mentions)?
     upload_interaction(b, i, .Post, interaction_webhook(i), json, files)?.decode<Message>()?
 }
 
@@ -28,5 +28,6 @@ priv fn upload_response_edit(
     b: Bot, i: Interaction, message: str, edit: MessageEdit, keep: Vec<Id>, files: Vec<Upload>,
 ) -> Message needs { Io } fails { Error } {
     let path = "${interaction_webhook(i)}/messages/$message"
-    upload_interaction(b, i, .Patch, path, response_edit(edit, keep, files)?, files)?.decode<Message>()?
+    let json = response_edit(edit, keep, files, .None, b.options.allowed_mentions)?
+    upload_interaction(b, i, .Patch, path, json, files)?.decode<Message>()?
 }

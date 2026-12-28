@@ -44,7 +44,7 @@ priv fn cache_stage_event(mut c: Cache, e: Event) fails { std.json.Bad } {
         if e.name == "STAGE_INSTANCE_UPDATE" { std.json.decode<StageInstance>(merge_fields(old.json, e.json)?)? }
         else { std.json.decode<StageInstance>(e.json)? }
     } else {
-        if e.name == "STAGE_INSTANCE_DELETE" || guild_cache_shard(c, change.guild_id) != .Some(e.shard) { return }
+        if e.name == "STAGE_INSTANCE_DELETE" || !accepts_guild_event(c, change.guild_id, e.shard) { return }
         std.json.decode<StageInstance>(e.json)?
     }
     if c.entries.get_view(.Channel(stage.channel_id)) is .Some(ch) &&
