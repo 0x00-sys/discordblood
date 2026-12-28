@@ -16,6 +16,24 @@ priv fn voice_server(b: Bot) needs { std.sys.Clock } {
     voice_dispatch(b, "VOICE_SERVER_UPDATE", r#"{"guild_id":"4194304","endpoint":"voice.invalid:2048","token":"fake"}"#)
 }
 
+test "leaving a guild cancels active and queued voice joins but an outage does not" {
+    provide { std.sys.Clock.Fixed } {
+        for queued in [false, true] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let guild = joined_voice(b)?
+            if queued { b.request_voice_join(voice_request())? }
+            let removed = Event { shard: 1, name: "GUILD_DELETE", sequence: .Some(11), json: r#"{"id":"4194304"}"# }
+            voice_event(b, Event { sequence: .Some(10), ..removed.clone() }, 2)
+            voice_event(b, Event { shard: 0, ..removed.clone() }, 2)
+            voice_event(b, Event { json: r#"{"id":"4194304","unavailable":true}"#, ..removed.clone() }, 2)
+            b.requests.with { mut q => assert q.joins.contains(guild) && q.pending.is_empty() != queued }
+            voice_event(b, removed, 2)
+            b.requests.with { mut q => assert q.joins.is_empty() && q.pending.is_empty() }
+        }
+    }
+}
+
 priv fn start_voice_join(b: Bot) needs { std.sys.Clock } fails { Error } {
     voice_dispatch(b, "READY", r#"{"user":{"id":"9"}}"#)
     b.request_voice_join(voice_request())?
