@@ -26,7 +26,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Pace Identify writes per token and bucket from the end of each write
 - [x] Time out silent connections waiting for READY or RESUMED, allowing long replays
 - [x] Reject dispatches before READY on a fresh login but allow replay on resume
-- [x] Reconnect when dispatches continue without heartbeat ACKs while reads are active
+- [x] Reconnect after one missed heartbeat ACK even when dispatches continue while reads are active
 - [ ] Count presence updates from completed writes
 - [ ] Share one send limit across gateway commands and reserve room for heartbeats
 - [ ] Report shard connections and disconnects to handlers, including terminal close codes
