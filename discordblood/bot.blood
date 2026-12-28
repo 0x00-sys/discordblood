@@ -39,6 +39,12 @@ pub struct Event {
     pub sequence: Option<u64> = .None,
     /// Cache hits before an edit or deletion, in ID list order for bulk deletes.
     pub previous_messages: Vec<PreviousMessage> = [],
+    pub previous: Option<PreviousRecord> = .None,
+}
+
+pub struct PreviousRecord {
+    priv json: str,
+    priv user: Option<std.Box<User>> = .None,
 }
 
 pub struct Error {
