@@ -146,7 +146,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] List and delete integrations
 - [x] Preview and start a member prune for 1 to 30 days
 - [x] Set and clear incident restrictions on invites and direct messages
-- [ ] List, filter, approve and reject join requests
+- [x] List, filter, approve and reject join requests
 - [x] Read public widgets and build widget image URLs
 - [x] Read and edit widget settings
 - [x] Get member counts by role

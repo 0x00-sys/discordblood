@@ -1,0 +1,154 @@
+namespace discordblood
+
+@derive(Copy)
+pub enum JoinRequestStatus { Started, Submitted, Approved, Rejected }
+
+@derive(Copy)
+pub struct JoinRequestPage {
+    pub status: Option<JoinRequestStatus> = .None,
+    pub limit: Option<u64> = .None,
+    pub before: Option<Id> = .None,
+    pub after: Option<Id> = .None,
+}
+
+@derive(std.Json)
+pub struct JoinRequests {
+    pub total: u64,
+    @std.Json(rename: "guild_join_requests") pub requests: Vec<JoinRequest>,
+}
+
+@derive(std.Json)
+pub struct JoinRequest {
+    pub id: Id,
+    pub guild_id: Id,
+    pub user_id: Id,
+    pub created_at: str,
+    pub reviewed_at: Option<str>,
+    pub application_status: Option<str>,
+    pub rejection_reason: Option<str>,
+    pub user: Option<User>,
+    pub actioned_by_user: Option<User>,
+    pub form_responses: Option<Vec<JoinFormResponse>>,
+}
+
+@derive(std.Json)
+pub struct JoinQuestion {
+    pub field_type: str,
+    pub label: str = "",
+    pub description: str = "",
+    pub required: bool = false,
+}
+
+@derive(std.Json)
+pub struct JoinChoiceResponse {
+    @std.Json(flatten) pub question: JoinQuestion,
+    pub choices: Vec<str>,
+    pub response: Option<u64>,
+}
+
+@derive(std.Json)
+pub struct JoinTermsResponse {
+    @std.Json(flatten) pub question: JoinQuestion,
+    pub values: Vec<str>,
+    pub response: Option<bool>,
+}
+
+@derive(std.Json)
+pub struct JoinTextResponse {
+    @std.Json(flatten) pub question: JoinQuestion,
+    pub placeholder: str = "",
+    pub response: Option<str>,
+}
+
+pub enum JoinFormResponse {
+    MultipleChoice(JoinChoiceResponse),
+    Terms(JoinTermsResponse),
+    Paragraph(JoinTextResponse),
+    TextInput(JoinTextResponse),
+    Unknown { field_type: str, raw: std.json.Value },
+}
+
+@derive(std.Json)
+priv struct JoinFieldType { field_type: str }
+
+impl std.Json for JoinFormResponse {
+    fn to_json(field: Self, mut out: [u8], mut at: u64) {
+        match field {
+            .MultipleChoice(v) => std.Json.to_json(v, mut out, mut at),
+            .Terms(v) => std.Json.to_json(v, mut out, mut at),
+            .Paragraph(v) => std.Json.to_json(v, mut out, mut at),
+            .TextInput(v) => std.Json.to_json(v, mut out, mut at),
+            .Unknown { raw, .. } => std.Json.to_json(raw, mut out, mut at),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let probe = at
+        let field: JoinFieldType = std.Json.from_json_at(bytes, mut probe, depth)?
+        match field.field_type {
+            "MULTIPLE_CHOICE" => .MultipleChoice(std.Json.from_json_at(bytes, mut at, depth)?),
+            "TERMS" => .Terms(std.Json.from_json_at(bytes, mut at, depth)?),
+            "PARAGRAPH" => .Paragraph(std.Json.from_json_at(bytes, mut at, depth)?),
+            "TEXT_INPUT" => .TextInput(std.Json.from_json_at(bytes, mut at, depth)?),
+            other => .Unknown { field_type: other.clone(), raw: std.Json.from_json_at(bytes, mut at, depth)? },
+        }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "join form response", found: .Missing }
+    }
+}
+
+@derive(std.Json)
+priv struct JoinRequestAction {
+    action: str,
+    @std.Json(omit_empty) rejection_reason: std.FieldPatch<str> = .Unchanged,
+}
+
+/// Discord returns submitted requests by default. Use request IDs for before and after.
+pub fn Bot.join_requests(b: Bot, guild: Id, page: JoinRequestPage = JoinRequestPage {}) -> JoinRequests needs { Io } fails { Error } {
+    let path = "/guilds/$guild/requests"
+    let params: Vec<str> = []
+    if page.status is .Some(status) {
+        params.push(match status {
+            .Started => "status=STARTED",
+            .Submitted => "status=SUBMITTED",
+            .Approved => "status=APPROVED",
+            .Rejected => "status=REJECTED",
+        })
+    }
+    if page.limit is .Some(limit) {
+        if limit < 1 || limit > 100 { fail Error { reason: "join request limit must be 1 to 100" } }
+        params.push("limit=$limit")
+    }
+    if page.before is .Some(id) { params.push("before=$id") }
+    if page.after is .Some(id) { params.push("after=$id") }
+    let query = ""
+    if !params.is_empty() {
+        query.push("?")
+        query.push(std.text.join(params, "&"))
+    }
+    b.request(.Get, "$path$query", "GET $path", "")?.decode<JoinRequests>()?
+}
+
+pub fn Bot.approve_join_request(b: Bot, guild: Id, request: Id) -> JoinRequest needs { Io } fails { Error } {
+    review_join_request(b, guild, request, JoinRequestAction { action: "APPROVED" })?
+}
+
+pub fn Bot.reject_join_request(
+    b: Bot, guild: Id, request: Id, reason: std.FieldPatch<str> = .Unchanged,
+) -> JoinRequest needs { Io } fails { Error } {
+    if reason is .Set(text) && text.char_count() > 160 {
+        fail Error { reason: "a rejection reason can have at most 160 characters" }
+    }
+    review_join_request(b, guild, request, JoinRequestAction { action: "REJECTED", rejection_reason: reason.clone() })?
+}
+
+priv fn review_join_request(b: Bot, guild: Id, request: Id, action: JoinRequestAction) -> JoinRequest needs { Io } fails { Error } {
+    let path = "/guilds/$guild/requests"
+    b.request(.Patch, "$path/$request", "PATCH $path/:request", std.json.encode(action))?.decode<JoinRequest>()?
+}
