@@ -1,0 +1,143 @@
+namespace discordblood
+
+priv fn reply_interaction() -> Interaction fails { std.json.Bad } {
+    read_interaction(r#"{"id":"11","application_id":"22","token":"fake.token","type":2,"data":{"id":"3","name":"ping","type":1}}"#)?
+}
+
+test "typed and text replies suppress mentions and keep the callback out of bot routes" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        http.ClientStubCtrl.on(.Post, .Target { target: "/api/v10/interactions/11/fake.token/callback" }, 204, "")
+        http.ClientStubCtrl.on_post("/api/v10/interactions/12/fake.token/callback", 200, "raw")
+        b.respond(i, MessageSend { content: "@everyone", embeds: [Embed { title: "Hi" }], flags: .Some(MESSAGE_EPHEMERAL) })?
+        let reply = b.reply(12, "fake.token", "\"@everyone\"")?
+        assert reply.status == 200 && reply.body == "raw"
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        for request in seen { assert request.headers.get("authorization").is_none() }
+        assert seen[0].body == .Json { data: r#"{"type":4,"data":{"allowed_mentions":{"parse":[],"replied_user":false},"content":"@everyone","embeds":[{"title":"Hi"}],"flags":64}}"# }
+        assert seen[1].body == .Json { data: r#"{"type":4,"data":{"content":"\"@everyone\"","allowed_mentions":{"parse":[]}}}"# }
+        assert b.limits.with({ mut l => l.buckets.len() == 0 })
+    }
+}
+
+test "interaction messages allow embeds alone and explicit mentions" {
+    let embed = MessageSend { embeds: [Embed { title: "Hi" }] }
+    assert response_message(embed)? == r#"{"allowed_mentions":{"parse":[],"replied_user":false},"embeds":[{"title":"Hi"}]}"#
+    let data = MessageSend { content: "<@6>", tts: true, allowed_mentions: AllowedMentions { users: [Id { value: 6 }] } }
+    assert response_message(data)? == r#"{"allowed_mentions":{"parse":[],"users":["6"],"replied_user":false},"content":"<@6>","tts":true}"#
+}
+
+test "only a private deferred reply needs callback data" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        http.ClientStubCtrl.on_post("/api/v10/interactions/11/fake.token/callback", 204, "")
+        b.defer_reply(i, false)?
+        b.defer_reply(i, true)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body == .Json { data: r#"{"type":5}"# }
+        assert seen[1].body == .Json { data: r#"{"type":5,"data":{"flags":64}}"# }
+    }
+}
+
+test "component callbacks defer or update only the fields supplied" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = read_interaction(r#"{"id":"11","application_id":"22","token":"fake.token","type":3,"data":{"custom_id":"go","component_type":2}}"#)?
+        http.ClientStubCtrl.on_post("/api/v10/interactions/11/fake.token/callback", 204, "")
+        b.defer_update(i)?
+        b.update_component_message(i, MessageEdit { content: .Some("") })?
+        let modal = read_interaction(r#"{"id":"12","application_id":"22","token":"fake.token","type":5,"message":{"id":"7","channel_id":"8"},"data":{"custom_id":"form","components":[]}}"#)?
+        http.ClientStubCtrl.on_post("/api/v10/interactions/12/fake.token/callback", 204, "")
+        b.update_component_message(modal, MessageEdit { embeds: .Some([]), flags: .Some(0) })?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body == .Json { data: r#"{"type":6}"# }
+        assert seen[1].body == .Json { data: r#"{"type":7,"data":{"content":"","allowed_mentions":{"parse":[],"replied_user":false}}}"# }
+        assert seen[2].body == .Json { data: r#"{"type":7,"data":{"embeds":[],"flags":0,"allowed_mentions":{"parse":[],"replied_user":false}}}"# }
+    }
+}
+
+test "original and followup messages use the application webhook without bot credentials" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        let path = "/api/v10/webhooks/22/fake.token"
+        let original = "$path/messages/@original"
+        let followup = "$path/messages/44"
+        let first = r#"{"id":"33","channel_id":"9","content":"first"}"#
+        let second = r#"{"id":"44","channel_id":"9","flags":64}"#
+        http.ClientStubCtrl.on_get(original, 200, first)
+        http.ClientStubCtrl.on_delete(original, 204, "")
+        http.ClientStubCtrl.on(.Patch, .Exact { path: original }, 200, first)
+        http.ClientStubCtrl.on_post(path, 200, second)
+        http.ClientStubCtrl.on_get(followup, 200, second)
+        http.ClientStubCtrl.on_delete(followup, 204, "")
+        http.ClientStubCtrl.on(.Patch, .Exact { path: followup }, 200, second)
+
+        assert b.original_response(i)?.content == "first"
+        assert b.edit_original_response(i, MessageEdit { content: .Some("first") })?.id.value == 33
+        b.delete_original_response(i)?
+        let m = b.create_followup(i, MessageSend { content: "second", flags: .Some(MESSAGE_EPHEMERAL) })?
+        assert m.id.value == 44 && b.followup(i, m.id)?.flags == MESSAGE_EPHEMERAL
+        let edit = MessageEdit { content: .Some("<@6>"), allowed_mentions: AllowedMentions { users: [Id { value: 6 }] } }
+        assert b.edit_followup(i, m.id, edit)?.id == m.id
+        b.delete_followup(i, m.id)?
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 7
+        for request in seen { assert request.headers.get("authorization").is_none() }
+        assert seen[0].body == .Empty && seen[2].body == .Empty && seen[4].body == .Empty && seen[6].body == .Empty
+        assert seen[1].body == .Json { data: r#"{"content":"first","allowed_mentions":{"parse":[],"replied_user":false}}"# }
+        assert seen[3].body == .Json { data: r#"{"allowed_mentions":{"parse":[],"replied_user":false},"content":"second","flags":64}"# }
+        assert seen[5].body == .Json { data: r#"{"content":"<@6>","allowed_mentions":{"parse":[],"users":["6"],"replied_user":false}}"# }
+        assert b.limits.with({ mut l => l.buckets.len() == 0 })
+    }
+}
+
+test "invalid updates, channel fields and excess embeds fail before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        assert (try b.defer_update(i)).is_err()
+        assert (try b.update_component_message(i, MessageEdit {})).is_err()
+        assert (try b.respond(i, MessageSend {})).is_err()
+        let embeds = Vec.filled(11, Embed { title: "Hi" })
+        assert (try b.respond(i, MessageSend { embeds: embeds.clone() })).is_err()
+        assert (try b.edit_original_response(i, MessageEdit { embeds: .Some(embeds) })).is_err()
+        assert (try b.edit_followup(i, i.id, MessageEdit { flags: .Some(MESSAGE_EPHEMERAL) })).is_err()
+        for data in [
+            MessageSend { content: "hi", nonce: .Some("nonce") }, MessageSend { content: "hi", enforce_nonce: true },
+            MessageSend { content: "hi", sticker_ids: [i.id] }, MessageSend { content: "hi", message_reference: .Some(MessageReference {}) },
+        ] {
+            assert (try b.create_followup(i, data)).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "interaction tokens cannot change paths or appear in webhook errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        for token in ["", "..", "fake/token", "fake?token", "fake%2ftoken", "fake#token"] {
+            i.token = std.Redacted.new(token.clone())
+            assert (try b.defer_reply(i, true)) is .Err(Error { reason: "invalid Discord API path" })
+            assert (try b.original_response(i)) is .Err(Error { reason: "invalid Discord API path" })
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        i.token = std.Redacted.new("fake.token")
+        http.ClientStubCtrl.on_post("/api/v10/webhooks/22/fake.token", 400, r#"{"code":50035,"message":"fake.token"}"#)
+        http.ClientStubCtrl.on_get("/api/v10/webhooks/22/fake.token/messages/@original", 200, "fake.token")
+        assert (try b.create_followup(i, MessageSend { content: "hi" })) is .Err(Error { reason: "Discord returned HTTP 400 (code 50035)" })
+        assert (try b.original_response(i)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.delete_original_response(i)) is .Err(Error { reason: "no answer from Discord" })
+    }
+}
