@@ -116,15 +116,15 @@ priv fn cached<T: std.Json>(b: Bot, key: CacheKey) -> Option<T> {
     try std.json.decode<T>(item.json)
 }
 
-priv fn cache_event(b: Bot, e: Event) {
-    let event = e.clone()
-    cache_dispatch(b, mut event)
+priv fn cache_dispatch(b: Bot, mut e: Event) {
+    if b.options.cache_limit == 0 { return }
+    b.cache.with { mut c => apply_dispatch(mut c, mut e) catch { std.json.Bad { .. } => return } }
 }
 
 @derive(Copy, std.Json)
 priv struct Removed { id: Id, unavailable: bool = false }
 
-priv fn update_cache(mut c: Cache, mut e: Event) fails { std.json.Bad } {
+priv fn apply_dispatch(mut c: Cache, mut e: Event) fails { std.json.Bad } {
     if c.types is .Some(types) && types.is_empty() { return }
     match e.name {
         "READY" => {
@@ -188,7 +188,7 @@ priv fn update_cache(mut c: Cache, mut e: Event) fails { std.json.Bad } {
             cache_thread_event(mut c, mut e)?
         },
         "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" | "GUILD_ROLE_DELETE" if tracks(c, .Role) => cache_role_event(mut c, mut e)?,
-        "MESSAGE_CREATE" | "MESSAGE_UPDATE" if tracks(c, .Message) => cache_message(mut c, e)?,
+        "MESSAGE_CREATE" | "MESSAGE_UPDATE" if tracks(c, .Message) => cache_message(mut c, mut e)?,
         "MESSAGE_CREATE" if tracks_channels(c) => {
             let m = std.json.decode<MessageDelete>(e.json)?
             cache_last_message(mut c, e, m.guild_id, m.channel_id, m.id)?
@@ -197,11 +197,11 @@ priv fn update_cache(mut c: Cache, mut e: Event) fails { std.json.Bad } {
         "MESSAGE_REACTION_REMOVE_EMOJI" | "MESSAGE_REACTION_REMOVE_ALL" if tracks(c, .Message) => cache_reaction(mut c, e)?,
         "MESSAGE_DELETE" if tracks(c, .Message) => {
             let m = std.json.decode<MessageDelete>(e.json)?
-            cache_remove(mut c, .Message(m.id))
+            delete_message(mut c, mut e, m.id, m.channel_id, m.guild_id)
         },
         "MESSAGE_DELETE_BULK" if tracks(c, .Message) => {
             let m = std.json.decode<MessageDeleteBulk>(e.json)?
-            for id in m.ids { cache_remove(mut c, .Message(id)) }
+            for id in m.ids { delete_message(mut c, mut e, id, m.channel_id, m.guild_id) }
         },
         "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_REMOVE" if tracks(c, .Message) => cache_vote(mut c, e)?,
         _ => (),
