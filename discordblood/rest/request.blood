@@ -62,11 +62,16 @@ pub fn Bot.request(
     request_body(b, method, path, route, move body, "", .None, .None, options)?
 }
 
+priv fn anonymous_request(b: Bot, method: http.Method, path: str, route: str, json: str) -> Reply needs { Io } fails { Error } {
+    let body: http.ClientBody = if json.is_empty() { .Empty } else { .Json { data: json.clone() } }
+    request_body(b, method, path, route, move body, "", .None, .None, RequestOptions {}, true)?
+}
+
 priv fn request_body(
     b: Bot, method: http.Method, path: str, route: str, move payload: http.ClientBody, content_type: str,
     bearer: Option<std.Redacted<str>> = .None,
     locale: Option<str> = .None,
-    options: RequestOptions = RequestOptions {},
+    options: RequestOptions = RequestOptions {}, anonymous: bool = false,
 ) -> Reply needs { Io } fails { Error } {
     if !b.options.allow_any_server && !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
     if !valid_rest_path(path) { fail Error { reason: "invalid Discord API path" } }
@@ -79,7 +84,7 @@ priv fn request_body(
         q = q.with_header("Authorization", "Bearer $access") catch { _ =>
             fail Error { reason: "invalid OAuth2 access token" }
         }
-    } else if !route.is_empty() {
+    } else if !anonymous && !route.is_empty() {
         q = q.with_header("Authorization", "Bot ${b.token.expose()}") catch { _ =>
             fail Error { reason: "the token has characters that no token has" }
         }
@@ -91,7 +96,7 @@ priv fn request_body(
         q = q.with_header("X-Discord-Locale", code) catch { _ => fail Error { reason: "invalid Discord locale" } }
     }
     if !options.audit_reason.is_empty() {
-        if route.is_empty() { fail Error { reason: "audit log reasons require authorization" } }
+        if anonymous || route.is_empty() { fail Error { reason: "audit log reasons require authorization" } }
         if options.audit_reason.char_count() > 512 { fail Error { reason: "audit log reason exceeds 512 characters" } }
         let encoded = ""
         std.url.encode_component(mut encoded, options.audit_reason)
@@ -99,11 +104,12 @@ priv fn request_body(
     }
     q.body = move payload
     q.max_response_bytes = options.max_response_bytes
+    let limits: view std.sync.Mutex<Limits> = if anonymous { b.anonymous } else { b.limits }
     let tries: u64 = 0
     while !b.quit.is_set() && !std.tasks.scope_cancelled() {
-        if !route.is_empty() && !b.wait_turn(route, user) { break }
+        if !route.is_empty() && !b.wait_turn(limits, route, user) { break }
         let received = std.cell.Cell.new(ResponseHead {})
-        let sent = provide { RateLimitCall(b.limits, route, user, received) } { try http.Call.execute(q) }
+        let sent = provide { RateLimitCall(limits, route, user, received) } { try http.Call.execute(q) }
         tries += 1
         let retry = tries <= options.max_retries.to_u64()
         let oversized = false
@@ -114,7 +120,7 @@ priv fn request_body(
                 http.ClientResponse { status, headers }
             },
             .Err(_) => {
-                if !route.is_empty() { b.limits.with { mut l => finish_scoped(mut l, route, std.sys.Clock.now(), Answer {}, user) } }
+                if !route.is_empty() { limits.with { mut l => finish_scoped(mut l, route, std.sys.Clock.now(), Answer {}, user) } }
                 if std.tasks.scope_cancelled() { break }
                 let head = received.get()
                 if head.status.is_some() {
@@ -127,7 +133,7 @@ priv fn request_body(
             },
         }
         let (answer, retry_after) = answer_of(r, .Some(std.sys.Clock.wall()))
-        if !route.is_empty() { b.limits.with { mut l => finish_scoped(mut l, route, std.sys.Clock.now(), answer, user) } }
+        if !route.is_empty() { limits.with { mut l => finish_scoped(mut l, route, std.sys.Clock.now(), answer, user) } }
         let status = r.status.to_u64()
         if oversized {
             fail Error { reason: "Discord response too large", status: .Some(status), retry_after }
@@ -239,10 +245,10 @@ priv fn valid_rest_segment(part: str, reaction: bool, identity: bool = false) ->
     true
 }
 
-priv fn Bot.wait_turn(b: Bot, route: str, user: str) -> bool needs { std.sys.Clock } {
+priv fn Bot.wait_turn(b: Bot, limits: std.sync.Mutex<Limits>, route: str, user: str) -> bool needs { std.sys.Clock } {
     while !b.quit.is_set() && !std.tasks.scope_cancelled() {
         let now = std.sys.Clock.now()
-        match b.limits.with({ mut l => take_scoped(mut l, route, now, user) }) {
+        match limits.with({ mut l => take_scoped(mut l, route, now, user) }) {
             .Go => return true,
             .Wait(at) => { let _ = b.quit.wait_cancel(.Some(at.saturating_sub(now))) },
             .Busy => { let _ = b.quit.wait_cancel(.Some(5 * MS)) },

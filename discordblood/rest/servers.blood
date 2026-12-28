@@ -57,7 +57,9 @@ pub fn Bot.guild_preview(b: Bot, guild: Id) -> Guild needs { Io } fails { Error 
     b.request(.Get, path, "GET $path", "")?.decode<Guild>()?
 }
 
-pub fn Bot.edit_guild(b: Bot, guild: Id, edit: GuildEdit) -> Guild needs { Io } fails { Error } {
+pub fn Bot.edit_guild(
+    b: Bot, guild: Id, edit: GuildEdit, audit_reason: str = "",
+) -> Guild needs { Io } fails { Error } {
     if edit.verification_level is .Set(level) && level > 4 { fail Error { reason: "invalid guild verification level" } }
     if edit.default_message_notifications is .Set(level) && level > 1 { fail Error { reason: "invalid guild notification level" } }
     if edit.explicit_content_filter is .Set(level) && level > 2 { fail Error { reason: "invalid guild content filter" } }
@@ -68,7 +70,8 @@ pub fn Bot.edit_guild(b: Bot, guild: Id, edit: GuildEdit) -> Guild needs { Io } 
         }
     }
     let path = "/guilds/$guild"
-    b.request(.Patch, path, "PATCH $path", std.json.encode(edit))?.decode<Guild>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, path, "PATCH $path", std.json.encode(edit), options)?.decode<Guild>()?
 }
 
 pub fn Bot.leave_guild(b: Bot, guild: Id) needs { Io } fails { Error } {

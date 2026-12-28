@@ -101,14 +101,17 @@ priv fn check_invite_create(data: InviteCreate) fails { Error } {
     if !valid { fail Error { reason: "invalid invite target" } }
 }
 
-pub fn Bot.create_invite(b: Bot, channel: Id, data: InviteCreate) -> Invite needs { Io } fails { Error } {
+pub fn Bot.create_invite(b: Bot, channel: Id, data: InviteCreate, audit_reason: str = "") -> Invite needs { Io } fails { Error } {
     check_invite_create(data)?
     let path = "/channels/$channel/invites"
-    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<Invite>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Post, path, "POST $path", std.json.encode(data), options)?.decode<Invite>()?
 }
 
 /// Pass one user ID per line and omit target_user_ids. Discord processes the CSV asynchronously.
-pub fn Bot.create_invite_with_csv(b: Bot, channel: Id, data: InviteCreate, csv: str) -> Invite needs { Io } fails { Error } {
+pub fn Bot.create_invite_with_csv(
+    b: Bot, channel: Id, data: InviteCreate, csv: str, audit_reason: str = "",
+) -> Invite needs { Io } fails { Error } {
     if data.target_user_ids.is_some() { fail Error { reason: "cannot combine target_user_ids with a CSV" } }
     if csv.trim_view().is_empty() { fail Error { reason: "empty invite target CSV" } }
     check_invite_create(data)?
@@ -126,7 +129,8 @@ pub fn Bot.create_invite_with_csv(b: Bot, channel: Id, data: InviteCreate, csv: 
     body.push_str(end)
     let path = "/channels/$channel/invites"
     let mime = "multipart/form-data; boundary=$boundary"
-    b.request_raw(.Post, path, "POST $path", mime, std.bytes.Bytes.into_vec(move body))?.decode<Invite>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request_raw(.Post, path, "POST $path", mime, std.bytes.Bytes.into_vec(move body), options)?.decode<Invite>()?
 }
 
 pub fn Bot.invite(b: Bot, code: str, query: InviteQuery) -> Invite needs { Io } fails { Error } {
@@ -139,8 +143,9 @@ pub fn Bot.invite(b: Bot, code: str, query: InviteQuery) -> Invite needs { Io } 
     b.request(.Get, path, "GET /invites/:code", "")?.decode<Invite>()?
 }
 
-pub fn Bot.delete_invite(b: Bot, code: str) -> Invite needs { Io } fails { Error } {
-    b.request(.Delete, invite_path(code)?, "DELETE /invites/:code", "")?.decode<Invite>()?
+pub fn Bot.delete_invite(b: Bot, code: str, audit_reason: str = "") -> Invite needs { Io } fails { Error } {
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Delete, invite_path(code)?, "DELETE /invites/:code", "", options)?.decode<Invite>()?
 }
 
 priv fn invite_path(code: str) -> str fails { Error } {

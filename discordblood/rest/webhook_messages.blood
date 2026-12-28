@@ -73,7 +73,7 @@ priv fn webhook_execute_path(b: Bot, webhook: Id, token: std.Redacted<str>, data
 pub fn Bot.execute_webhook(b: Bot, webhook: Id, token: std.Redacted<str>, data: MessageSend,
     options: WebhookExecuteOptions = WebhookExecuteOptions {}) -> Option<Message> needs { Io } fails { Error } {
     let path = webhook_execute_path(b, webhook, token, data, options)?
-    let reply = b.request(.Post, path, "", webhook_post(data, options, [])?)?
+    let reply = anonymous_request(b, .Post, path, "/webhooks/$webhook", webhook_post(data, options, [])?)?
     if !options.wait { return .None }
     .Some(reply.decode<Message>()?)
 }
@@ -86,7 +86,7 @@ priv fn webhook_message_path(b: Bot, webhook: Id, token: std.Redacted<str>, mess
 pub fn Bot.webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id,
     thread_id: Option<Id> = .None) -> Message needs { Io } fails { Error } {
     let path = webhook_message_path(b, webhook, token, message, thread_id)?
-    b.request(.Get, path, "", "")?.decode<Message>()?
+    anonymous_request(b, .Get, path, "/webhooks/$webhook/messages", "")?.decode<Message>()?
 }
 
 priv fn webhook_edit_path(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id, edit: MessageEdit,
@@ -105,11 +105,11 @@ priv fn webhook_edit_path(b: Bot, webhook: Id, token: std.Redacted<str>, message
 pub fn Bot.edit_webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id, edit: MessageEdit,
     thread_id: Option<Id> = .None) -> Message needs { Io } fails { Error } {
     let path = webhook_edit_path(b, webhook, token, message, edit, thread_id)?
-    b.request(.Patch, path, "", response_edit(edit)?)?.decode<Message>()?
+    anonymous_request(b, .Patch, path, "/webhooks/$webhook/messages", response_edit(edit)?)?.decode<Message>()?
 }
 
 pub fn Bot.delete_webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id,
     thread_id: Option<Id> = .None) needs { Io } fails { Error } {
     let path = webhook_message_path(b, webhook, token, message, thread_id)?
-    let _ = b.request(.Delete, path, "", "")?
+    let _ = anonymous_request(b, .Delete, path, "/webhooks/$webhook/messages", "")?
 }

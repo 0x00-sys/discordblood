@@ -3,7 +3,7 @@ namespace discordblood
 @derive(Copy, Eq, Hash)
 priv enum CacheKey {
     Message(Id), Guild(Id), Channel(Id), Role(Id), User(Id),
-    Emojis(Id), Stickers(Id), StageInstance(Id),
+    Emojis(Id), Stickers(Id), StageInstance(Id), ScheduledEvent(Id),
     Member { guild: Id, user: Id },
     Presence { guild: Id, user: Id },
     ThreadMember { thread: Id, user: Id },
@@ -103,6 +103,9 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
         "GUILD_CREATE" | "GUILD_UPDATE" => cache_guild(mut c, e)?,
         "GUILD_EMOJIS_UPDATE" | "GUILD_STICKERS_UPDATE" => cache_expression_event(mut c, e)?,
         "STAGE_INSTANCE_CREATE" | "STAGE_INSTANCE_UPDATE" | "STAGE_INSTANCE_DELETE" => cache_stage_event(mut c, e)?,
+        "GUILD_SCHEDULED_EVENT_CREATE" | "GUILD_SCHEDULED_EVENT_UPDATE" |
+        "GUILD_SCHEDULED_EVENT_DELETE" => cache_scheduled_event(mut c, e)?,
+        "GUILD_SCHEDULED_EVENT_USER_ADD" | "GUILD_SCHEDULED_EVENT_USER_REMOVE" => cache_attendance(mut c, e)?,
         "THREAD_LIST_SYNC" => sync_threads(mut c, e)?,
         "THREAD_MEMBER_UPDATE" => cache_current_thread_member(mut c, e)?,
         "THREAD_MEMBERS_UPDATE" => cache_thread_members(mut c, e)?,
