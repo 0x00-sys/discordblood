@@ -59,9 +59,10 @@ test "role creation preserves Discord defaults and decimal permissions" {
             name: .Some("mods"), permissions: .Some("18446744073709551616"),
             colors: .Some(RoleColors { primary_color: 0xffffff, secondary_color: .Some(0) }),
             hoist: .Some(false), icon: .Set("data:image/png;base64,AAAA"),
-        })?
+        }, "new team")?
         assert role.id.value == 20 && role.name == "mods"
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("new%20team")
         assert seen[0].body is .Json { data } &&
             data == r#"{"name":"mods","permissions":"18446744073709551616","colors":{"primary_color":16777215,"secondary_color":0,"tertiary_color":null},"hoist":false,"icon":"data:image/png;base64,AAAA"}"#
     }
@@ -75,9 +76,10 @@ test "role edits distinguish omission, zero, false and null" {
         http.ClientStubCtrl.on_patch("/api/v10/guilds/10/roles/20", 200, r#"{"id":"20","name":"mods","icon":null}"#)
         let role = b.edit_role(Id { value: 10 }, Id { value: 20 }, RoleEdit {
             permissions: .Set("0"), color: .Set(0), hoist: .Set(false), icon: .Clear, unicode_emoji: .Clear, mentionable: .Set(false),
-        })?
+        }, "reset permissions")?
         assert role.name == "mods" && role.icon.is_none()
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("reset%20permissions")
         assert seen[0].body is .Json { data } &&
             data == r#"{"permissions":"0","color":0,"hoist":false,"icon":null,"unicode_emoji":null,"mentionable":false}"#
     }
@@ -92,9 +94,10 @@ test "role reordering sends only IDs and requested positions and returns all rol
             RolePosition { id: Id { value: 20 }, position: .Set(0) },
             RolePosition { id: Id { value: 21 }, position: .Clear },
             RolePosition { id: Id { value: 22 } },
-        ])?
+        ], "move mods")?
         assert roles.len() == 4 && roles[1].position == 1
         let seen = http.ClientStubCtrl.requests()
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("move%20mods")
         assert seen[0].body is .Json { data } && data == r#"[{"id":"20","position":0},{"id":"21","position":null},{"id":"22"}]"#
     }
 }
@@ -110,12 +113,16 @@ test "member role changes and role deletion accept empty responses and propagate
         http.ClientStubCtrl.on_delete("/api/v10/guilds/10/members/30/roles/20", 204, "")
         http.ClientStubCtrl.on_delete("/api/v10/guilds/10/roles/20", 204, "")
         http.ClientStubCtrl.on_delete("/api/v10/guilds/10/roles/21", 403, r#"{"code":50013}"#)
-        b.add_member_role(guild, user, role)?
-        b.remove_member_role(guild, user, role)?
-        b.delete_role(guild, role)?
+        b.add_member_role(guild, user, role, "join team")?
+        b.remove_member_role(guild, user, role, "leave team")?
+        b.delete_role(guild, role, "retire team")?
         assert (try b.delete_role(guild, Id { value: 21 })) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 4
+        assert seen[0].headers.get("x-audit-log-reason") == .Some("join%20team")
+        assert seen[1].headers.get("x-audit-log-reason") == .Some("leave%20team")
+        assert seen[2].headers.get("x-audit-log-reason") == .Some("retire%20team")
+        assert seen[3].headers.get("x-audit-log-reason").is_none()
         for request in seen {
             assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bot test")
         }
