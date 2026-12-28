@@ -4,14 +4,6 @@ pub struct VoiceSpeakers {
     streams: Map<u32, Id> = Map.new(),
 }
 
-@derive(std.Json)
-priv struct VoiceSpeaking {
-    user_id: Id,
-    ssrc: u32,
-    @std.Json(raw: true)
-    speaking: str,
-}
-
 @derive(Copy, std.Json)
 priv struct VoiceDisconnect { user_id: Id }
 
@@ -23,23 +15,20 @@ pub fn VoiceSpeakers.reset(mut s: VoiceSpeakers) { s.streams = Map.new() }
 pub fn VoiceSpeakers.lookup(s: VoiceSpeakers, ssrc: u32) -> Option<Id> { s.streams.lookup(ssrc) }
 
 pub fn VoiceSpeakers.receive(mut s: VoiceSpeakers, text: str) fails { Error } {
+    let _ = s.receive_event(text)?
+}
+
+/// Use instead of receive to pass speaking updates to a worker after updating the stream map.
+pub fn VoiceSpeakers.receive_event(mut s: VoiceSpeakers, text: str) -> Option<VoiceSpeakingUpdate> fails { Error } {
     let frame = std.json.decode<VoiceFrame>(text) catch {
         std.json.Bad { .. } => fail Error { reason: "unreadable voice frame" }
     }
     match frame.op {
         5 => {
-            let update = std.json.decode<VoiceSpeaking>(frame.d) catch {
-                std.json.Bad { .. } => fail Error { reason: "unreadable voice speaking update" }
-            }
-            if update.user_id.value == 0 || update.ssrc == 0 {
-                fail Error { reason: "invalid voice speaker or stream" }
-            }
-            let flags = update.speaking
-            if flags != "true" && flags != "false" && (try std.json.decode<u32>(flags)).is_err() {
-                fail Error { reason: "invalid voice speaking flags" }
-            }
+            let update = decode_speaking_update(frame.d)?
             // Stopping speech does not release the stream.
             s.streams.insert(update.ssrc, update.user_id)
+            return .Some(update)
         },
         13 => {
             let left = std.json.decode<VoiceDisconnect>(frame.d) catch {
@@ -50,4 +39,5 @@ pub fn VoiceSpeakers.receive(mut s: VoiceSpeakers, text: str) fails { Error } {
         },
         _ => (),
     }
+    .None
 }

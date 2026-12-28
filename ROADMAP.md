@@ -278,7 +278,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 
 - [x] Send Media Sink Wants (op 15) only when configured. Check `any` and each SSRC (0 to 100) and resend the latest settings on fresh sessions
 - [x] Let callers combine microphone, soundshare and priority speaking flags
-- [ ] Deliver speaking flags and speaker IDs to handlers without delaying disconnects
+- [x] Deliver speaking flags and speaker IDs to handlers without delaying disconnects
 - [ ] Apply voice server updates in order after joining. Disconnect on a null endpoint and wait for its replacement
 - [ ] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
 - [ ] Cancel in-flight handshakes and UDP discovery on close
