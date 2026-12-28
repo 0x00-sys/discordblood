@@ -8,10 +8,12 @@ test "voice channel status sends text, an empty string and null separately" {
         http.ClientStubCtrl.on_put("/api/v10/channels/30/voice-status", 204, "")
         b.set_voice_channel_status(channel, .Some("Uživo \"Live\"\n"))?
         b.set_voice_channel_status(channel, .Some(""))?
-        b.set_voice_channel_status(channel, .None)?
+        b.set_voice_channel_status(channel, .None, "end Q&A")?
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 3
         for request in sent { assert request.headers.get("authorization") == .Some("Bot test") }
+        assert sent[1].headers.get("x-audit-log-reason").is_none()
+        assert sent[2].headers.get("x-audit-log-reason") == .Some("end%20Q%26A")
         assert sent[0].body == .Json { data: r#"{"status":"Uživo \"Live\"\n"}"# }
         assert sent[1].body == .Json { data: r#"{"status":""}"# }
         assert sent[2].body == .Json { data: r#"{"status":null}"# }

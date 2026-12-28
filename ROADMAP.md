@@ -157,7 +157,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Send URL-encoded audit log reasons in the `X-Audit-Log-Reason` header on raw authenticated requests
 - [x] Add audit log reasons for server settings, integration removal, AutoMod rules, stages and scheduled event creation and edits
 - [x] Add audit log reasons for member edits, kicks, bans, pruning and role changes
-- [ ] Add audit log reasons for channels, permission overwrites, voice status, announcement follows and bot-authenticated webhooks
+- [x] Add audit log reasons for channels, permission overwrites, voice status, announcement follows and bot-authenticated webhooks
 - [x] Add audit log reasons for bulk message deletion, pins, threads, invites and forum posts, including uploads
 - [ ] Add audit log reasons for server emojis, stickers and soundboard sounds, including sticker uploads
 
