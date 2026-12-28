@@ -1,0 +1,58 @@
+namespace discordblood
+
+pub struct VoiceOpusPacket {
+    pub user_id: Id,
+    pub ssrc: u32,
+    pub sequence: u16,
+    pub timestamp: u32,
+    pub opus: Vec<u8>,
+}
+
+/// Keep one pair per join. Reconnecting transports borrow the same queues.
+pub struct VoiceOpusQueues {
+    priv outgoing: std.sync.Channel<Vec<u8>>,
+    priv incoming: Option<std.sync.Channel<VoiceOpusPacket>>,
+}
+
+pub fn VoiceOpusQueues.new(self_deaf: bool) -> VoiceOpusQueues {
+    VoiceOpusQueues {
+        outgoing: std.sync.Channel.new(2),
+        incoming: if self_deaf { .None } else { .Some(std.sync.Channel.new(2)) },
+    }
+}
+
+/// Waits for room. A closed queue returns the unsent frame.
+pub fn VoiceOpusQueues.send(q: VoiceOpusQueues, move frame: Vec<u8>) -> Result<(), std.sync.SendError<Vec<u8>>> {
+    q.outgoing.send(move frame)
+}
+
+/// Waits for the next packet. A deafened join has no receive queue.
+pub fn VoiceOpusQueues.receive(q: VoiceOpusQueues) -> VoiceOpusPacket fails { std.sync.ChannelClosed } {
+    let .Some(incoming) = q.incoming else { fail std.sync.ChannelClosed {} }
+    incoming.recv()?
+}
+
+pub fn VoiceOpusQueues.audio_ready(q: VoiceOpusQueues) -> bool { q.outgoing.len() > 0 }
+
+/// Only take a frame on VoiceSpeakingStep.Audio.
+pub fn VoiceOpusQueues.take_frame(q: VoiceOpusQueues) -> Vec<u8> fails { std.sync.ChannelClosed } {
+    q.outgoing.recv()?
+}
+
+pub fn VoiceOpusQueues.deliver(q: VoiceOpusQueues, move packet: VoiceOpusPacket) -> Result<(), std.sync.SendError<VoiceOpusPacket>> {
+    let .Some(incoming) = q.incoming else { return .Err(.Closed { item: move packet }) }
+    incoming.send(move packet)
+}
+
+/// On leave, wake blocked callers before joining them. Buffered items can still be drained.
+pub fn VoiceOpusQueues.close(q: VoiceOpusQueues) {
+    std.sync.Channel.close(q.outgoing)
+    if q.incoming is .Some(incoming) { std.sync.Channel.close(incoming) }
+}
+
+/// Release any remaining audio after all callers have stopped.
+pub fn VoiceOpusQueues.release(move q: VoiceOpusQueues) {
+    let VoiceOpusQueues { outgoing, incoming } = move q
+    std.sync.Channel.release(move outgoing)
+    if move incoming is .Some(channel) { std.sync.Channel.release(move channel) }
+}
