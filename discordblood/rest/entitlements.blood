@@ -1,0 +1,97 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct Sku {
+    pub id: Id,
+    @std.Json(rename: "type") pub kind: u64,
+    pub application_id: Id,
+    pub name: str,
+    pub slug: str,
+    pub flags: u64,
+}
+
+@derive(std.Json)
+pub struct Entitlement {
+    pub id: Id,
+    pub sku_id: Id,
+    pub application_id: Id,
+    @std.Json(rename: "type") pub kind: u64,
+    pub deleted: bool,
+    pub user_id: Option<Id> = .None,
+    pub guild_id: Option<Id> = .None,
+    pub starts_at: Option<str> = .None,
+    pub ends_at: Option<str> = .None,
+    pub consumed: Option<bool> = .None,
+    pub subscription_id: Option<Id> = .None,
+    pub fulfilled_at: Option<str> = .None,
+    pub fulfillment_status: Option<u64> = .None,
+    pub gifter_user_id: Option<Id> = .None,
+    pub parent_id: Option<Id> = .None,
+}
+
+pub struct EntitlementPage {
+    pub limit: u64 = 100,
+    pub before: Option<Id> = .None,
+    pub after: Option<Id> = .None,
+    pub user_id: Option<Id> = .None,
+    pub guild_id: Option<Id> = .None,
+    pub sku_ids: Vec<Id> = [],
+    pub exclude_ended: bool = false,
+    pub exclude_deleted: bool = true,
+    pub only_active: bool = false,
+}
+
+@derive(Copy)
+pub enum EntitlementOwner { Guild(Id), User(Id) }
+
+@derive(Copy, std.Json)
+priv struct TestEntitlement { sku_id: Id, owner_id: Id, owner_type: u64 }
+
+pub fn Bot.skus(b: Bot, app: Id) -> Vec<Sku> needs { Io } fails { Error } {
+    b.request(.Get, "/applications/$app/skus", "GET /applications/:app/skus", "")?.decode<Vec<Sku>>()?
+}
+
+/// Pass entitlement IDs for before and after.
+pub fn Bot.entitlements(b: Bot, app: Id, page: EntitlementPage) -> Vec<Entitlement> needs { Io } fails { Error } {
+    if page.limit < 1 || page.limit > 100 { fail Error { reason: "entitlement limit must be 1 to 100" } }
+    if page.sku_ids.len() > 100 { fail Error { reason: "an entitlement filter accepts at most 100 SKUs" } }
+    let path = "/applications/$app/entitlements?limit=${page.limit}"
+    if page.before is .Some(id) { path.push("&before=$id") }
+    if page.after is .Some(id) { path.push("&after=$id") }
+    if page.user_id is .Some(id) { path.push("&user_id=$id") }
+    if page.guild_id is .Some(id) { path.push("&guild_id=$id") }
+    let seen: Set<Id> = Set.new()
+    for id in page.sku_ids {
+        if !seen.insert(id) { fail Error { reason: "duplicate SKU in entitlement filter" } }
+        path.push(if seen.len() == 1 { "&sku_ids=" } else { "," })
+        path.push("$id")
+    }
+    if page.exclude_ended { path.push("&exclude_ended=true") }
+    if !page.exclude_deleted { path.push("&exclude_deleted=false") }
+    if page.only_active { path.push("&only_active=true") }
+    b.request(.Get, path, "GET /applications/:app/entitlements", "")?.decode<Vec<Entitlement>>()?
+}
+
+pub fn Bot.entitlement(b: Bot, app: Id, entitlement: Id) -> Entitlement needs { Io } fails { Error } {
+    let path = "/applications/$app/entitlements/$entitlement"
+    b.request(.Get, path, "GET /applications/:app/entitlements/:entitlement", "")?.decode<Entitlement>()?
+}
+
+pub fn Bot.consume_entitlement(b: Bot, app: Id, entitlement: Id) needs { Io } fails { Error } {
+    let path = "/applications/$app/entitlements/$entitlement/consume"
+    let _ = b.request(.Post, path, "POST /applications/:app/entitlements/:entitlement/consume", "")?
+}
+
+pub fn Bot.create_test_entitlement(b: Bot, app: Id, sku: Id, owner: EntitlementOwner) -> Entitlement needs { Io } fails { Error } {
+    let (owner_id, owner_type): (Id, u64) = match owner {
+        .Guild(id) => (id, 1),
+        .User(id) => (id, 2),
+    }
+    let body = std.json.encode(TestEntitlement { sku_id: sku, owner_id, owner_type })
+    b.request(.Post, "/applications/$app/entitlements", "POST /applications/:app/entitlements", body)?.decode<Entitlement>()?
+}
+
+pub fn Bot.delete_test_entitlement(b: Bot, app: Id, entitlement: Id) needs { Io } fails { Error } {
+    let path = "/applications/$app/entitlements/$entitlement"
+    let _ = b.request(.Delete, path, "DELETE /applications/:app/entitlements/:entitlement", "")?
+}
