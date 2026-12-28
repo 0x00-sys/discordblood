@@ -8,3 +8,26 @@ test "unavailable guilds and new features decode" {
     assert guild.members[0].user is .Some(user) && user.id.value == 3
     assert guild.channels[0].id.value == 4
 }
+
+test "guild incident data can be omitted or null" {
+    let omitted = std.json.decode<Guild>(r#"{"id":"1"}"#)?
+    let cleared = std.json.decode<Guild>(r#"{"id":"1","incidents_data":null}"#)?
+    assert omitted.incidents_data.is_none() && cleared.incidents_data.is_none()
+}
+
+test "guilds keep incident and restriction timestamps" {
+    let guild = std.json.decode<Guild>(r#"{"id":"1","incidents_data":{"invites_disabled_until":"2026-07-11T10:00:00Z","dms_disabled_until":"2026-07-11T11:00:00.222000+00:00","dm_spam_detected_at":"2026-07-10T09:30:00.123Z","raid_detected_at":"2026-07-10T09:00:00+02:00"}}"#)?
+    let .Some(incidents) = guild.incidents_data else { assert false; return }
+    assert incidents.invites_disabled_until == .Some("2026-07-11T10:00:00Z")
+    assert incidents.dms_disabled_until == .Some("2026-07-11T11:00:00.222000+00:00")
+    assert incidents.dm_spam_detected_at == .Some("2026-07-10T09:30:00.123Z")
+    assert incidents.raid_detected_at == .Some("2026-07-10T09:00:00+02:00")
+}
+
+test "guilds accept partial incident data" {
+    let guild = std.json.decode<Guild>(r#"{"id":"1","incidents_data":{"invites_disabled_until":null,"dms_disabled_until":"2026-07-11T11:00:00Z"}}"#)?
+    let .Some(incidents) = guild.incidents_data else { assert false; return }
+    assert incidents.invites_disabled_until.is_none()
+    assert incidents.dms_disabled_until == .Some("2026-07-11T11:00:00Z")
+    assert incidents.dm_spam_detected_at.is_none() && incidents.raid_detected_at.is_none()
+}
