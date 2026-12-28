@@ -26,13 +26,6 @@ priv struct UploadSend {
     attachments: Vec<AttachmentRequest>,
 }
 
-@derive(std.Json)
-priv struct UploadEdit {
-    @std.Json(flatten: true)
-    message: EditPayload,
-    attachments: Vec<AttachmentRequest>,
-}
-
 pub fn Bot.create_message_with_files(b: Bot, channel: Id, data: MessageSend, files: Vec<Upload>) -> Message needs { Io } fails { Error } {
     check_message_send(data, files)?
     if data.sticker_ids.len() > 3 { fail Error { reason: "a message can have at most 3 stickers" } }
@@ -45,21 +38,33 @@ pub fn Bot.create_message_with_files(b: Bot, channel: Id, data: MessageSend, fil
 pub fn Bot.edit_message_with_files(
     b: Bot, channel: Id, message: Id, data: MessageEdit, keep: Vec<Id>, files: Vec<Upload>,
 ) -> Message needs { Io } fails { Error } {
+    if data.attachments.is_some() { fail Error { reason: "use keep instead of attachments when uploading files" } }
     check_message_edit(data, files, !keep.is_empty())?
-    let payload = UploadEdit { message: edit_payload(data), attachments: upload_attachments(keep, files)? }
+    let payload = edit_payload(data)
+    payload.attachments = .Some(upload_attachments(keep, files)?)
     let path = "/channels/$channel/messages"
     b.upload_message(.Patch, "$path/$message", "PATCH $path/:id", std.json.encode(payload), files)?
 }
 
-priv fn upload_attachments(keep: Vec<Id>, files: Vec<Upload>) -> Vec<AttachmentRequest> fails { Error } {
-    if files.is_empty() { fail Error { reason: "an upload needs at least one file" } }
-    if keep.len() + files.len() > 10 { fail Error { reason: "a message can have at most 10 attachments" } }
-    let attachments: Vec<AttachmentRequest> = []
+priv fn check_attachment_ids(keep: Vec<Id>, uploads: u64) fails { Error } {
+    if keep.len() + uploads > 10 { fail Error { reason: "a message can have at most 10 attachments" } }
     let seen: Set<Id> = Set.new()
     for id in keep {
-        if id.value < files.len() || !seen.insert(id) { fail Error { reason: "duplicate attachment ID" } }
-        attachments.push(AttachmentRequest { id })
+        if id.value < uploads || !seen.insert(id) { fail Error { reason: "duplicate attachment ID" } }
+        if id.value == 0 { fail Error { reason: "invalid attachment ID" } }
     }
+}
+
+priv fn retained_attachments(keep: Vec<Id>) -> Vec<AttachmentRequest> {
+    let attachments: Vec<AttachmentRequest> = []
+    for id in keep { attachments.push(AttachmentRequest { id }) }
+    attachments
+}
+
+priv fn upload_attachments(keep: Vec<Id>, files: Vec<Upload>) -> Vec<AttachmentRequest> fails { Error } {
+    if files.is_empty() { fail Error { reason: "an upload needs at least one file" } }
+    check_attachment_ids(keep, files.len())?
+    let attachments = retained_attachments(keep)
     for file in files {
         let i = attachments.len() - keep.len()
         if file.filename.trim().is_empty() || std.text.char_count(file.filename) > 1024 {

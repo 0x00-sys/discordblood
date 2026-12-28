@@ -11,6 +11,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Intents by name
 - [x] Handle events in batches
 - [x] Drain events held by busy shards on shutdown
+- [x] Hand off queued events before reconnecting so a busy worker cannot delay Hello
 - [x] An option to handle events of one channel in order
 
 ## Gateway and model parity with discordgo
@@ -19,14 +20,14 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 ### Shards and dispatch
 
-- [ ] Run selected shards while keeping the full shard count
+- [x] Run selected shards while keeping the full shard count
 - [ ] Cancel gateway connection setup when the bot stops
 - [ ] Set the initial presence in Identify
 - [ ] Set the large server threshold in Identify
 - [ ] Pace Identify writes per token and bucket from the end of each write
 - [x] Time out silent connections waiting for READY or RESUMED, allowing long replays
 - [x] Reject dispatches before READY on a fresh login but allow replay on resume
-- [x] Reconnect when dispatches continue without heartbeat ACKs while reads are active
+- [x] Reconnect after one missed heartbeat ACK even when dispatches continue while reads are active
 - [ ] Count presence updates from completed writes
 - [ ] Share one send limit across gateway commands and reserve room for heartbeats
 - [ ] Report shard connections and disconnects to handlers, including terminal close codes
@@ -45,7 +46,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Update or clear the last pin time on CHANNEL_PINS_UPDATE
 - [x] Sync active threads for the parents named in THREAD_LIST_SYNC or the whole server
 - [x] Evict archived threads and children of deleted channels
-- [ ] Track thread membership changes, including removal of the bot
+- [x] Track thread membership changes, including removal of the bot
 - [ ] Cache presences from server events and member chunks without clearing omitted user fields
 - [ ] Track normal and burst reactions, including removals by emoji and duplicate bot events
 - [ ] Apply poll votes to known answers when results are cached
@@ -56,18 +57,18 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Decode typing events with the channel and user
 - [x] Decode ban and unban events
 - [x] Decode invite creation and deletion
-- [ ] Decode integration changes
-- [ ] Decode webhook update notifications
-- [ ] Decode AutoMod rule changes and action executions
-- [ ] Decode new audit log entries
-- [ ] Decode application command permission changes
-- [ ] Decode entitlement changes
-- [ ] Decode subscription changes
+- [x] Decode integration changes
+- [x] Decode webhook update notifications
+- [x] Decode AutoMod rule changes and action executions
+- [x] Decode new audit log entries
+- [x] Decode application command permission changes
+- [x] Decode entitlement changes
+- [x] Decode subscription changes
 
 ### Models and permissions
 
 - [x] Fill in server IDs on nested channels, threads and members in server events
-- [ ] Link message members to their authors and server
+- [x] Link message members to their authors and server
 - [ ] Recover missing server IDs on message events from cached channels
 - [ ] Read reply targets and forwarded message snapshots
 - [ ] Read message interaction metadata and resolved command targets
@@ -77,10 +78,10 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Read server incident timestamps for raids, DM spam and restrictions
 - [x] Read unusual DM activity expiry without rejecting members on malformed dates
 - [x] Read forum tags, layout and default reactions from channels
-- [ ] Decode rich presence activities with timestamps, assets and application IDs
+- [x] Decode rich presence activities with timestamps, assets and application IDs
 - [x] Build avatar URLs with server, user and default avatar fallbacks
 - [ ] Resolve mentions in message text without revealing hidden channels
-- [ ] Use the highest colored role, preferring the older role on ties
+- [x] Use the highest colored role, preferring the older role on ties
 - [ ] Calculate member and message author permissions from one consistent cache snapshot
 - [ ] Distinguish the bot's denied access from unknown permissions for others in hidden channels
 
@@ -161,9 +162,9 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Search channel threads by name, tags and archive state
 - [x] Return index progress and retry delay for HTTP 202 from either search
 - [x] Follow announcement channels
-- [ ] Crosspost announcement messages
+- [x] Crosspost announcement messages
 - [x] List voice regions
-- [ ] Set and clear voice channel status
+- [x] Set and clear voice channel status
 - [x] Fetch voice states and edit stage suppression and requests to speak
 - [x] Read back channel video quality, forum defaults and thread message totals
 - [x] Add and remove invite target users individually and in bulk
@@ -171,7 +172,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [ ] Download or replace an invite's target list and check import status
 - [x] Accept raw and percent-encoded reaction emoji without double encoding
 - [ ] Set bot-wide allowed mentions and preserve explicit message overrides
-- [ ] Keep or remove attachments on edits without uploading a file
+- [x] Keep or remove attachments on edits without uploading a file
 - [ ] Send and edit webhook messages with files
 - [ ] Create forum posts with files or components
 - [ ] Send and read shared client themes
@@ -181,8 +182,8 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] List command permissions in a server and fetch them for one command
 - [x] Edit one command's permissions with an OAuth2 bearer token
 - [ ] Register Activity entry point handlers and respond with an Activity launch
-- [ ] Request a locale and read localized command, option and choice text
-- [ ] Return callback data when an interaction uses `with_response=true`
+- [x] Request a locale and read localized command, option and choice text
+- [x] Return callback data when an interaction uses `with_response=true`
 - [ ] Upload files in interaction callbacks
 - [ ] Upload files in original response edits and followups
 - [ ] Add a poll when completing a deferred reply
@@ -193,14 +194,15 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Change the bot's username and set or clear its avatar and banner
 - [ ] Fetch avatars, server icons and splashes from the CDN without credentials
 - [x] Read the current OAuth2 authorization with a bearer token
+- [x] Restrict OAuth2 bearer tokens to Discord even when the bot uses a test server
 - [x] Fetch OpenID Connect user info and public keys
 - [x] List the authorized user's connections
 - [x] Fetch the authorized user's membership in a server
 - [x] List the current user's application entitlements by SKU and consumption state
 - [x] Query SKU subscriptions with OAuth2 without supplying a user ID
 - [x] Read and update application role connection metadata
-- [ ] Read, update and delete the authorized user's role connection
-- [ ] Look up and unlink application identities, preserving escaped external IDs
+- [x] Read, update and delete the authorized user's role connection
+- [x] Look up and unlink application identities, preserving escaped external IDs
 - [ ] Read and update identity profiles without replacing omitted data
 
 ### Social SDK
@@ -210,7 +212,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Create or join a lobby and leave it with user authorization
 - [x] Link and unlink lobby channels
 - [x] Create linked channel invites for yourself or another member
-- [ ] Send and list lobby messages
+- [x] Send and list lobby messages
 - [ ] Update moderation metadata on lobby messages and game direct messages
 
 ### Requests and rate limits

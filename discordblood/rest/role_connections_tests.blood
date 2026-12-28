@@ -1,0 +1,104 @@
+namespace discordblood
+
+test "user role connections use the bearer token for reads, edits and deletion" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 9007199254740993 }
+        let token = std.Redacted.new("fake-access")
+        let path = "/api/v10/users/@me/applications/9007199254740993/role-connection"
+        http.ClientStubCtrl.on_get(path, 200,
+            r#"{"platform_name":"Game","platform_username":null,"metadata":{"rank":"007","verified":"0"},"extra":1}"#)
+        http.ClientStubCtrl.on_put(path, 200,
+            r#"{"platform_name":"Game","platform_username":"Sam","metadata":{"rank":"8"}}"#)
+        http.ClientStubCtrl.on_delete(path, 204, "")
+
+        let old = b.current_user_role_connection(app, token)?
+        assert old.platform_name == .Some("Game") && old.platform_username.is_none()
+        assert old.metadata is .Some(fields) && fields.get("rank")? == "007" && fields.get("verified")? == "0"
+        let metadata: Map<str, str> = Map.new()
+        metadata.insert("rank", "8")
+        let edit = UserRoleConnectionEdit { platform_username: .Set("Sam"), metadata: .Set(metadata) }
+        let saved = b.edit_current_user_role_connection(app, token, edit)?
+        assert saved.platform_name == .Some("Game") && saved.platform_username == .Some("Sam")
+        assert saved.metadata is .Some(updated) && updated.get("rank")? == "8"
+        b.delete_current_user_role_connection(app, token)?
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3
+        for request in seen { assert request.headers.get("authorization") == .Some("Bearer fake-access") }
+        assert seen[0].body == .Empty && seen[2].body == .Empty
+        assert seen[1].body == .Json { data: r#"{"platform_username":"Sam","metadata":{"rank":"8"}}"# }
+        let routes = b.limits.with { mut l => l.buckets.keys() }
+        assert routes.len() == 3
+        for method in ["GET", "PUT", "DELETE"] {
+            assert routes.contains("Bearer $method /users/@me/applications/:app/role-connection")
+        }
+    }
+}
+
+test "user role connections distinguish absent fields, null names and empty metadata" {
+    let absent = std.json.decode<UserRoleConnection>("{}")?
+    assert absent.platform_name.is_none() && absent.platform_username.is_none() && absent.metadata.is_none()
+    let empty = std.json.decode<UserRoleConnection>(r#"{"platform_name":null,"metadata":{}}"#)?
+    assert empty.platform_name.is_none() && empty.metadata is .Some(fields) && fields.is_empty()
+    assert std.json.encode(UserRoleConnectionEdit {}) == "{}"
+    let edit = UserRoleConnectionEdit { platform_name: .Set("Game"), platform_username: .Clear, metadata: .Set(Map.new()) }
+    assert std.json.encode(edit) == r#"{"platform_name":"Game","platform_username":null,"metadata":{}}"#
+}
+
+test "user role connection edits count characters and check metadata before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let token = std.Redacted.new("fake-access")
+        http.ClientStubCtrl.on_put("/api/v10/users/@me/applications/10/role-connection", 200, "{}")
+        let fields: Map<str, str> = Map.new()
+        for i in 1..=5 { fields.insert("key$i", std.text.repeat("é", 100)) }
+        let edit = UserRoleConnectionEdit {
+            platform_name: .Set(std.text.repeat("é", 50)), platform_username: .Set(std.text.repeat("é", 100)),
+            metadata: .Set(fields.clone()),
+        }
+        let _ = b.edit_current_user_role_connection(app, token, edit)?
+        fields.insert("six", "1")
+        for invalid in [
+            UserRoleConnectionEdit { platform_name: .Set(std.text.repeat("x", 51)) },
+            UserRoleConnectionEdit { platform_username: .Set(std.text.repeat("x", 101)) },
+            UserRoleConnectionEdit { metadata: .Set(fields) },
+        ] {
+            assert (try b.edit_current_user_role_connection(app, token, invalid)).is_err()
+        }
+        for value in ["", std.text.repeat("x", 101)] {
+            let bad: Map<str, str> = Map.new()
+            bad.insert("rank", value.clone())
+            assert (try b.edit_current_user_role_connection(app, token, UserRoleConnectionEdit { metadata: .Set(bad) })).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "user role connection errors keep credentials and reply bodies private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let app = Id { value: 10 }
+        let token = std.Redacted.new("fake-access")
+        let path = "/api/v10/users/@me/applications/10/role-connection"
+        assert (try b.delete_current_user_role_connection(app, std.Redacted.new(""))) is
+            .Err(Error { reason: "invalid OAuth2 access token" })
+        let other = Bot.new("test", Options { intents: 0, api: "https://other.example/api", allow_any_server: true })
+        defer other.close()
+        assert (try other.current_user_role_connection(app, token)) is .Err(Error { reason: "invalid Discord API base" })
+        assert http.ClientStubCtrl.request_count() == 0
+        http.ClientStubCtrl.on_get(path, 404, r#"{"code":10002,"message":"fake-access"}"#)
+        http.ClientStubCtrl.on_put(path, 200, r#"{"metadata":{"private":42}}"#)
+        http.ClientStubCtrl.on_delete(path, 500, "private")
+        assert (try b.current_user_role_connection(app, token)) is
+            .Err(Error { reason: "Discord returned HTTP 404 (code 10002)", status: .Some(404), code: .Some(10002) })
+        assert (try b.edit_current_user_role_connection(app, token, UserRoleConnectionEdit {})) is
+            .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.delete_current_user_role_connection(app, token)) is
+            .Err(Error { reason: "Discord returned HTTP 500" })
+    }
+}

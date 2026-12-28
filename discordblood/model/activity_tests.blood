@@ -1,0 +1,46 @@
+namespace discordblood
+
+test "rich activities keep millisecond timestamps, links and asset strings" {
+    let activity = std.json.decode<RichActivity>(r#"{
+        "name":"Arena","type":0,"created_at":1700000000123,"application_id":"18446744073709551615",
+        "timestamps":{"start":1700000000001,"end":1700000060001},"status_display_type":2,
+        "details":"Final","details_url":"https://example.com/final",
+        "state":"In a match","state_url":"https://example.com/match",
+        "assets":{
+            "large_image":"mp:external/image","large_text":"Arena","large_url":"https://example.com/map",
+            "small_image":"00123","small_text":"Gold","small_url":"https://example.com/rank",
+            "invite_cover_image":"cover"
+        },
+        "party":{"id":"team-a","size":[2,4]},"instance":true,"flags":513,
+        "secrets":{"join":"j","spectate":"s","match":"m"},"buttons":["Join","Stats"]
+    }"#)?
+    assert activity.name == "Arena" && activity.kind == ACTIVITY_PLAYING
+    assert activity.created_at == .Some(1700000000123) && activity.application_id == .Some(Id { value: std.u64.MAX })
+    let .Some(times) = activity.timestamps else { assert false; return }
+    assert times.start == .Some(1700000000001) && times.end == .Some(1700000060001)
+    assert activity.status_display_type == .Some(2)
+    assert activity.details == .Some("Final") && activity.details_url == .Some("https://example.com/final")
+    assert activity.state == .Some("In a match") && activity.state_url == .Some("https://example.com/match")
+    let .Some(assets) = activity.assets else { assert false; return }
+    assert assets.large_image == .Some("mp:external/image") && assets.large_text == .Some("Arena")
+    assert assets.large_url == .Some("https://example.com/map") && assets.invite_cover_image == .Some("cover")
+    assert assets.small_image == .Some("00123") && assets.small_text == .Some("Gold")
+    assert assets.small_url == .Some("https://example.com/rank")
+    assert activity.party is .Some(party) && party.id == .Some("team-a") && party.size == [2, 4]
+    assert activity.instance == .Some(true) && activity.flags == 513 && activity.buttons == ["Join", "Stats"]
+    let .Some(secrets) = activity.secrets else { assert false; return }
+    assert secrets.join == .Some("j") && secrets.spectate == .Some("s") && secrets.match_secret == .Some("m")
+}
+
+test "rich activities distinguish missing and null fields from zero" {
+    let activity = std.json.decode<RichActivity>(r#"{
+        "name":"Custom Status","type":4,"application_id":null,"url":null,"details":null,"state":"Away",
+        "timestamps":{"start":0},"status_display_type":0,"assets":{"small_text":null},"emoji":{"name":"star"}
+    }"#)?
+    assert activity.created_at.is_none() && activity.application_id.is_none() && activity.buttons.is_empty()
+    assert activity.url.is_none() && activity.details.is_none() && activity.state == .Some("Away")
+    assert activity.timestamps is .Some(times) && times.start == .Some(0) && times.end.is_none()
+    assert activity.status_display_type == .Some(0)
+    assert activity.assets is .Some(assets) && assets.large_image.is_none() && assets.small_text.is_none()
+    assert activity.emoji is .Some(emoji) && emoji.name == "star" && emoji.id.is_none()
+}

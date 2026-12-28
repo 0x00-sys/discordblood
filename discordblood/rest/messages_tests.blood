@@ -6,6 +6,71 @@ test "edits distinguish omitted fields from clearing content, flags and embeds" 
     assert std.json.encode(edit) == r#"{"content":"","embeds":[],"flags":0,"allowed_mentions":{"parse":[],"replied_user":false}}"#
 }
 
+test "JSON edits keep only listed attachment IDs or remove all files" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("secret", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 3 }
+        let message = Id { value: 4 }
+        http.ClientStubCtrl.on_patch("/api/v10/channels/3/messages/4", 200,
+            r#"{"channel_id":"3","id":"4","attachments":[{"id":"55","filename":"old.txt"}]}"#)
+        http.ClientStubCtrl.on_patch("/api/v10/channels/3/messages/5", 200, r#"{"channel_id":"3","id":"5","attachments":[]}"#)
+        let keep = MessageEdit { attachments: .Some([Id { value: 55 }]) }
+        assert b.edit_message(channel, message, keep)?.attachments[0].filename == "old.txt"
+        let clear = MessageEdit { content: .Some("updated"), attachments: .Some([]) }
+        assert b.edit_message(channel, Id { value: 5 }, clear)?.attachments.is_empty()
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+        assert sent[0].body == .Json { data: r#"{"allowed_mentions":{"parse":[],"replied_user":false},"attachments":[{"id":"55"}]}"# }
+        assert sent[1].body == .Json { data: r#"{"content":"updated","allowed_mentions":{"parse":[],"replied_user":false},"attachments":[]}"# }
+    }
+}
+
+test "message edits round trip attachment IDs without copying file metadata" {
+    let edit = std.json.decode<MessageEdit>(r#"{"attachments":[{"id":"18446744073709551615","filename":"private.txt","url":"secret"},{"id":"5"}]}"#)?
+    assert std.json.encode(edit) == r#"{"allowed_mentions":{"parse":[],"replied_user":false},"attachments":[{"id":"18446744073709551615"},{"id":"5"}]}"#
+    assert std.json.decode<MessageEdit>(r#"{"attachments":[]}"#)?.attachments is .Some(ids) && ids.is_empty()
+    assert std.json.decode<MessageEdit>("{}")?.attachments.is_none()
+}
+
+test "webhook attachment edits send no bot credentials and keep secrets out of errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("bot-secret", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 3 }
+        let token = std.Redacted.new("fake.token")
+        http.ClientStubCtrl.on_patch("/api/v10/webhooks/3/fake.token/messages/3", 400, r#"{"message":"fake.token bot-secret"}"#)
+        let edit = MessageEdit { attachments: .Some([Id { value: 55 }]) }
+        assert (try b.edit_webhook_message(id, token, id, edit)) is .Err(Error { reason: "Discord returned HTTP 400" })
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].headers.get("authorization").is_none()
+        assert sent[0].body == .Json { data: r#"{"allowed_mentions":{"parse":[],"replied_user":false},"attachments":[{"id":"55"}]}"# }
+    }
+}
+
+test "message edits validate retained IDs and v2 file references before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("secret", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 3 }
+        let ids: Vec<Id> = []
+        for value in 1..=10 { ids.push(Id { value }) }
+        check_message_edit(MessageEdit { attachments: .Some(ids.clone()) })?
+        ids.push(Id { value: 11 })
+        assert (try b.edit_message(id, id, MessageEdit { attachments: .Some(ids) })) is .Err(Error { reason: "a message can have at most 10 attachments" })
+        assert (try b.edit_message(id, id, MessageEdit { attachments: .Some([id, id]) })) is .Err(Error { reason: "duplicate attachment ID" })
+        assert (try b.edit_message(id, id, MessageEdit { attachments: .Some([Id { value: 0 }]) })).is_err()
+        let file = FileComponent { file: UnfurledMediaItem { url: "attachment://old.txt" } }
+        let edit = MessageEdit { components_v2: .Some([.File(file)]) }
+        check_message_edit(edit)?
+        edit.attachments = .Some([id])
+        check_message_edit(edit)?
+        edit.attachments = .Some([])
+        assert (try b.edit_message(id, id, edit)).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
 test "creating and editing a message uses the channel route and suppresses mentions by default" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("test", Options { intents: 0 })

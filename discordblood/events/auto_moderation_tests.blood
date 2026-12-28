@@ -1,0 +1,92 @@
+namespace discordblood
+
+test "auto moderation rule changes expose the rule and keep unknown fields" {
+    let json = r#"{"id":"7","guild_id":"8","creator_id":"9","name":"mentions","event_type":1,"trigger_type":5,"trigger_metadata":{"mention_raid_protection_enabled":false},"actions":[{"type":3,"metadata":{"duration_seconds":60}}],"enabled":true,"exempt_roles":["10"],"exempt_channels":["11"],"future":true}"#
+    let event = Event { shard: 2, name: "AUTO_MODERATION_RULE_CREATE", json: json.clone() }
+    let .Some(rule) = event.auto_moderation_rule_create()? else { assert false; return }
+    assert rule.id.value == 7 && rule.guild_id.value == 8 && rule.creator_id.value == 9
+    assert rule.name == "mentions" && rule.enabled && rule.trigger_type == AUTO_MODERATION_TRIGGER_MENTION_SPAM
+    assert rule.trigger_metadata.mention_raid_protection_enabled == .Some(false)
+    assert rule.actions[0].kind == AUTO_MODERATION_ACTION_TIMEOUT
+    assert rule.actions[0].metadata is .Some(timeout) && timeout.duration_seconds == .Some(60)
+    assert rule.exempt_roles[0].value == 10 && rule.exempt_channels[0].value == 11
+    assert event.auto_moderation_rule_update()?.is_none() && event.auto_moderation_rule_delete()?.is_none()
+    assert event.json == json
+
+    event.name = "AUTO_MODERATION_RULE_UPDATE"
+    assert event.auto_moderation_rule_update()? is .Some(update) && update.id == rule.id && update.enabled
+    assert event.auto_moderation_rule_create()?.is_none() && event.json == json
+    event.name = "AUTO_MODERATION_RULE_DELETE"
+    assert event.auto_moderation_rule_delete()? is .Some(deleted) && deleted.id == rule.id && deleted.name == rule.name
+    assert event.json == json
+}
+
+test "auto moderation alerts distinguish the source channel from the alert channel" {
+    let json = r#"{"guild_id":"1","action":{"type":2,"metadata":{"channel_id":"2"}},"rule_id":"3","rule_trigger_type":1,"user_id":"4","channel_id":"5","message_id":"6","alert_system_message_id":"7","content":"a cat","matched_keyword":"cat*","matched_content":"cat","future":true}"#
+    let event = Event { shard: 0, name: "AUTO_MODERATION_ACTION_EXECUTION", json: json.clone() }
+    let .Some(data) = event.auto_moderation_action_execution()? else { assert false; return }
+    assert data.guild_id.value == 1 && data.rule_id.value == 3 && data.user_id.value == 4
+    assert data.rule_trigger_type == AUTO_MODERATION_TRIGGER_KEYWORD
+    assert data.action.kind == AUTO_MODERATION_ACTION_SEND_ALERT_MESSAGE
+    assert data.action.metadata is .Some(alert) && alert.channel_id == .Some(Id { value: 2 })
+    assert data.channel_id == .Some(Id { value: 5 }) && data.message_id == .Some(Id { value: 6 })
+    assert data.alert_system_message_id == .Some(Id { value: 7 })
+    assert data.content == .Some("a cat") && data.matched_keyword == .Some("cat*") && data.matched_content == .Some("cat")
+    assert event.json == json
+}
+
+test "auto moderation accepts absent message fields and nullable matches" {
+    let event = Event { shard: 0, name: "AUTO_MODERATION_ACTION_EXECUTION",
+        json: r#"{"guild_id":"1","action":{"type":4},"rule_id":"2","rule_trigger_type":6,"user_id":"3","matched_keyword":"word"}"# }
+    let .Some(profile) = event.auto_moderation_action_execution()? else { assert false; return }
+    assert profile.channel_id.is_none() && profile.message_id.is_none() && profile.alert_system_message_id.is_none()
+    assert profile.action.metadata.is_none() && profile.matched_keyword == .Some("word")
+    assert profile.content.is_none() && profile.matched_content.is_none()
+
+    event.json = r#"{"guild_id":"1","action":{"type":1},"rule_id":"2","rule_trigger_type":3,"user_id":"3","channel_id":"4","content":"","matched_keyword":null,"matched_content":null}"#
+    let .Some(block) = event.auto_moderation_action_execution()? else { assert false; return }
+    assert block.channel_id.is_some() && block.message_id.is_none() && block.alert_system_message_id.is_none()
+    assert block.content == .Some("") && block.matched_keyword.is_none() && block.matched_content.is_none()
+}
+
+test "auto moderation accepts unknown kinds and partial metadata" {
+    let event = Event { shard: 0, name: "AUTO_MODERATION_RULE_UPDATE",
+        json: r#"{"id":"1","guild_id":"2","creator_id":"3","name":"new","event_type":80,"trigger_type":81,"actions":[{"type":82}],"enabled":false}"# }
+    let .Some(rule) = event.auto_moderation_rule_update()? else { assert false; return }
+    assert rule.event_type == 80 && rule.trigger_type == 81 && rule.actions[0].kind == 82
+    assert rule.trigger_metadata.presets.is_none() && rule.exempt_roles.is_empty() && rule.exempt_channels.is_empty()
+
+    event.name = "AUTO_MODERATION_ACTION_EXECUTION"
+    event.json = r#"{"guild_id":"2","action":{"type":82,"metadata":{"future":true}},"rule_id":"1","rule_trigger_type":81,"user_id":"4"}"#
+    let .Some(data) = event.auto_moderation_action_execution()? else { assert false; return }
+    assert data.rule_trigger_type == 81 && data.action.kind == 82 && data.action.metadata.is_some()
+    assert data.matched_keyword.is_none() && event.json.contains("future")
+}
+
+test "auto moderation accessors skip unrelated events without parsing" {
+    let event = Event { shard: 2, name: "FUTURE_EVENT", json: "not JSON" }
+    assert event.auto_moderation_rule_create()?.is_none() && event.auto_moderation_rule_update()?.is_none()
+    assert event.auto_moderation_rule_delete()?.is_none() && event.auto_moderation_action_execution()?.is_none()
+}
+
+test "malformed auto moderation events fail and preserve the raw payload" {
+    let json = r#"{"id":"bad","guild_id":"2","creator_id":"3","name":"new","event_type":1,"trigger_type":3,"actions":[{"type":1}],"enabled":true}"#
+    let event = Event { shard: 2, name: "AUTO_MODERATION_RULE_CREATE", json: json.clone() }
+    assert (try event.auto_moderation_rule_create()) is .Err(Error { reason: "unreadable event payload" })
+    event.name = "AUTO_MODERATION_RULE_UPDATE"
+    assert (try event.auto_moderation_rule_update()) is .Err(Error { reason: "unreadable event payload" })
+    event.name = "AUTO_MODERATION_RULE_DELETE"
+    assert (try event.auto_moderation_rule_delete()) is .Err(Error { reason: "unreadable event payload" })
+    assert event.json == json && event.shard == 2
+
+    event.name = "AUTO_MODERATION_ACTION_EXECUTION"
+    for payload in [
+        r#"{"guild_id":"1","action":{"type":1},"rule_id":"2","rule_trigger_type":3}"#,
+        r#"{"guild_id":"1","action":{},"rule_id":"2","rule_trigger_type":3,"user_id":"4"}"#,
+        r#"{"guild_id":"1","action":{"type":1},"rule_id":"2","rule_trigger_type":3,"user_id":"4","message_id":"bad"}"#,
+    ] {
+        event.json = payload.clone()
+        assert (try event.auto_moderation_action_execution()) is .Err(Error { reason: "unreadable event payload" })
+        assert event.json == payload && event.name == "AUTO_MODERATION_ACTION_EXECUTION" && event.shard == 2
+    }
+}
