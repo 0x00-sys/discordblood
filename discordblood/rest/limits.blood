@@ -19,6 +19,7 @@ pub struct Answer {
     /// Set for a 429.
     pub retry_after: Option<u64> = .None,
     pub global: bool = false,
+    pub shared: bool = false,
 }
 
 @derive(Copy)
@@ -26,6 +27,8 @@ priv struct Bucket { remaining: u64 = 1, reset_at: u64 = 0, retry_at: u64 = 0, b
 
 pub struct Limits {
     buckets: Map<str, Bucket> = Map.new(),
+    user_routes: Map<str, Bucket> = Map.new(),
+    user_globals: Map<str, u64> = Map.new(),
     global_until: u64 = 0,
     cleaned_at: u64 = 0,
 }
@@ -34,19 +37,36 @@ pub fn Limits.new() -> Limits { Limits {} }
 
 /// Asks to send a request. `route` is the method and path, with the channel, server or webhook in it but no other ids.
 pub fn Limits.take(mut l: Limits, route: str, now: u64) -> Turn {
+    take_scoped(mut l, route, now, "")
+}
+
+priv fn take_scoped(mut l: Limits, route: str, now: u64, user: str) -> Turn {
     l.clean(now)
-    let b = l.buckets.lookup(route) ?? Bucket {}
+    let resource = l.buckets.lookup(route) ?? Bucket {}
+    let b = resource
+    let until = l.global_until
+    if !user.is_empty() {
+        b = l.user_routes.lookup("$user$route") ?? Bucket {}
+        until = std.num.max(resource.retry_at, l.user_globals.lookup(user) ?? 0)
+    }
     if b.busy { return .Busy }
-    let until = std.num.max(l.global_until, b.retry_at)
+    until = std.num.max(until, b.retry_at)
     if b.remaining == 0 { until = std.num.max(until, b.reset_at) }
     if until > now { return .Wait(until) }
-    l.buckets.insert(route.clone(), Bucket { busy: true, remaining: b.remaining.saturating_sub(1), used_at: now, ..b })
+    let active = Bucket { busy: true, remaining: b.remaining.saturating_sub(1), used_at: now, ..b }
+    if user.is_empty() { l.buckets.insert(route.clone(), active) }
+    else { l.user_routes.insert("$user$route", active) }
     .Go
 }
 
 /// Call once for each [[Turn.Go]], also if the request failed: then with `Answer {}`.
 pub fn Limits.finish(mut l: Limits, route: str, now: u64, a: Answer) {
-    let b = l.buckets.lookup(route) ?? Bucket {}
+    finish_scoped(mut l, route, now, a, "")
+}
+
+priv fn finish_scoped(mut l: Limits, route: str, now: u64, a: Answer, user: str) {
+    let resource = l.buckets.lookup(route) ?? Bucket {}
+    let b = if user.is_empty() { resource } else { l.user_routes.lookup("$user$route") ?? Bucket {} }
     b.busy = false
     b.used_at = now
     if a.remaining is .Some(n) { b.remaining = n }
@@ -54,17 +74,30 @@ pub fn Limits.finish(mut l: Limits, route: str, now: u64, a: Answer) {
     if a.retry_after is .Some(ns) {
         // Answers can arrive out of order, so a shorter wait never replaces a longer one.
         let at = now.saturating_add(ns)
-        if a.global { l.global_until = std.num.max(l.global_until, at) } else { b.retry_at = std.num.max(b.retry_at, at) }
+        if a.global {
+            if user.is_empty() { l.global_until = std.num.max(l.global_until, at) }
+            else { l.user_globals.insert(user.clone(), std.num.max(l.user_globals.lookup(user) ?? 0, at)) }
+        } else if a.shared && !user.is_empty() {
+            resource.retry_at = std.num.max(resource.retry_at, at)
+        } else { b.retry_at = std.num.max(b.retry_at, at) }
     }
     // With no word on when it resets, one request at a time finds out.
     if b.remaining == 0 && b.reset_at <= now { b.remaining = 1 }
-    l.buckets.insert(route.clone(), b)
+    if user.is_empty() { l.buckets.insert(route.clone(), b) }
+    else {
+        resource.used_at = now
+        l.buckets.insert(route.clone(), resource)
+        if b.reset_at > now || b.retry_at > now { l.user_routes.insert("$user$route", b) }
+        else { let _ = l.user_routes.remove("$user$route") }
+    }
 }
 
 /// Forgets routes that weren't used for an hour, so that the map doesn't grow without end.
 priv fn Limits.clean(mut l: Limits, now: u64) {
     if now.saturating_sub(l.cleaned_at) < 60 * SECOND { return }
     l.cleaned_at = now
+    l.user_globals.retain { _, at => at > now }
+    l.user_routes.retain { _, b => b.busy || b.reset_at > now || b.retry_at > now }
     for key in l.buckets.keys() {
         let b = l.buckets.lookup(key) ?? continue
         if !b.busy && b.reset_at <= now && b.retry_at <= now && now.saturating_sub(b.used_at) >= 3600 * SECOND {
