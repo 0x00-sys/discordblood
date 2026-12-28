@@ -71,7 +71,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Link message members to their authors and server
 - [ ] Recover missing server IDs on message events from cached channels
 - [x] Read reply targets and forwarded message snapshots
-- [ ] Read message interaction metadata and resolved command targets
+- [x] Read message interaction metadata and resolved command targets
 - [x] Preserve string and integer nonces on incoming messages
 - [x] Read embed media details, including audio, video and dimensions
 - [x] Read nested components in link previews without sending them back
