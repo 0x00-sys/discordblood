@@ -31,7 +31,11 @@ Keep the repository easy to walk into.
 
 Our Go library is the reference for behavior: https://github.com/0x00-sys/discordgo. Clone it into `.reference/discordgo` (ignored by Git) and read the matching Go code and tests before you build a feature. Take the rules and edge cases, not the structure. Discord's docs win if they disagree.
 
-Blood changes fast. Before you write code, read `skills/blood/SKILL.md` in https://github.com/anomalyco/blood at tag `v0.0.25`. Don't trust memory for its syntax.
+Blood changes fast, so don't trust memory for its syntax. Blood's own instruction for agents is: "Set up Blood from https://github.com/anomalyco/blood and read its skill." Look things up here, in this order:
+
+1. The skill, at our version: https://github.com/anomalyco/blood/blob/v0.0.25/skills/blood/SKILL.md. Read it before you write code.
+2. `sh blood.sh guide` for the language and `sh blood.sh guide std` for the standard library. `sh blood.sh guide list` shows all topics.
+3. https://blood-lang.org/llms.txt, the website's overview for agents, with checked examples. It follows the newest Blood, which can differ from ours.
 
 ## Commands
 
