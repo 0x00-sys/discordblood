@@ -43,8 +43,8 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Choose which record types use the shared cache
 - [x] Give handlers the previous cached message on edit or deletion
 - [x] Give handlers the previous cached member, including its user, on update or removal
-- [ ] Give handlers the previous cached channel or thread on update or deletion, including thread archival
-- [ ] Give handlers the previous cached server on GUILD_DELETE, including outages, and the previous cached role on update or deletion
+- [x] Give handlers the previous cached channel or thread on update or deletion, including thread archival
+- [x] Give handlers the previous cached server on GUILD_DELETE, including outages, and the previous cached role on update or deletion
 - [x] Give handlers the previous cached stage instance, scheduled event or soundboard sound on update or deletion
 - [x] Cache voice states by server and user from GUILD_CREATE and VOICE_STATE_UPDATE and remove them on disconnect
 - [x] Give handlers the previous cached voice state on VOICE_STATE_UPDATE, including disconnects
@@ -70,6 +70,18 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Decode application command permission changes
 - [x] Decode entitlement changes
 - [x] Decode subscription changes
+
+### Remaining typed events from the fork
+
+- [ ] Decode voice states on server creation and updates, including nested member server IDs, without requiring the cache
+- [ ] Decode voice server changes with a redacted token, voice channel effects, status and start time
+- [ ] Decode reaction additions and removals, including bulk and emoji removals, and poll votes
+- [ ] Decode thread list syncs, member updates and membership changes
+- [ ] Decode stage and scheduled event changes, including attendance
+- [ ] Decode emoji, sticker and soundboard changes
+- [ ] Decode channel pin updates
+- [ ] Decode session resumes and legacy presence replacements
+- [ ] Use the library's typed decoders for every event counted in the benchmark
 
 ### Models and permissions
 

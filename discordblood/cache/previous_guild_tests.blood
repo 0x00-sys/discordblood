@@ -1,0 +1,113 @@
+namespace discordblood
+
+test "queued guild deletes keep the metadata before an outage and before leaving" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: 4 })
+        defer b.close()
+        remember_guild(b)
+        let s = started()
+        let id = Id { value: 3 }
+        let json = r#"{"id":3,"unavailable":true}"#
+        assert queue_frame(b, mut s, "{\"op\":0,\"s\":2,\"t\":\"GUILD_DELETE\",\"d\":$json}").is_none()
+        assert b.cached_guild(id).get()?.unavailable && b.cached_role(id).is_some()
+        assert queue_frame(b, mut s, r#"{"op":0,"s":3,"t":"GUILD_DELETE","d":{"id":3}}"#).is_none()
+        assert b.cached_guild(id).is_none() && b.cached_role(id).is_none()
+        let q = b.events.view_linear()
+        let .Ok(outage) = q[0].try_recv() else { assert false; return }
+        assert outage.json == json && outage.previous_role().is_none()
+        let before = outage.previous_guild().get()?
+        assert before.id == id && before.name == "Server" && !before.unavailable
+        assert before.member_count == .Some(5) && before.roles.is_empty() && before.channels.is_empty()
+        before.name = "local"
+        assert outage.previous_guild().get()?.name == "Server"
+        let .Ok(left) = q[0].try_recv() else { assert false; return }
+        let last = left.previous_guild().get()?
+        assert last.name == "Server" && last.unavailable
+    }
+}
+
+test "queued role edits and deletes keep independent snapshots without a guild record" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: 1, cache_types: .Some([.Role]) })
+        defer b.close()
+        remember_guild(b)
+        let s = started()
+        let json = r#"{"guild_id":3,"role":{"id":3,"name":"staff","permissions":"8"}}"#
+        assert queue_frame(b, mut s, "{\"op\":0,\"s\":2,\"t\":\"GUILD_ROLE_UPDATE\",\"d\":$json}").is_none()
+        assert queue_frame(b, mut s, r#"{"op":0,"s":3,"t":"GUILD_ROLE_DELETE","d":{"guild_id":3,"role_id":3}}"#).is_none()
+        assert b.cached_role(Id { value: 3 }).is_none()
+        let q = b.events.view_linear()
+        let .Ok(edit) = q[0].try_recv() else { assert false; return }
+        assert edit.json == json && edit.previous_guild().is_none() && edit.previous_member().is_none()
+        let first = edit.previous_role().get()?
+        assert first.name == "everyone" && first.id.value == 3
+        first.name = "local"
+        assert edit.previous_role().get()?.name == "everyone"
+        let .Ok(deleted) = q[0].try_recv() else { assert false; return }
+        let last = deleted.previous_role().get()?
+        assert last.name == "staff" && last.permissions == "8"
+    }
+}
+
+test "foreign and malformed guild and role events neither expose nor change cached records" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 5 })
+    defer b.close()
+    remember_guild(b)
+    let id = Id { value: 3 }
+    for event in [
+        Event { shard: 1, name: "GUILD_DELETE", json: r#"{"id":3,"unavailable":true}"# },
+        Event { shard: 1, name: "GUILD_DELETE", json: r#"{"id":3}"# },
+        Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":3,"unavailable":1}"# },
+        Event { shard: 1, name: "GUILD_ROLE_UPDATE", json: r#"{"guild_id":3,"role":{"id":3}}"# },
+        Event { shard: 1, name: "GUILD_ROLE_CREATE", json: r#"{"guild_id":3,"role":{"id":7}}"# },
+        Event { shard: 1, name: "GUILD_ROLE_DELETE", json: r#"{"guild_id":3,"role_id":3}"# },
+        Event { shard: 0, name: "GUILD_ROLE_UPDATE", json: r#"{"guild_id":8,"role":{"id":3}}"# },
+        Event { shard: 0, name: "GUILD_ROLE_DELETE", json: r#"{"guild_id":8,"role_id":3}"# },
+        Event { shard: 0, name: "GUILD_ROLE_UPDATE", json: r#"{"guild_id":3,"role":{"id":3,"name":42}}"# },
+    ] {
+        let e = event.clone()
+        cache_dispatch(b, mut e)
+        assert e.previous.is_none()
+        assert !b.cached_guild(id).get()?.unavailable && b.cached_role(id).get()?.name == "everyone"
+        assert b.cached_role(Id { value: 7 }).is_none()
+    }
+}
+
+test "a role event must match both the role shard and the known guild shard" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "GUILD_ROLE_CREATE", json: r#"{"guild_id":3,"role":{"id":7,"name":"staff"}}"# })
+    cache_event(b, Event { shard: 1, name: "GUILD_UPDATE", json: r#"{"id":3}"# })
+    for shard in [0u64, 1] {
+        let edit = Event { shard, name: "GUILD_ROLE_UPDATE", json: r#"{"guild_id":3,"role":{"id":7}}"# }
+        let remove = Event { shard, name: "GUILD_ROLE_DELETE", json: r#"{"guild_id":3,"role_id":7}"# }
+        cache_dispatch(b, mut edit)
+        cache_dispatch(b, mut remove)
+        assert edit.previous.is_none() && remove.previous.is_none()
+        assert b.cached_role(Id { value: 7 }).get()?.name == "staff"
+    }
+}
+
+test "guild and role snapshots require a cache hit of the selected type" {
+    for options in [
+        Options { intents: 0 },
+        Options { intents: 0, cache_limit: 1, cache_types: .Some([.Guild]) },
+        Options { intents: 0, cache_limit: 1, cache_types: .Some([.Role]) },
+    ] {
+        let b = Bot.new("test", options)
+        defer b.close()
+        let json = r#"{"guild_id":3,"role":{"id":7,"name":"staff"}}"#
+        for name in ["GUILD_ROLE_UPDATE", "GUILD_ROLE_CREATE"] {
+            let e = Event { shard: 0, name: name.clone(), json: json.clone() }
+            cache_dispatch(b, mut e)
+            assert e.previous.is_none()
+        }
+        remember_guild(b)
+        let role = Event { shard: 0, name: "GUILD_ROLE_DELETE", json: r#"{"guild_id":3,"role_id":3}"# }
+        cache_dispatch(b, mut role)
+        assert role.previous_role().is_some() == (options.cache_types == .Some([.Role]))
+        let guild = Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":3}"# }
+        cache_dispatch(b, mut guild)
+        assert guild.previous_guild().is_some() == (options.cache_types == .Some([.Guild]))
+    }
+}
