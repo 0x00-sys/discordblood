@@ -95,5 +95,5 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 ## Before 0.1.0
 
 - [ ] A run against the real Discord with a test bot
-- [ ] Examples for commands, components and moderation
+- [x] Examples for commands, components and moderation
 - [ ] New benchmarks with typed events and the cache
