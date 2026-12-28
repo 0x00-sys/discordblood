@@ -1,0 +1,76 @@
+/// Runs shards and hands their events to a fixed number of workers.
+namespace discordblood
+
+pub bundle Io = {
+    http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks,
+}
+
+pub struct Options {
+    pub intents: u64,
+    /// 0 asks Discord how many.
+    pub shards: u64 = 0,
+    /// How many events are handled at once. Each one, like each shard, keeps a thread, and Blood has about 256.
+    pub workers: u64 = 16,
+    /// How many events may wait for a worker. When it is full, shards stop reading, and nothing is lost.
+    pub queue: u64 = 1024,
+    pub api: str = "https://discord.com/api/v10",
+    /// Only for tests: allows a server that isn't Discord, without encryption.
+    pub allow_any_server: bool = false,
+}
+
+pub struct Event { pub shard: u64, pub name: str, pub json: str }
+
+pub struct Error { pub reason: str }
+impl std.Show for Error { fn show(x: Self, mut s: str) { s.push(x.reason) } }
+
+pub struct Bot {
+    options: Options,
+    token: std.Redacted<str>,
+    events: std.sync.Channel<Event>,
+    limits: std.sync.Mutex<Limits>,
+    /// When each login bucket may log in again.
+    logins: std.sync.Mutex<Map<u64, u64>>,
+    fatal: std.sync.Mutex<Option<str>>,
+    quit: std.sync.WaitFlag,
+}
+
+pub fn Bot.new(token: str, options: Options) -> Bot requires options.workers > 0 && options.queue > 0 {
+    let events: std.sync.Channel<Event> = std.sync.Channel.new(options.queue)
+    Bot {
+        options: options.clone(), token: std.Redacted.new(token.clone()), events,
+        limits: std.sync.Mutex.new(Limits.new()), logins: std.sync.Mutex.new(Map.new()),
+        fatal: std.sync.Mutex.new(.None), quit: std.sync.WaitFlag.new(),
+    }
+}
+
+pub fn Bot.close(move b: Bot) {
+    let Bot { options: _, token: _, events, limits, logins, fatal, quit } = move b
+    std.sync.Channel.release(move events)
+    let _ = std.sync.Mutex.into_inner(move limits)
+    let _ = std.sync.Mutex.into_inner(move logins)
+    let _ = std.sync.Mutex.into_inner(move fatal)
+    std.sync.WaitFlag.close(move quit)
+}
+
+/// Makes [[Bot.run]] return once the events that already wait are handled.
+pub fn Bot.stop(b: Bot) { b.quit.notify_all() }
+
+/// Connects, and calls `on` for each event until [[Bot.stop]]. Runs once. Fails if reconnecting can't help.
+/// Events of one server can be handled at the same time and out of order.
+pub fn Bot.run(b: Bot, on: (Event) -> ()) needs { Io } fails { Error } {
+    let g = b.gateway()?
+    let count = if b.options.shards == 0 { std.num.max(g.shards, 1) } else { b.options.shards }
+    let pace = std.num.max(g.session_start_limit.max_concurrency, 1)
+    scope {
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for _ in 0..b.options.workers {
+            workers.push_linear(move fork { while (try b.events.recv()) is .Ok(e) { on(e) } })
+        }
+        let shards: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for id in 0..count { shards.push_linear(move fork { run_shard(b, id, count, pace, g.url) }) }
+        std.Vec.drain_with(move shards) { move t => t.join_ok() }
+        std.sync.Channel.close(b.events)
+        std.Vec.drain_with(move workers) { move t => t.join_ok() }
+    }
+    if b.fatal.with({ mut f => f.clone() }) is .Some(reason) { fail Error { reason: reason.clone() } }
+}

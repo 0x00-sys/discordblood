@@ -1,0 +1,59 @@
+/// Runs a bot against stress/fake.go, and checks that it lost nothing.
+namespace stress
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup,
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true, ..http.ClientFetchConfig.default() })
+    } {
+        run()
+    }
+}
+
+fn number(name: str, or: u64) -> u64 needs { std.sys.Env } { std.num.parse_u64(std.sys.Env.var(name) ?? "") ?? or }
+
+fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
+    let shards = number("SHARDS", 4)
+    let each = number("EVENTS", 50_000)
+    let workers = number("WORKERS", 16)
+    let work = number("WORK_US", 0)
+    let b = discordblood.Bot.new("test-token", discordblood.Options { intents: 1, shards, workers, api: "http://127.0.0.1:18090/api", allow_any_server: true })
+    defer b.close()
+    // How often each event came, by shard and number.
+    let seen: std.sync.Mutex<Vec<u8>> = std.sync.Mutex.new(Vec.filled(shards * each, 0u8))
+    let (total, running, most, posts, bad): (std.sync.Atomic<u64>, std.sync.Atomic<u64>, std.sync.Atomic<u64>, std.sync.Atomic<u64>, std.sync.Atomic<u64>) =
+        (std.sync.Atomic.new(0), std.sync.Atomic.new(0), std.sync.Atomic.new(0), std.sync.Atomic.new(0), std.sync.Atomic.new(0))
+    let began = std.sys.Clock.now()
+    let result = try b.run { e =>
+        if e.name == "MESSAGE_CREATE" {
+            let now_running = running.fetch_add(1, .AcqRel) + 1
+            let top = most.load(.Relaxed)
+            while now_running > top {
+                let (was, done) = most.compare_exchange(top, now_running, .AcqRel, .Relaxed)
+                if done { break }
+                top = was
+            }
+            let n = std.json.decode<Numbered>(e.json) catch { _ => Numbered { n: std.u64.MAX } }
+            if n.n >= each { let _ = bad.fetch_add(1, .Relaxed) } else {
+                seen.with { mut v => v[e.shard * each + n.n] = v[e.shard * each + n.n].saturating_add(1) }
+            }
+            if work > 0 { std.sys.Clock.sleep(std.time.nanos(work * 1000)) }
+            // A few handlers also use the REST API, so that its limits are under pressure too.
+            if n.n % (each / 10) == 0 {
+                if (try b.send_message(1, "event ${n.n}")).is_ok() { let _ = posts.fetch_add(1, .Relaxed) }
+            }
+            let _ = running.fetch_sub(1, .AcqRel)
+            if total.fetch_add(1, .AcqRel) + 1 == shards * each { b.stop() }
+        }
+    }
+    let ms = (std.sys.Clock.now() - began) / 1_000_000
+    let (lost, twice): (u64, u64) = (0, 0)
+    for x in std.sync.Mutex.into_inner(move seen) { if x == 0 { lost += 1 } else if x > 1 { twice += 1 } }
+    let why = match result { .Ok(_) => "stopped", .Err(e) => e.reason }
+    let line = "end=$why events=${total.load(.Relaxed)} lost=$lost twice=$twice unreadable=${bad.load(.Relaxed)} most_at_once=${most.load(.Relaxed)} posts=${posts.load(.Relaxed)} ms=$ms\n"
+    let _ = try std.sys.Stdio.write_out(line)
+    if lost == 0 && twice == 0 && bad.load(.Relaxed) == 0 { 0 } else { 1 }
+}
+
+@derive(Copy, std.Json)
+struct Numbered { n: u64 }

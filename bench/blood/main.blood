@@ -1,0 +1,44 @@
+/// Counts events, and answers /ping with the counts.
+namespace bench
+
+@derive(Copy, std.Json) struct Author { bot: bool = false }
+@derive(std.Json) struct Message { content: str = "", author: Author = Author {} }
+@derive(std.Json) struct Interaction { id: str, token: str }
+
+const NAMES: [str; 7] = ["MESSAGE_CREATE", "MESSAGE_UPDATE", "MESSAGE_DELETE", "GUILD_MEMBER_UPDATE", "VOICE_STATE_UPDATE", "MESSAGE_REACTION_ADD", "GUILD_AUDIT_LOG_ENTRY_CREATE"]
+
+pub fn main() -> u8 { provide { http.Client.Host } { run() } }
+
+fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
+    // Servers, members, moderation, voice states, messages, reactions and message content.
+    let intents: u64 = 1 | 2 | 4 | 128 | 512 | 1024 | 32768
+    let b = discordblood.Bot.new(std.sys.Env.var("DISCORD_TOKEN") ?? "", discordblood.Options { intents })
+    defer b.close()
+    let counts: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new([0u64, 0, 0, 0, 0, 0, 0])
+    let characters: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let result = try b.run { e =>
+        let which: u64 = match e.name {
+            "MESSAGE_CREATE" => 0,
+            "MESSAGE_UPDATE" => 1,
+            "MESSAGE_DELETE" => 2,
+            "GUILD_MEMBER_UPDATE" => 3,
+            "VOICE_STATE_UPDATE" => 4,
+            "MESSAGE_REACTION_ADD" => 5,
+            "GUILD_AUDIT_LOG_ENTRY_CREATE" => 6,
+            _ => 7,
+        }
+        if which < 2 {
+            let m = std.json.decode<Message>(e.json) catch { _ => Message {} }
+            if !m.author.bot { let _ = characters.fetch_add(m.content.len(), .Relaxed) }
+        }
+        if which < 7 { counts.with { mut c => c[which] += 1 } }
+        if e.name == "INTERACTION_CREATE" {
+            let i = std.json.decode<Interaction>(e.json) catch { _ => Interaction { id: "0", token: "" } }
+            let text = counts.with { mut c => std.text.join(["${NAMES[n]}=${c[n]}" for n in 0..7], " ") }
+            if (try b.reply(std.num.parse_u64(i.id) ?? 0, i.token, text)) is .Err(why) { std.sys.Stdio.eprintln(why.reason) }
+        }
+    }
+    let _ = std.sync.Mutex.into_inner(move counts)
+    if result is .Err(why) { std.sys.Stdio.eprintln(why.reason) }
+    1
+}

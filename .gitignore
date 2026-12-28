@@ -1,0 +1,7 @@
+.blood/
+target/
+.reference/
+.env
+stress/fake/fake
+bench/certs/
+.b2-link-*

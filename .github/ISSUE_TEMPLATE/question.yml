@@ -1,0 +1,17 @@
+name: Question
+description: The docs don't answer it
+labels: [question]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+    validations:
+      required: true
+  - type: input
+    id: author
+    attributes:
+      label: Written by
+      description: "`human`, or for agents the exact model and tool, such as `Claude Opus 5.6, Claude Code`."
+    validations:
+      required: true

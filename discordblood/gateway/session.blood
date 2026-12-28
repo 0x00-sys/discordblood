@@ -1,0 +1,177 @@
+/// One shard's side of the gateway protocol. Does no I/O: the caller passes in frames and the time in
+/// nanoseconds, and does what the returned [[Step]] says.
+namespace discordblood
+
+const SECOND: u64 = 1_000_000_000
+const MS: u64 = 1_000_000
+
+/// Discord says hello at once. A connection that stays silent this long is dead.
+const HELLO_TIMEOUT: u64 = 20 * SECOND
+
+/// What a shard needs to pick up where it left off.
+@derive(Eq, Show)
+pub struct Resume { id: str, seq: u64, url: str }
+
+pub struct Session {
+    pub shard: u64,
+    pub shards: u64,
+    pub intents: u64,
+    /// Survives reconnects. `.None` means the next connection logs in from scratch.
+    pub resume: Option<Resume> = .None,
+    opened_at: u64 = 0,
+    /// 0 until Discord has said hello.
+    interval: u64 = 0,
+    next_beat: u64 = 0,
+    /// When the last heartbeat went out, until it is acknowledged.
+    unacked: Option<u64> = .None,
+    /// Whether an event came since the last heartbeat. Then a late ACK is only stuck behind a backlog.
+    heard: bool = false,
+    pub latency: Option<u64> = .None,
+    pub ready: bool = false,
+}
+
+@derive(Eq, Show)
+pub enum Step {
+    Nothing,
+    Send(str),
+    /// Log in with a new session. Discord limits how often, so the caller paces this one.
+    Identify,
+    Dispatch { name: str, json: str },
+    Reconnect { reason: str },
+}
+
+@derive(std.Json)
+priv struct Frame {
+    op: u64,
+    s: Option<u64> = .None,
+    t: Option<str> = .None,
+    @std.Json(raw: true)
+    d: str = "null",
+}
+
+@derive(Copy, std.Json)
+priv struct Hello { heartbeat_interval: u64 }
+
+@derive(std.Json)
+priv struct Ready { session_id: str = "", resume_gateway_url: str = "" }
+
+pub fn Session.new(shard: u64, shards: u64, intents: u64) -> Session requires shard < shards {
+    Session { shard, shards, intents }
+}
+
+/// Call for each new connection.
+pub fn Session.opened(mut s: Session, now: u64) {
+    s.opened_at = now
+    s.interval = 0
+    s.unacked = .None
+    s.ready = false
+}
+
+/// Handles one frame. `jitter` is any random number: it spreads the first heartbeats of many shards.
+pub fn Session.receive(mut s: Session, text: str, now: u64, jitter: u64, token: std.Redacted<str>) -> Step {
+    let f = std.json.decode<Frame>(text) catch { _ => return .Reconnect { reason: "unreadable frame" } }
+    match f.op {
+        0 => s.dispatch(f),
+        1 => s.beat(now),
+        7 => .Reconnect { reason: "Discord asked for it" },
+        9 => {
+            if f.d != "true" { s.resume = .None }
+            .Reconnect { reason: "invalid session" }
+        },
+        10 => s.hello(f.d, now, jitter, token),
+        11 => {
+            if s.unacked is .Some(at) { s.latency = .Some(now.saturating_sub(at)) }
+            s.unacked = .None
+            .Nothing
+        },
+        _ => .Nothing,
+    }
+}
+
+priv fn Session.hello(mut s: Session, json: str, now: u64, jitter: u64, token: std.Redacted<str>) -> Step {
+    let h = std.json.decode<Hello>(json) catch { _ => return .Reconnect { reason: "unreadable hello" } }
+    let ms = h.heartbeat_interval
+    // 0 would send without end, and a huge one would overflow.
+    if ms == 0 || ms > std.u64.MAX / MS / 4 { return .Reconnect { reason: "invalid heartbeat interval" } }
+    s.interval = ms * MS
+    s.next_beat = now + jitter % s.interval
+    if s.resume is .Some(r) {
+        let t = std.json.encode(token.expose().to_owned())
+        let id = std.json.encode(r.id)
+        return .Send("{\"op\":6,\"d\":{\"token\":$t,\"session_id\":$id,\"seq\":${r.seq}}}")
+    }
+    .Identify
+}
+
+priv fn Session.dispatch(mut s: Session, f: Frame) -> Step {
+    s.heard = true
+    let name = f.t.clone() ?? ""
+    let seq = f.s ?? 0
+    if name == "READY" {
+        let r = std.json.decode<Ready>(f.d) catch { _ => return .Reconnect { reason: "unreadable READY" } }
+        if r.session_id.is_empty() { return .Reconnect { reason: "READY without a session" } }
+        s.resume = .Some(Resume { id: r.session_id.clone(), seq, url: if is_gateway(r.resume_gateway_url) { r.resume_gateway_url.clone() } else { "" } })
+        s.ready = true
+    } else {
+        if name == "RESUMED" { s.ready = true }
+        if s.resume is .Some(old) && f.s.is_some() { s.resume = .Some(Resume { seq, ..old.clone() }) }
+    }
+    .Dispatch { name, json: f.d.clone() }
+}
+
+/// Sends a heartbeat, and gives Discord a full interval from now to acknowledge it.
+priv fn Session.beat(mut s: Session, now: u64) -> Step {
+    if s.unacked.is_none() { s.unacked = .Some(now) }
+    s.heard = false
+    s.next_beat = now.saturating_add(s.interval)
+    let seq = if s.resume is .Some(r) { "${r.seq}" } else { "null" }
+    .Send("{\"op\":1,\"d\":$seq}")
+}
+
+/// What is due at `now`. Call it at least as often as [[Session.wake_at]] says.
+pub fn Session.tick(mut s: Session, now: u64) -> Step {
+    if s.interval == 0 {
+        if now.saturating_sub(s.opened_at) >= HELLO_TIMEOUT { return .Reconnect { reason: "no hello" } }
+        return .Nothing
+    }
+    if now < s.next_beat { return .Nothing }
+    if s.unacked.is_some() && !s.heard { return .Reconnect { reason: "missed heartbeat ACK" } }
+    s.beat(now)
+}
+
+pub fn Session.wake_at(s: Session) -> u64 {
+    if s.interval == 0 { s.opened_at + HELLO_TIMEOUT } else { s.next_beat }
+}
+
+/// Handles the end of a connection. Returns false if reconnecting can't help, such as with a wrong token.
+pub fn Session.closed(mut s: Session, code: u64) -> bool {
+    match code {
+        4004 | 4010 | 4011 | 4012 | 4013 | 4014 => false,
+        4003 | 4005 | 4007 | 4009 => {
+            s.resume = .None
+            true
+        },
+        _ => true,
+    }
+}
+
+pub fn Session.identify(s: Session, token: std.Redacted<str>) -> str {
+    let t = std.json.encode(token.expose().to_owned())
+    "{\"op\":2,\"d\":{\"token\":$t,\"intents\":${s.intents},\"shard\":[${s.shard},${s.shards}],\"properties\":{\"os\":\"linux\",\"browser\":\"discordblood\",\"device\":\"discordblood\"}}}"
+}
+
+/// The token goes to this address, so it must be Discord's, and encrypted.
+pub fn is_gateway(url: str) -> bool {
+    let u = std.url.parse(url) catch { _ => return false }
+    let host = std.text.lower(u.host)
+    u.scheme == "wss" && (host == "discord.gg" || host.ends_with(".discord.gg")) && u.userinfo.is_empty()
+}
+
+/// How long to wait before connecting again. Doubles while connections keep dropping early, up to ten minutes.
+pub fn next_delay(previous: u64, connected_for: u64) -> u64 {
+    if connected_for >= 30 * SECOND { return 0 }
+    std.num.clamp(previous.saturating_mul(2), SECOND, 600 * SECOND)
+}
+
+/// Call while frames are left unread because the bot is busy. An ACK may be among them, so none counts as missed.
+pub fn Session.paused(mut s: Session) { s.unacked = .None }

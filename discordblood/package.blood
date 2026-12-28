@@ -1,0 +1,6 @@
+/// A Discord library. The rules come from the maintained discordgo fork.
+Package {
+    name: "discordblood"
+    version: "0.0.1"
+    deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

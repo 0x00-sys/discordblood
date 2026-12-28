@@ -1,0 +1,127 @@
+/// Ported from wsapi_test.go of the discordgo fork.
+namespace discordblood
+
+const HELLO: str = "{\"op\":10,\"d\":{\"heartbeat_interval\":1000}}"
+const READY: str = "{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"session_id\":\"abc\",\"resume_gateway_url\":\"wss://us-east.discord.gg\"}}"
+const ACK: str = "{\"op\":11}"
+
+priv fn token() -> std.Redacted<str> { std.Redacted.new("secret") }
+priv fn get(mut s: Session, text: str, now: u64) -> Step { s.receive(text, now, 0, token()) }
+priv fn started() -> Session {
+    let s = Session.new(0, 1, 513)
+    s.opened(0)
+    assert get(mut s, HELLO, 0) == .Identify
+    let _ = get(mut s, READY, 0)
+    assert s.ready
+    s
+}
+
+test "a new session identifies, a saved one resumes" {
+    let s = started()
+    s.opened(5)
+    assert !s.ready
+    let .Send(text) = get(mut s, HELLO, 5) else { assert false; return }
+    assert text == "{\"op\":6,\"d\":{\"token\":\"secret\",\"session_id\":\"abc\",\"seq\":1}}"
+    let _ = get(mut s, "{\"op\":0,\"s\":7,\"t\":\"MESSAGE_CREATE\",\"d\":{}}", 6)
+    assert s.resume == .Some(Resume { id: "abc", seq: 7, url: "wss://us-east.discord.gg" })
+    let _ = get(mut s, "{\"op\":0,\"s\":8,\"t\":\"RESUMED\",\"d\":{}}", 7)
+    assert s.ready
+}
+
+test "the first heartbeat waits for the jitter" {
+    let s = Session.new(0, 1, 0)
+    s.opened(0)
+    let _ = s.receive(HELLO, 0, 400 * MS, token())
+    assert s.tick(399 * MS) == .Nothing
+    assert s.tick(400 * MS) == .Send("{\"op\":1,\"d\":null}")
+}
+
+test "heartbeats go on after an ACK and stop after one missed" {
+    let s = started()
+    assert s.tick(0) == .Send("{\"op\":1,\"d\":1}")
+    let _ = get(mut s, ACK, 30 * MS)
+    assert s.latency == .Some(30 * MS)
+    assert s.tick(SECOND) == .Send("{\"op\":1,\"d\":1}")
+    assert s.tick(2 * SECOND - 1) == .Nothing
+    assert s.tick(2 * SECOND) == .Reconnect { reason: "missed heartbeat ACK" }
+    assert s.resume.is_some()
+}
+
+test "a late or requested heartbeat gets a full interval for its ACK" {
+    let s = started()
+    let _ = s.tick(900 * MS)
+    assert s.tick(1800 * MS) == .Nothing
+    let _ = get(mut s, ACK, 1800 * MS)
+    assert get(mut s, "{\"op\":1,\"d\":null}", 1850 * MS) == .Send("{\"op\":1,\"d\":1}")
+    assert s.tick(1900 * MS) == .Nothing
+    assert s.tick(2850 * MS) is .Reconnect { .. }
+}
+
+test "two heartbeats at the same instant don't hide a missed ACK" {
+    // The case that a coarse Windows clock breaks in Go.
+    let s = started()
+    let _ = s.tick(0)
+    let _ = get(mut s, "{\"op\":1,\"d\":null}", 0)
+    assert s.tick(SECOND) is .Reconnect { .. }
+}
+
+test "bad heartbeat intervals are refused" {
+    for ms in ["0", "-5", "18446744073709551615", "\"x\""] {
+        let s = Session.new(0, 1, 0)
+        assert get(mut s, "{\"op\":10,\"d\":{\"heartbeat_interval\":$ms}}", 0) is .Reconnect { .. }
+        assert s.interval == 0
+    }
+}
+
+test "a silent connection is dropped" {
+    let s = Session.new(0, 1, 0)
+    s.opened(SECOND)
+    assert s.tick(20 * SECOND) == .Nothing
+    assert s.tick(s.wake_at()) == .Reconnect { reason: "no hello" }
+}
+
+test "an invalid session is only kept if Discord says so" {
+    let s = started()
+    assert get(mut s, "{\"op\":9,\"d\":true}", 1) is .Reconnect { .. }
+    assert s.resume.is_some()
+    assert get(mut s, "{\"op\":9,\"d\":false}", 1) is .Reconnect { .. }
+    assert s.resume.is_none()
+    let other = started()
+    let _ = get(mut other, "{\"op\":9,\"d\":{\"odd\":1}}", 1)
+    assert other.resume.is_none()
+}
+
+test "close codes" {
+    for code in [4004u64, 4010, 4011, 4012, 4013, 4014] { let s = started(); assert !s.closed(code) }
+    for code in [4003u64, 4005, 4007, 4009] { let s = started(); assert s.closed(code) && s.resume.is_none() }
+    for code in [1000u64, 1001, 1006, 4000, 4001, 4002, 4008] { let s = started(); assert s.closed(code) && s.resume.is_some() }
+}
+
+test "the token only goes to Discord" {
+    assert is_gateway("wss://gateway.discord.gg/?v=10") && is_gateway("wss://us-east.DISCORD.gg")
+    for url in ["ws://gateway.discord.gg", "wss://evildiscord.gg", "wss://discord.gg.evil.example", "wss://discord.gg@evil.example", "", "x"] {
+        assert !is_gateway(url)
+    }
+    let s = Session.new(0, 1, 0)
+    let _ = get(mut s, "{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"session_id\":\"a\",\"resume_gateway_url\":\"wss://evil.example\"}}", 0)
+    assert s.resume == .Some(Resume { id: "a", seq: 1, url: "" })
+}
+
+test "broken frames reconnect instead of crashing" (seed: u64, mut t: std.Tape) {
+    let s = started()
+    let text = HELLO[0..t.pick(HELLO.len())]
+    assert get(mut s, text, 0) is .Reconnect { .. }
+}
+
+test "the delay doubles while connections drop early" {
+    assert next_delay(0, 0) == SECOND && next_delay(SECOND, 5) == 2 * SECOND
+    assert next_delay(500 * SECOND, 0) == 600 * SECOND && next_delay(600 * SECOND, 30 * SECOND) == 0
+}
+
+test "a backlog that delays the ACK isn't a dead connection" {
+    let s = started()
+    let _ = s.tick(0)
+    let _ = get(mut s, "{\"op\":0,\"s\":2,\"t\":\"MESSAGE_CREATE\",\"d\":{}}", 500 * MS)
+    assert s.tick(SECOND) == .Send("{\"op\":1,\"d\":2}")
+    assert s.tick(2 * SECOND) == .Reconnect { reason: "missed heartbeat ACK" }
+}

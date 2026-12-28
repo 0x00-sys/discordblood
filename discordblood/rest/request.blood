@@ -1,0 +1,114 @@
+/// Requests to Discord, within its rate limits.
+namespace discordblood
+
+pub struct Reply { pub status: u64, pub body: str }
+
+@derive(std.Json)
+pub struct Gateway { pub url: str, pub shards: u64 = 1, pub session_start_limit: StartLimit = StartLimit {} }
+
+@derive(Copy, std.Json)
+pub struct StartLimit { pub remaining: u64 = 1, pub max_concurrency: u64 = 1 }
+
+@derive(Copy, std.Json)
+priv struct Slowdown { retry_after: f64 = 1.0, global: bool = false }
+
+/// Asks Discord where to connect.
+pub fn Bot.gateway(b: Bot) -> Gateway needs { Io } fails { Error } {
+    let r = b.request(.Get, "/gateway/bot", "GET /gateway/bot", "")?
+    std.json.decode<Gateway>(r.body) catch { _ => fail Error { reason: "unreadable gateway address" } }
+}
+
+pub fn Bot.send_message(b: Bot, channel: u64, text: str) -> Reply needs { Io } fails { Error } {
+    let path = "/channels/$channel/messages"
+    b.request(.Post, path, "POST $path", "{\"content\":${std.json.encode(text)},\"allowed_mentions\":{\"parse\":[]}}")?
+}
+
+/// Answers a command or a button. Discord waits three seconds for it.
+pub fn Bot.reply(b: Bot, interaction: u64, token: str, text: str) -> Reply needs { Io } fails { Error } {
+    let part = ""
+    std.url.encode_component(mut part, token)
+    // These have no share in the bot's limits, so they skip them.
+    b.request(.Post, "/interactions/$interaction/$part/callback", "", "{\"type\":4,\"data\":{\"content\":${std.json.encode(text)}}}")?
+}
+
+/// Sends any request. `route` names its rate limit: the method and path, with the channel, server or webhook in it but no
+/// other ids. Empty for requests without a limit of their own.
+pub fn Bot.request(b: Bot, method: http.Method, path: str, route: str, json: str) -> Reply needs { Io } fails { Error } {
+    let tries: u64 = 0
+    while !b.quit.is_set() {
+        if !route.is_empty() && !b.wait_turn(route) { break }
+        let sent = try b.send(method, path, route, json)
+        tries += 1
+        let r = match move sent {
+            .Ok(r) => r,
+            .Err(e) => {
+                // Nobody knows whether a lost POST arrived, so only a GET is sent again.
+                if !route.is_empty() { b.limits.with { mut l => l.finish(route, std.sys.Clock.now(), Answer {}) } }
+                if !(method is .Get) || tries >= 5 { fail e }
+                let _ = b.quit.wait_timeout(tries * 500 * MS)
+                continue
+            },
+        }
+        let answer = answer_of(r)
+        if !route.is_empty() { b.limits.with { mut l => l.finish(route, std.sys.Clock.now(), answer) } }
+        let status = r.status.to_u64()
+        if status == 429 && tries < 5 {
+            if route.is_empty() { let _ = b.quit.wait_timeout(answer.retry_after ?? SECOND) }
+            continue
+        }
+        if status >= 500 && method is .Get && tries < 5 {
+            let _ = b.quit.wait_timeout(tries * 500 * MS)
+            continue
+        }
+        let body = r.text() catch { _ => fail Error { reason: "unreadable answer" } }
+        if status >= 400 { fail Error { reason: "Discord refused $method with status $status: $body" } }
+        return Reply { status, body }
+    }
+    fail Error { reason: "the bot is stopping" }
+}
+
+priv fn Bot.wait_turn(b: Bot, route: str) -> bool needs { std.sys.Clock } {
+    while !b.quit.is_set() {
+        let now = std.sys.Clock.now()
+        match b.limits.with({ mut l => l.take(route, now) }) {
+            .Go => return true,
+            .Wait(at) => { let _ = b.quit.wait_timeout(at.saturating_sub(now)) },
+            // shortcut: looks again every 5 ms, use a queue per route if one route needs hundreds of waiting requests
+            .Busy => { let _ = b.quit.wait_timeout(5 * MS) },
+        }
+    }
+    false
+}
+
+priv fn Bot.send(b: Bot, method: http.Method, path: str, route: str, json: str) -> http.ClientResponse needs { Io } fails { Error } {
+    let built: Result<http.ClientRequest, http.InvalidHeader> = try {
+        let q = http.ClientRequest.new(method, "${b.options.api}$path").with_header("User-Agent", "DiscordBot (discordblood, 0.0.1)")?
+        if !route.is_empty() { q = q.with_header("Authorization", "Bot ${b.token.expose()}")? }
+        if !json.is_empty() { q = q.with_json_body(json) }
+        Result<http.ClientRequest, http.InvalidHeader>.Ok(q)
+    } catch { e => .Err(e) }
+    let .Ok(q) = move built else { fail Error { reason: "the token has characters that no token has" } }
+    // The error can hold the address, and that can hold a token.
+    http.Client.execute(q) catch { _ => fail Error { reason: "no answer from Discord" } }
+}
+
+priv fn answer_of(r: http.ClientResponse) -> Answer {
+    let a = Answer {
+        remaining: (try std.num.parse_u64(r.header("x-ratelimit-remaining") ?? "")).ok(),
+        reset_after: seconds(r.header("x-ratelimit-reset-after") ?? ""),
+    }
+    if r.status.to_u64() != 429 { return a }
+    let body = r.json<Slowdown>() catch { _ => Slowdown {} }
+    let wait = seconds(r.header("retry-after") ?? "") ?? 0
+    let said = (std.num.clamp(body.retry_after, 0.0, 86400.0) * 1e9).to_u64()
+    Answer {
+        retry_after: .Some(std.num.max(wait, said)),
+        global: body.global || r.header("x-ratelimit-global") == .Some("true"), ..a
+    }
+}
+
+priv fn seconds(text: str) -> Option<u64> {
+    let s = std.num.parse_f64(text) catch { _ => return .None }
+    if !(s >= 0.0) { return .None }
+    .Some((std.num.min(s, 86400.0) * 1e9).to_u64())
+}

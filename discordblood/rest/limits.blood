@@ -1,0 +1,74 @@
+/// Discord's REST rate limits. Does no I/O: the caller passes in the time in nanoseconds.
+namespace discordblood
+
+@derive(Copy, Eq, Show)
+pub enum Turn {
+    /// Send the request, then call [[Limits.finish]].
+    Go,
+    /// Ask again at this time.
+    Wait(u64),
+    /// Another request of this route is under way. Its answer says how many are left.
+    Busy,
+}
+
+/// What an answer says about the limits. Times are nanoseconds from now.
+@derive(Copy)
+pub struct Answer {
+    pub remaining: Option<u64> = .None,
+    pub reset_after: Option<u64> = .None,
+    /// Set for a 429.
+    pub retry_after: Option<u64> = .None,
+    pub global: bool = false,
+}
+
+@derive(Copy)
+priv struct Bucket { remaining: u64 = 1, reset_at: u64 = 0, retry_at: u64 = 0, busy: bool = false, used_at: u64 = 0 }
+
+pub struct Limits {
+    buckets: Map<str, Bucket> = Map.new(),
+    global_until: u64 = 0,
+    cleaned_at: u64 = 0,
+}
+
+pub fn Limits.new() -> Limits { Limits {} }
+
+/// Asks to send a request. `route` is the method and path, with the channel, server or webhook in it but no other ids.
+pub fn Limits.take(mut l: Limits, route: str, now: u64) -> Turn {
+    l.clean(now)
+    let b = l.buckets.lookup(route) ?? Bucket {}
+    if b.busy { return .Busy }
+    let until = std.num.max(l.global_until, b.retry_at)
+    if b.remaining == 0 { until = std.num.max(until, b.reset_at) }
+    if until > now { return .Wait(until) }
+    l.buckets.insert(route.clone(), Bucket { busy: true, remaining: b.remaining.saturating_sub(1), used_at: now, ..b })
+    .Go
+}
+
+/// Call once for each [[Turn.Go]], also if the request failed: then with `Answer {}`.
+pub fn Limits.finish(mut l: Limits, route: str, now: u64, a: Answer) {
+    let b = l.buckets.lookup(route) ?? Bucket {}
+    b.busy = false
+    b.used_at = now
+    if a.remaining is .Some(n) { b.remaining = n }
+    if a.reset_after is .Some(ns) { b.reset_at = now.saturating_add(ns) }
+    if a.retry_after is .Some(ns) {
+        // Answers can arrive out of order, so a shorter wait never replaces a longer one.
+        let at = now.saturating_add(ns)
+        if a.global { l.global_until = std.num.max(l.global_until, at) } else { b.retry_at = std.num.max(b.retry_at, at) }
+    }
+    // With no word on when it resets, one request at a time finds out.
+    if b.remaining == 0 && b.reset_at <= now { b.remaining = 1 }
+    l.buckets.insert(route.clone(), b)
+}
+
+/// Forgets routes that weren't used for an hour, so that the map doesn't grow without end.
+priv fn Limits.clean(mut l: Limits, now: u64) {
+    if now.saturating_sub(l.cleaned_at) < 60 * SECOND { return }
+    l.cleaned_at = now
+    for key in l.buckets.keys() {
+        let b = l.buckets.lookup(key) ?? continue
+        if !b.busy && b.reset_at <= now && b.retry_at <= now && now.saturating_sub(b.used_at) >= 3600 * SECOND {
+            let _ = l.buckets.remove(key)
+        }
+    }
+}

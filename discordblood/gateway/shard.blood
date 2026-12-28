@@ -1,0 +1,132 @@
+/// Keeps shards connected: opens connections, sends what the session says, and queues events.
+namespace discordblood
+
+/// Keeps one shard connected until the bot stops.
+priv fn run_shard(b: Bot, id: u64, count: u64, pace: u64, url: str) needs { Io } {
+    let s = Session.new(id, count, b.options.intents)
+    let delay: u64 = 0
+    // An event that found the queue full. It outlives its connection: Discord counts it as received.
+    let held: Option<Event> = .None
+    while !b.quit.is_set() {
+        let began = std.sys.Clock.now()
+        let again = connect_once(b, mut s, mut held, url, pace)
+        if !again { return }
+        delay = next_delay(delay, if s.ready { std.sys.Clock.now().saturating_sub(began) } else { 0 })
+        // Up to half as long again, so that shards that fell together don't come back together.
+        let wait = delay + random() % (delay / 2 + 1)
+        if b.quit.wait_timeout(wait) { return }
+    }
+}
+
+/// Serves one connection until it ends. Returns whether to open another.
+priv fn connect_once(b: Bot, mut s: Session, mut held: Option<Event>, url: str, pace: u64) -> bool needs { Io } {
+    let base = if s.resume is .Some(r) && !r.url.is_empty() { r.url.clone() } else { url.clone() }
+    if !b.options.allow_any_server && !is_gateway(base) { return b.give_up("not a Discord gateway: $base") }
+    let any = b.options.allow_any_server
+    let config = http.WsDialConfig {
+        allow_insecure: any, allow_private_ips: any,
+        client: http.WsClientConfig { max_frame_bytes: 64 << 20, max_message_bytes: 64 << 20 },
+    }
+    let target = "${base.strip_suffix("/") ?? base.clone()}/?v=10&encoding=json"
+    let conn = http.WsConn.connect(target, [], .None, config) catch { _ => return true }
+    s.opened(std.sys.Clock.now())
+    let end = serve(b, mut s, mut held, mut conn, pace)
+    // 1000 would end the session at Discord, so that is only for good.
+    let code: u16 = if b.quit.is_set() { 1000 } else { 4000 }
+    conn.close(.Status { code, reason: "" }, 1000)
+    match end {
+        .Closed(c) => if s.closed(c) { true } else { b.give_up("Discord closed the connection with code $c") },
+        .Lost => true,
+    }
+}
+
+priv fn Bot.give_up(b: Bot, reason: str) -> bool {
+    b.fatal.with { mut f => f = .Some(reason.clone()) }
+    b.stop()
+    false
+}
+
+@derive(Copy)
+priv enum End { Closed(u64), Lost }
+
+priv fn serve(b: Bot, mut s: Session, mut held: Option<Event>, mut conn: http.WsConn, pace: u64) -> End needs { Io } {
+    let login_at: Option<u64> = .None
+    while !b.quit.is_set() {
+        let now = std.sys.Clock.now()
+        match s.tick(now) {
+            .Send(text) => if !say(mut conn, text) { return .Lost },
+            .Reconnect { .. } => return .Lost,
+            _ => (),
+        }
+        if login_at is .Some(at) && now >= at {
+            login_at = .None
+            if !say(mut conn, s.identify(b.token)) { return .Lost }
+        }
+        let waiting = std.mem.replace(mut held, .None)
+        if move waiting is .Some(e) {
+            if (try b.offer(move e)) is .Err(back) {
+                held = .Some(back.event)
+                s.paused()
+                let _ = b.quit.wait_timeout(2 * MS)
+                continue
+            }
+        }
+        let until = std.num.min(s.wake_at(), now + 250 * MS)
+        if login_at is .Some(at) { until = std.num.min(until, at) }
+        let event = match try conn.next_event(until) {
+            .Ok(.Some(e)) => e,
+            .Ok(.None) => return .Lost,
+            .Err(.Transport(.Timeout {})) => continue,
+            .Err(_) => return .Lost,
+        }
+        let text = match move event {
+            .Message(.Text(t)) => t,
+            .Closed(.Clean(.Status { code, .. })) => return .Closed(code.to_u64()),
+            .Closed(_) => return .Lost,
+            _ => continue,
+        }
+        match s.receive(text, std.sys.Clock.now(), random(), b.token) {
+            .Nothing => (),
+            .Send(reply) => if !say(mut conn, reply) { return .Lost },
+            .Identify => login_at = .Some(b.login_slot(s.shard % pace)),
+            .Dispatch { name, json } => {
+                if (try b.offer(Event { shard: s.shard, name, json })) is .Err(back) { held = .Some(back.event) }
+            },
+            .Reconnect { .. } => return .Lost,
+        }
+    }
+    .Lost
+}
+
+priv struct Full { event: Event }
+
+priv fn Bot.offer(b: Bot, move e: Event) fails { Full } {
+    match b.events.try_send(move e) {
+        .Ok(_) => (),
+        .Err(.Full { item }) => fail Full { event: item },
+        .Err(.Closed { item: _ }) => (),
+    }
+}
+
+/// Discord allows one login per bucket every five seconds. Returns when this one may go.
+priv fn Bot.login_slot(b: Bot, bucket: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    b.logins.with { mut m =>
+        let at = std.num.max(m.lookup(bucket) ?? 0, now)
+        m.insert(bucket, at + 5250 * MS)
+        at
+    }
+}
+
+priv fn say(mut conn: http.WsConn, text: str) -> bool needs { Io } {
+    let sent = try conn.send_text(text, std.sys.Clock.now() + 5 * SECOND)
+    sent.is_ok()
+}
+
+/// Only spreads load, so the clock will do if the system has no random numbers.
+priv fn random() -> u64 needs { std.sys.Random, std.sys.Clock } {
+    let bytes = std.sys.Random.bytes(8) catch { _ => return std.sys.Clock.now() }
+    let n: u64 = 0
+    for x in bytes { n = n << 8 | x.to_u64() }
+    n
+}

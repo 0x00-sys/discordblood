@@ -1,0 +1,63 @@
+/// Ported from ratelimit_test.go of the discordgo fork.
+namespace discordblood
+
+test "a route sends one request at a time until it knows its limit" {
+    let l = Limits.new()
+    assert l.take("a", 0) == .Go
+    assert l.take("a", 0) == .Busy
+    assert l.take("b", 0) == .Go
+    l.finish("a", 0, Answer { remaining: .Some(1), reset_after: .Some(SECOND) })
+    assert l.take("a", 1) == .Go
+    l.finish("a", 1, Answer { remaining: .Some(0), reset_after: .Some(SECOND) })
+    assert l.take("a", 2) == .Wait(SECOND + 1)
+    assert l.take("a", SECOND + 1) == .Go
+}
+
+test "a global limit stops every route, and the longest wait wins" {
+    let l = Limits.new()
+    assert l.take("a", 0) == .Go
+    assert l.take("b", 0) == .Go
+    l.finish("a", 0, Answer { retry_after: .Some(5 * SECOND), global: true })
+    l.finish("b", 0, Answer { retry_after: .Some(SECOND), global: true })
+    assert l.take("c", SECOND) == .Wait(5 * SECOND)
+    assert l.take("c", 5 * SECOND) == .Go
+}
+
+test "a 429 waits even if requests are left" {
+    let l = Limits.new()
+    assert l.take("a", 0) == .Go
+    l.finish("a", 0, Answer { remaining: .Some(4), reset_after: .Some(SECOND), retry_after: .Some(9 * SECOND) })
+    assert l.take("a", 2 * SECOND) == .Wait(9 * SECOND)
+    assert l.take("b", 2 * SECOND) == .Go
+}
+
+test "a failed request doesn't block its route" {
+    let l = Limits.new()
+    assert l.take("a", 0) == .Go
+    l.finish("a", 0, Answer {})
+    assert l.take("a", 0) == .Go
+}
+
+test "old routes are forgotten, busy and limited ones are not" {
+    let l = Limits.new()
+    for r in ["old", "busy", "limited"] { assert l.take(r, 0) == .Go }
+    l.finish("old", 0, Answer {})
+    l.finish("limited", 0, Answer { retry_after: .Some(9000 * SECOND) })
+    let _ = l.take("new", 3601 * SECOND)
+    assert !l.buckets.contains("old") && l.buckets.contains("busy") && l.buckets.contains("limited")
+}
+
+test "no order of requests breaks a limit" (seed: u64, mut t: std.Tape) {
+    // A server that allows 3 requests in each window of 10.
+    let l = Limits.new()
+    let (now, window, used): (u64, u64, u64) = (0, 0, 0)
+    for _ in 0..200 {
+        now += t.pick(4)
+        if now >= window + 10 { window = now; used = 0 }
+        if l.take("a", now) is .Go {
+            used += 1
+            assert used <= 3
+            l.finish("a", now, Answer { remaining: .Some(3 - used), reset_after: .Some(window + 10 - now) })
+        }
+    }
+}
