@@ -129,8 +129,9 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
                 },
             }
         }
-        if s.ready && next_presence(b, mut presence, now) is .Some(frame) {
-            if !say(mut conn, frame) { return .Lost("could not update presence") }
+        if s.ready && next_presence(b, presence, now) is .Some(update) {
+            if !say(mut conn, update.frame) { return .Lost("could not update presence") }
+            presence_sent(mut presence, update, std.sys.Clock.now())
         }
         if s.ready && now >= query_at {
             let query = b.requests.with { mut q =>

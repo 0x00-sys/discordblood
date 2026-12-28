@@ -1,0 +1,53 @@
+namespace discordblood
+
+/// Identifies one registration within its Handlers instance.
+@derive(Copy, Eq)
+pub struct HandlerId { value: u64 }
+
+priv struct Registration<T> { id: HandlerId, name: str, handler: T }
+
+priv struct HandlerList<T> {
+    next: u64 = 0,
+    entries: Vec<Registration<T>> = [],
+}
+
+/// Store handler values such as enum variants. Pass the closure that uses bot state to dispatch.
+pub struct Handlers<T> { list: std.sync.Mutex<HandlerList<T>> }
+
+pub fn Handlers.new<T: std.Portable>() -> Handlers<T> {
+    Handlers<T> { list: std.sync.Mutex.new(HandlerList<T> {}) }
+}
+
+pub fn Handlers.close<T: std.Portable>(move handlers: Handlers<T>) {
+    let Handlers { list } = move handlers
+    let _ = std.sync.Mutex.into_inner(move list)
+}
+
+/// Use a Gateway event name or "*" for all events.
+pub fn Handlers.add<T: std.Portable + std.Clone + std.Storable>(handlers: Handlers<T>, name: str, handler: T) -> HandlerId {
+    handlers.list.with { mut list =>
+        let id = HandlerId { value: list.next }
+        list.next += 1
+        list.entries.push(Registration<T> { id, name: name.clone(), handler: handler.clone() })
+        id
+    }
+}
+
+pub fn Handlers.remove<T: std.Portable>(handlers: Handlers<T>, id: HandlerId) {
+    handlers.list.with { mut list => list.entries.retain { entry => entry.id != id } }
+}
+
+/// Calls "*" handlers first, then named handlers in registration order. Changes affect later snapshots.
+pub fn Handlers.dispatch<T: std.Portable + std.Clone + std.Storable>(handlers: Handlers<T>, event: Event, call: (HandlerId, T) -> ()) {
+    let snapshot = handlers.list.with { mut list =>
+        let matches: Vec<(HandlerId, T)> = []
+        for entry in list.entries {
+            if entry.name == "*" { matches.push((entry.id, entry.handler.clone())) }
+        }
+        for entry in list.entries {
+            if entry.name != "*" && entry.name == event.name { matches.push((entry.id, entry.handler.clone())) }
+        }
+        matches
+    }
+    for (id, handler) in snapshot { call(id, handler) }
+}

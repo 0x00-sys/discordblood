@@ -1,0 +1,40 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct MessageInteractionMetadata {
+    pub id: Id,
+    @std.Json(rename: "type") pub kind: u64,
+    @std.Json(omit_empty) pub user: Option<User> = .None,
+    pub authorizing_integration_owners: Map<str, Id> = Map.new(),
+    @std.Json(omit_empty) pub original_response_message_id: Option<Id> = .None,
+    @std.Json(omit_empty) pub target_user: Option<User> = .None,
+    @std.Json(omit_empty) pub target_message_id: Option<Id> = .None,
+    @std.Json(omit_empty) pub interacted_message_id: Option<Id> = .None,
+    @std.Json(rename: "triggering_interaction_metadata", raw: true, omit_empty: true)
+    pub raw_triggering_interaction_metadata: str = "",
+}
+
+pub fn MessageInteractionMetadata.triggering_interaction_metadata(
+    metadata: MessageInteractionMetadata,
+) -> Option<MessageInteractionMetadata> fails { Error } {
+    if metadata.raw_triggering_interaction_metadata.is_empty() { return .None }
+    std.json.decode<Option<MessageInteractionMetadata>>(metadata.raw_triggering_interaction_metadata) catch {
+        _ => fail Error { reason: "unreadable triggering interaction metadata" }
+    }
+}
+
+@derive(std.Json)
+pub struct MessageInteraction {
+    pub id: Id,
+    @std.Json(rename: "type") pub kind: u64,
+    pub name: str,
+    @std.Json(omit_empty) pub user: Option<User> = .None,
+    @std.Json(omit_empty) pub member: Option<Member> = .None,
+}
+
+priv fn link_message_targets(mut members: Map<str, Member>, users: Map<str, User>, guild_id: Option<Id>) {
+    members.for_each_mut { id, mut member =>
+        if member.user.is_none() { member.user = users.lookup(id) }
+        if member.guild_id.is_none() { member.guild_id = guild_id }
+    }
+}
