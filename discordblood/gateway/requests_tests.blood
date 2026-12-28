@@ -1,0 +1,31 @@
+namespace discordblood
+
+test "member and voice requests only queue for selected shards" {
+    provide { std.sys.Clock.Fixed } {
+        let b = Bot.new("test", Options { intents: INTENTS_ALL, shards: 8, shard_ids: .Some([1, 5]), queue: 2 })
+        defer b.close()
+        let inactive = Id { value: 11 << 22 | 1 }
+        let active = Id { value: 13 << 22 | 1 }
+        let join = VoiceJoinRequest { guild_id: inactive, channel_id: Id { value: 7 } }
+        assert (try b.request_members(MemberRequest { guild_id: inactive, filter: .All })).is_err()
+        assert (try b.request_voice_join(join)).is_err()
+        assert (try b.request_voice_leave(inactive)).is_err()
+        b.requests.with { mut q => assert q.pending.is_empty() && q.joins.is_empty() }
+
+        b.request_members(MemberRequest { guild_id: active, filter: .All })?
+        b.request_voice_join(VoiceJoinRequest { guild_id: active, ..join })?
+        b.requests.with { mut q =>
+            assert next_query(q, Session.new(1, 8, 0), 0).is_none()
+            let s = Session.new(5, 8, 0)
+            let .Some(item) = next_query(q, s, 0) else { assert false; return }
+            assert item.kind is .AllMembers
+            query_sent(mut q, item, 0)
+            assert next_query(q, s, 0) is .Some(next) && next.kind is .VoiceJoin(_)
+        }
+        b.request_voice_leave(active)?
+        b.requests.with { mut q =>
+            assert q.joins.is_empty() && q.pending.len() == 1
+            assert next_query(q, Session.new(5, 8, 0), 0) is .Some(next) && next.kind is .VoiceLeave(_)
+        }
+    }
+}
