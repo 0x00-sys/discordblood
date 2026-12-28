@@ -99,7 +99,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Reply, defer, edit and follow up
 - [x] Autocomplete
 - [x] Buttons and select menus
-- [ ] Modals
+- [x] Modals
 - [ ] Components v2
 
 ## REST
