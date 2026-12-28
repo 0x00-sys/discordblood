@@ -77,7 +77,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Read server incident timestamps for raids, DM spam and restrictions
 - [x] Read unusual DM activity expiry without rejecting members on malformed dates
 - [x] Read forum tags, layout and default reactions from channels
-- [ ] Decode rich presence activities with timestamps, assets and application IDs
+- [x] Decode rich presence activities with timestamps, assets and application IDs
 - [x] Build avatar URLs with server, user and default avatar fallbacks
 - [ ] Resolve mentions in message text without revealing hidden channels
 - [ ] Use the highest colored role, preferring the older role on ties
