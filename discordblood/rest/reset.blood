@@ -1,0 +1,33 @@
+namespace discordblood
+
+priv fn reset_after(r: http.ClientResponse) -> Option<u64> {
+    if r.header("x-ratelimit-reset-after") is .Some(text) && reset_ns(text) is .Some(delay) {
+        return .Some(std.num.min(delay, 86400 * SECOND))
+    }
+    let reset = reset_ns(r.header("x-ratelimit-reset")?)?
+    let date = http.parse_date(r.header("date")?)?
+    if date.ns < 0 { return .None }
+    // Date has whole seconds. Allow the same 250 ms margin as discordgo.
+    let delay = (reset + 250 * MS).saturating_sub(date.ns.to_u64())
+    .Some(std.num.min(delay, 86400 * SECOND))
+}
+
+priv fn reset_ns(text: str) -> Option<u64> {
+    let dot = text.find(".") ?? text.len()
+    if text.starts_with("+") || text.ends_with(".") { return .None }
+    let whole = (try std.num.parse_u64(text[0..dot])).ok()?
+    if whole > std.i64.MAX.to_u64() / SECOND { return .None }
+    let ns = whole * SECOND
+    let place = SECOND
+    let round_up = false
+    for i in dot + 1..text.len() {
+        let c = text.byte(i)
+        if !std.text.is_ascii_digit(c) { return .None }
+        place /= 10
+        if place == 0 && c != '0' { round_up = true }
+        ns += (c - '0').to_u64() * place
+    }
+    if round_up { ns += 1 }
+    if ns > std.i64.MAX.to_u64() { return .None }
+    .Some(ns)
+}

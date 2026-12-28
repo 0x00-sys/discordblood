@@ -1,0 +1,62 @@
+namespace discordblood
+
+test "an exhausted route waits for the fractional reset on the server clock" {
+    let r = http.ClientResponse { status: 200 }
+    r.headers.set("Date", "Tue, 02 Aug 2016 21:23:41 GMT")?
+    r.headers.set("X-RateLimit-Reset", "1470173023.123")?
+    r.headers.set("X-RateLimit-Remaining", "0")?
+    let (answer, retry) = answer_of(r)
+    assert retry.is_none()
+    let limits = Limits.new()
+    assert limits.take("a", 0) == .Go
+    limits.finish("a", SECOND, answer)
+    assert limits.take("a", SECOND) == .Wait(3373 * MS)
+    assert limits.take("b", SECOND) == .Go
+    assert limits.take("a", 3373 * MS) == .Go
+}
+
+test "a relative reset wins even at zero and a bad one falls back to the epoch" {
+    let r = http.ClientResponse { status: 200 }
+    r.headers.set("Date", "Tue, 02 Aug 2016 21:23:41 GMT")?
+    r.headers.set("X-RateLimit-Reset", "1470173023")?
+    r.headers.set("X-RateLimit-Reset-After", "64.57")?
+    assert reset_after(r) == .Some(64570 * MS)
+    r.headers.set("X-RateLimit-Reset-After", "0")?
+    assert reset_after(r) == .Some(0)
+    for value in ["-1", "inf", "1e999", "bad"] {
+        r.headers.set("X-RateLimit-Reset-After", value)?
+        assert reset_after(r) == .Some(2250 * MS)
+    }
+}
+
+test "an absolute reset needs a valid server date" {
+    let r = http.ClientResponse { status: 200 }
+    r.headers.set("X-RateLimit-Reset", "1470173023")?
+    assert reset_after(r).is_none()
+    r.headers.set("Date", "not a date")?
+    assert reset_after(r).is_none()
+    r.headers.set("Date", "Wed, 31 Dec 1969 23:59:59 GMT")?
+    assert reset_after(r).is_none()
+}
+
+test "invalid and overflowing reset epochs are ignored and waits stay bounded" {
+    let r = http.ClientResponse { status: 200 }
+    r.headers.set("Date", "Tue, 02 Aug 2016 21:23:41 GMT")?
+    for value in ["-1", "+1", "1.", ".5", "1.2.3", "NaN", "inf", "1e999", "9223372036.854775808", "18446744073709551616"] {
+        r.headers.set("X-RateLimit-Reset", value)?
+        assert reset_after(r).is_none()
+    }
+    r.headers.set("X-RateLimit-Reset", "1470173020")?
+    assert reset_after(r) == .Some(0)
+    r.headers.set("X-RateLimit-Reset", "9223372036.854775807")?
+    assert reset_after(r) == .Some(86400 * SECOND)
+}
+
+test "an absolute bucket reset alone never authorizes a 429 retry" {
+    let r = http.ClientResponse { status: 429, body: b"{}".to_vec() }
+    r.headers.set("Date", "Tue, 02 Aug 2016 21:23:41 GMT")?
+    r.headers.set("X-RateLimit-Reset", "1470173021.0000000001")?
+    let (answer, retry) = answer_of(r)
+    assert answer.reset_after == .Some(250 * MS + 1)
+    assert retry == .Some(0)
+}

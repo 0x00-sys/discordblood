@@ -238,7 +238,7 @@ priv fn Bot.wait_turn(b: Bot, route: str, user: str) -> bool needs { std.sys.Clo
 priv fn answer_of(r: http.ClientResponse) -> (Answer, Option<u64>) {
     let a = Answer {
         remaining: (try std.num.parse_u64(r.header("x-ratelimit-remaining") ?? "")).ok(),
-        reset_after: seconds(r.header("x-ratelimit-reset-after") ?? ""),
+        reset_after: reset_after(r),
     }
     if r.status != 429 { return (a, .None) }
     let parsed = (try r.json<Slowdown>()).ok()
