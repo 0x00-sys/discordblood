@@ -1,0 +1,163 @@
+namespace discordblood
+
+test "threads from messages share a route and let the parent determine the type" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 7 }
+        let path = "/api/v10/channels/7/messages"
+        http.ClientStubCtrl.on_post("$path/8/threads", 201, r#"{"id":"8","type":11,"parent_id":"7"}"#)
+        http.ClientStubCtrl.on_post("$path/9/threads", 201, r#"{"id":"9","type":11}"#)
+        let data = MessageThreadCreate { name: "Help", auto_archive_duration: .Some(60), rate_limit_per_user: .Some(0) }
+        let thread = b.create_thread_from_message(channel, Id { value: 8 }, data)?
+        assert thread.id.value == 8 && thread.parent_id == .Some(channel) && thread.kind == 11
+        let next = b.create_thread_from_message(channel, Id { value: 9 }, MessageThreadCreate { name: "More" })?
+        assert next.id.value == 9
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body == .Json { data: r#"{"name":"Help","auto_archive_duration":60,"rate_limit_per_user":0}"# }
+        assert seen[1].body == .Json { data: r#"{"name":"More"}"# }
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["POST /channels/7/messages/:id/threads"]
+    }
+}
+
+test "standalone threads send an explicit type and preserve false invitable" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 7 }
+        let path = "/api/v10/channels/7/threads"
+        http.ClientStubCtrl.on_post(path, 201, r#"{"id":"8","type":12,"thread_metadata":{"archived":false,"archive_timestamp":"2026-10-30T12:00:00Z","auto_archive_duration":1440,"invitable":false}}"#)
+        let data = ThreadCreate { name: "Staff", kind: 12, invitable: .Some(false), auto_archive_duration: .Some(1440) }
+        let thread = b.create_thread(channel, data)?
+        assert thread.kind == 12 && thread.thread_metadata is .Some(meta) && meta.invitable == .Some(false)
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(path, 201, r#"{"id":"9","type":11}"#)
+        assert b.create_thread(channel, ThreadCreate { name: "Chat", kind: 11 })?.kind == 11
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body == .Json { data: r#"{"name":"Staff","type":12,"invitable":false,"auto_archive_duration":1440}"# }
+        assert seen[1].body == .Json { data: r#"{"name":"Chat","type":11}"# }
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["POST /channels/7/threads"]
+    }
+}
+
+test "forum and media posts suppress mentions and return the thread and starter message" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let tag = Id { value: std.u64.MAX }
+        let message = ForumMessage { content: "@everyone", embeds: [Embed { title: "News" }] }
+        let post = ForumPostCreate { name: "Updates", message, applied_tags: [tag], rate_limit_per_user: .Some(10) }
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/threads", 201,
+            r#"{"id":"8","type":11,"applied_tags":["18446744073709551615"],"message":{"id":"8","channel_id":"8","content":"@everyone","embeds":[{"title":"News"}]}}"#)
+        let created = b.create_forum_post(Id { value: 7 }, post)?
+        assert created.thread.kind == 11 && created.thread.applied_tags == [tag]
+        assert created.message.channel_id == created.thread.id && created.message.embeds[0].title == "News"
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body == .Json { data: r#"{"name":"Updates","message":{"content":"@everyone","embeds":[{"title":"News"}],"allowed_mentions":{"parse":[],"replied_user":false}},"applied_tags":["18446744073709551615"],"rate_limit_per_user":10}"# }
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["POST /channels/7/threads"]
+    }
+}
+
+test "editing a thread distinguishes omitted fields from unarchiving and clearing tags" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on(.Patch, .Exact { path: "/api/v10/channels/8" }, 200, r#"{"id":"8","type":11,"applied_tags":[]}"#)
+        let edit = ThreadEdit { archived: .Some(false), locked: .Some(false), rate_limit_per_user: .Clear, flags: .Some(0), applied_tags: .Some([]) }
+        assert b.edit_thread(Id { value: 8 }, edit)?.applied_tags.is_empty()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body == .Json { data: r#"{"archived":false,"locked":false,"rate_limit_per_user":null,"flags":0,"applied_tags":[]}"# }
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["PATCH /channels/8"]
+    }
+}
+
+test "active guild threads include memberships only for threads the bot joined" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/7/threads/active", 200,
+            r#"{"threads":[{"id":"9","type":11},{"id":"8","type":12}],"members":[{"id":"8","user_id":"10","flags":0,"join_timestamp":"2026-10-30T12:00:00Z"}]}"#)
+        let active = b.active_guild_threads(Id { value: 7 })?
+        assert active.threads.len() == 2 && active.threads[0].id.value == 9
+        assert active.members.len() == 1 && active.members[0].id == active.threads[1].id
+        assert active.members[0].user_id.value == 10
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["GET /guilds/7/threads/active"]
+    }
+}
+
+test "public and private archives page by exact timestamp while joined archives page by thread ID" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 7 }
+        let path = "/api/v10/channels/7/threads/archived"
+        let joined = "/api/v10/channels/7/users/@me/threads/archived/private"
+        let cursor = "2026-10-30T12%3A34%3A56.123456%2B01%3A00"
+        let empty = r#"{"threads":[],"members":[],"has_more":false}"#
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path/public" }, 200,
+            r#"{"threads":[{"id":"9","type":11,"thread_metadata":{"archived":true,"archive_timestamp":"2026-10-30T12:34:56.123456+01:00","auto_archive_duration":60}}],"members":[],"has_more":true}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path/public?before=$cursor&limit=100" }, 200, empty)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path/private?before=$cursor" }, 200, empty)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$joined?limit=2" }, 200,
+            r#"{"threads":[{"id":"18446744073709551615","type":12}],"members":[{"id":"18446744073709551615","user_id":"10","flags":0,"join_timestamp":"2026-10-30T12:00:00Z"}],"has_more":true}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$joined?before=18446744073709551615" }, 200, empty)
+        let page = b.public_archived_threads(channel)?
+        assert page.has_more && page.threads.len() == 1
+        let .Some(meta) = page.threads[0].thread_metadata else { assert false; return }
+        assert meta.archived
+        assert !b.public_archived_threads(channel, meta.archive_timestamp, 100)?.has_more
+        assert b.private_archived_threads(channel, meta.archive_timestamp)?.threads.is_empty()
+        let mine = b.joined_private_archived_threads(channel, .None, 2)?
+        assert mine.has_more && mine.members[0].id == mine.threads[0].id
+        assert !b.joined_private_archived_threads(channel, .Some(mine.threads[0].id))?.has_more
+        let routes = b.limits.with { mut l => l.buckets.keys() }
+        assert routes.len() == 3 && routes.contains("GET /channels/7/threads/archived/public")
+        assert routes.contains("GET /channels/7/threads/archived/private")
+        assert routes.contains("GET /channels/7/users/@me/threads/archived/private")
+    }
+}
+
+test "invalid thread settings and archive limits fail before HTTP" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 7 }
+        assert (try b.create_thread(id, ThreadCreate { name: "", kind: 12 })).is_err()
+        assert (try b.create_thread(id, ThreadCreate { name: "Chat", kind: 0 })).is_err()
+        assert (try b.create_thread(id, ThreadCreate { name: "Chat", kind: 11, invitable: .Some(false) })).is_err()
+        let long_name = std.text.join(Vec.filled(101, "a"), "")
+        assert (try b.edit_thread(id, ThreadEdit { name: .Some(long_name) })).is_err()
+        let invalid = MessageThreadCreate { name: "Help", auto_archive_duration: .Some(120) }
+        assert (try b.create_thread_from_message(id, id, invalid)).is_err()
+        assert (try b.edit_thread(id, ThreadEdit { rate_limit_per_user: .Set(21601) })).is_err()
+        let tags = Vec.filled(6, id)
+        assert (try b.edit_thread(id, ThreadEdit { applied_tags: .Some(tags.clone()) })).is_err()
+        let post = ForumPostCreate { name: "Help", message: ForumMessage {} }
+        assert (try b.create_forum_post(id, post)).is_err()
+        post.message.embeds = Vec.filled(11, Embed { title: "Test" })
+        assert (try b.create_forum_post(id, post)).is_err()
+        post.message = ForumMessage { sticker_ids: Vec.filled(4, id) }
+        assert (try b.create_forum_post(id, post)).is_err()
+        post.message = ForumMessage { content: std.text.join(Vec.filled(2001, "a"), "") }
+        assert (try b.create_forum_post(id, post)).is_err()
+        post.message = ForumMessage { content: "Hello" }
+        post.applied_tags = tags
+        assert (try b.create_forum_post(id, post)).is_err()
+        assert (try b.public_archived_threads(id, "", 1)).is_err()
+        assert (try b.joined_private_archived_threads(id, .None, 101)).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "thread errors keep Discord bodies private and reject missing pagination data" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 7 }
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/threads", 403, r#"{"code":50013,"message":"secret"}"#)
+        http.ClientStubCtrl.on_get("/api/v10/channels/7/threads/archived/private", 200, r#"{"threads":[],"members":[],"secret":true}"#)
+        let data = ThreadCreate { name: "Help", kind: 11 }
+        assert (try b.create_thread(id, data)) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+        assert (try b.private_archived_threads(id)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+    }
+}

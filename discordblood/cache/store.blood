@@ -1,0 +1,69 @@
+namespace discordblood
+
+@derive(Copy, Eq, Hash)
+priv enum CacheKey { Message(Id) }
+
+priv struct Record {
+    shard: u64,
+    guild: Option<Id>,
+    channel: Option<Id>,
+    json: str,
+}
+
+priv struct Cache {
+    limit: u64,
+    entries: std.OrderedMap<CacheKey, Record> = std.OrderedMap.new(),
+}
+
+priv fn cache_put(mut c: Cache, key: CacheKey, move record: Record) {
+    if c.limit == 0 { return }
+    if c.entries.len() >= c.limit && !c.entries.contains(key) {
+        let oldest = c.entries.key_at(0) catch { _ => return }
+        let _ = c.entries.remove(oldest)
+    }
+    c.entries.insert(key, move record)
+}
+
+priv fn Cache.forget(mut c: Cache, matches: (Record) -> bool) {
+    let keys: Vec<CacheKey> = []
+    c.entries.for_each { key, item => if matches(item) { keys.push(key) } }
+    for key in keys { let _ = c.entries.remove(key) }
+}
+
+priv fn cached<T: std.Json>(b: Bot, key: CacheKey) -> Option<T> {
+    let record = b.cache.with { mut c => c.entries.get_cloned(key) }
+    let .Some(item) = move record else { return .None }
+    try std.json.decode<T>(item.json)
+}
+
+priv fn cache_event(b: Bot, e: Event) {
+    if b.options.cache_limit == 0 { return }
+    b.cache.with { mut c => update_cache(mut c, e) catch { _ => () } }
+}
+
+@derive(std.Json)
+priv struct Removed { id: Id, unavailable: bool = false }
+
+priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
+    match e.name {
+        "READY" => c.forget { item => item.shard == e.shard },
+        "GUILD_DELETE" => {
+            let g = std.json.decode<Removed>(e.json)?
+            if !g.unavailable { c.forget { item => item.guild == .Some(g.id) } }
+        },
+        "CHANNEL_DELETE" | "THREAD_DELETE" => {
+            let ch = std.json.decode<Removed>(e.json)?
+            c.forget { item => item.channel == .Some(ch.id) }
+        },
+        "MESSAGE_CREATE" | "MESSAGE_UPDATE" => cache_message(mut c, e)?,
+        "MESSAGE_DELETE" => {
+            let m = std.json.decode<MessageDelete>(e.json)?
+            let _ = c.entries.remove(.Message(m.id))
+        },
+        "MESSAGE_DELETE_BULK" => {
+            let m = std.json.decode<MessageDeleteBulk>(e.json)?
+            for id in m.ids { let _ = c.entries.remove(.Message(id)) }
+        },
+        _ => (),
+    }
+}

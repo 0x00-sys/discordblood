@@ -33,7 +33,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Polls
 - [x] File uploads
 - [x] Channels
-- [ ] Threads
+- [x] Threads
 - [x] Thread members
 - [x] Servers
 - [x] Members
@@ -41,9 +41,9 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Roles
 - [x] Invites
 - [x] Manage webhooks
-- [ ] Webhook messages
+- [x] Webhook messages
 - [x] Emojis
-- [ ] Stickers
+- [x] Stickers
 - [ ] Soundboard
 - [ ] Scheduled events
 - [ ] Stages
@@ -62,7 +62,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 
 ## Cache
 
-- [ ] Optional message cache, off by default, with a size limit and partial updates
+- [x] Optional message cache, off by default, with a size limit and partial updates
 - [ ] Servers, channels, threads and roles within the same cache limit
 - [ ] Users, members and member chunks within the same cache limit
 
