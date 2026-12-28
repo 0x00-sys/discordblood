@@ -162,3 +162,23 @@ test "webhook messages keep credentials out of unsafe requests and failures" {
         assert (try b.edit_webhook_message(id, token, id, MessageEdit {})) is .Err(Error { reason: "no answer from Discord" })
     }
 }
+
+test "webhooks enable components on send and explicit removal" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 20 }
+        let token = std.Redacted.new("fake.token")
+        let path = "/api/v10/webhooks/20/fake.token"
+        http.ClientStubCtrl.on(.Post, .Target { target: "$path?with_components=true" }, 204, "")
+        http.ClientStubCtrl.on(.Patch, .Target { target: "$path/messages/40?thread_id=30&with_components=true" }, 200,
+            r#"{"id":"40","channel_id":"30"}"#)
+        let row = ActionRow { components: .Buttons([Button { label: "Go", custom_id: "go" }]) }
+        assert b.execute_webhook(id, token, MessageSend { components: [row] })?.is_none()
+        let edit = MessageEdit { components: .Some([]) }
+        let _ = b.edit_webhook_message(id, token, Id { value: 40 }, edit, .Some(Id { value: 30 }))?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body is .Json { data } && data.contains(r#""custom_id":"go""#)
+        assert seen[1].body is .Json { data } && data.contains(r#""components":[]"#)
+    }
+}
