@@ -62,7 +62,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Decode new audit log entries
 - [ ] Decode application command permission changes
 - [ ] Decode entitlement changes
-- [ ] Decode subscription changes
+- [x] Decode subscription changes
 
 ### Models and permissions
 
