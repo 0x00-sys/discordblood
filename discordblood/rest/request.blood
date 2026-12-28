@@ -110,7 +110,7 @@ priv fn request_body(
             if route.is_empty() { let _ = b.quit.wait_timeout(delay) }
             continue
         }
-        if status >= 500 && method is .Get && retry {
+        if retry && retry_server_error(method, status, content_type) {
             let _ = b.quit.wait_timeout(tries * 500 * MS)
             continue
         }
