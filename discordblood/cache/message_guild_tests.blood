@@ -1,0 +1,119 @@
+namespace discordblood
+
+test "message events recover the server without changing the payload or merging the edit" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 4 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    cache_event(b, Event { shard: 1, name: "GUILD_CREATE", json: r#"{"id":3,"channels":[{"id":2,"type":0}]}"# })
+    let json = r#"{"id":1,"channel_id":2,"author":{"id":4},"member":{},"content":"hi","future":true}"#
+    let event = Event { shard: 1, name: "MESSAGE_CREATE", json: json.clone() }
+    cache_event(b, event)
+    let created = b.message_create(event)?.get()?
+    let author = created.member.get()?
+    assert created.guild_id == .Some(guild) && author.guild_id == .Some(guild)
+    assert author.user.get()?.id.value == 4
+    assert event.json == json && event.message_create()?.get()?.guild_id.is_none()
+    let cached = b.cached_message(created.id).get()?
+    assert cached.guild_id == .Some(guild) && cached.member.get()?.guild_id == .Some(guild)
+
+    event.name = "MESSAGE_UPDATE"
+    event.json = r#"{"id":1,"channel_id":2,"member":{"nick":"Ali"}}"#
+    cache_event(b, event)
+    let edit = b.message_update(event)?.get()?
+    assert edit.guild_id == .Some(guild) && edit.member.get()?.guild_id == .Some(guild)
+    assert edit.author.is_none() && edit.content.is_empty() && event.message_update()?.get()?.guild_id.is_none()
+    let updated = b.cached_message(created.id).get()?
+    let member = updated.member.get()?
+    assert updated.content == "hi" && member.guild_id == .Some(guild)
+    assert member.user.get()?.id.value == 4
+
+    event.name = "MESSAGE_DELETE"
+    event.json = r#"{"id":1,"channel_id":2}"#
+    cache_event(b, event)
+    assert b.cached_message(created.id).is_none() && event.message_delete()?.get()?.guild_id.is_none()
+    assert b.message_delete(event)?.get()?.guild_id == .Some(guild)
+    event.name = "MESSAGE_DELETE_BULK"
+    event.json = r#"{"ids":[1,4],"channel_id":2}"#
+    assert b.message_delete_bulk(event)?.get()?.guild_id == .Some(guild)
+}
+
+test "partial messages retain the thread server after eviction and link only missing member IDs" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":2,"type":11,"guild_id":3}"# })
+    let event = Event { shard: 0, name: "MESSAGE_UPDATE", json: r#"{
+        "id":1,"channel_id":2,"member":{"guild_id":7},
+        "interaction":{"id":5,"type":2,"name":"who","member":{}},
+        "resolved":{"members":{"6":{},"7":{"guild_id":8}}}
+    }"# }
+    let edit = b.message_update(event)?.get()?
+    assert edit.guild_id.get()?.value == 3 && edit.member.get()?.guild_id.get()?.value == 7
+    assert edit.interaction.get()?.member.get()?.guild_id == edit.guild_id
+    let resolved = edit.resolved.get()?
+    assert resolved.members.get("6")?.guild_id == edit.guild_id
+    assert resolved.members.get("7")?.guild_id.get()?.value == 8
+    cache_event(b, event)
+    assert b.cached_channel(edit.channel_id).is_none()
+    event.json = r#"{"id":1,"channel_id":2,"member":{}}"#
+    cache_event(b, event)
+    let cached = b.cached_message(edit.id).get()?
+    assert cached.guild_id == edit.guild_id && cached.member.get()?.guild_id == edit.guild_id
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":3}"# })
+    assert b.cached_message(edit.id).is_none()
+}
+
+test "explicit message server IDs win over channel state and survive partial updates" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 3 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "CHANNEL_CREATE", json: r#"{"id":2,"type":0,"guild_id":3}"# })
+    let event = Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":1,"channel_id":2,"guild_id":8,"member":{}}"# }
+    cache_event(b, event)
+    let created = b.message_create(event)?.get()?
+    assert created.guild_id.get()?.value == 8 && created.member.get()?.guild_id == created.guild_id
+    event.name = "MESSAGE_DELETE"
+    assert b.message_delete(event)?.get()?.guild_id == created.guild_id
+    event.name = "MESSAGE_UPDATE"
+    event.json = r#"{"id":1,"channel_id":2,"pinned":true}"#
+    cache_event(b, event)
+    assert b.cached_message(created.id).get()?.guild_id == created.guild_id
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":3}"# })
+    assert b.cached_message(created.id).get()?.pinned
+}
+
+test "message recovery stays on the event shard and ignores foreign edits" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 4 })
+    defer b.close()
+    cache_event(b, Event { shard: 1, name: "THREAD_CREATE", json: r#"{"id":2,"type":11,"guild_id":3}"# })
+    let event = Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":1,"channel_id":2,"member":{}}"# }
+    cache_event(b, event)
+    let created = b.message_create(event)?.get()?
+    assert created.guild_id.is_none() && created.member.get()?.guild_id.is_none()
+    assert b.cached_message(created.id).get()?.guild_id.is_none()
+    event.name = "MESSAGE_DELETE"
+    assert b.message_delete(event)?.get()?.guild_id.is_none()
+    event.shard = 1
+    event.name = "MESSAGE_UPDATE"
+    event.json = r#"{"id":1,"channel_id":2,"content":"other shard"}"#
+    cache_event(b, event)
+    let cached = b.cached_message(created.id).get()?
+    assert cached.guild_id.is_none() && cached.content.is_empty()
+}
+
+test "disabled cache, unknown channels and DMs leave server IDs absent" {
+    for limit in [0u64, 3] {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: limit })
+        defer b.close()
+        let event = Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{"id":1,"channel_id":2}"# }
+        assert b.message_create(event)?.get()?.guild_id.is_none()
+        let channel = if limit == 0 { r#"{"id":2,"type":0,"guild_id":3}"# } else { r#"{"id":2,"type":1}"# }
+        cache_event(b, Event { shard: 0, name: "CHANNEL_CREATE", json: channel })
+        cache_event(b, event)
+        assert b.message_create(event)?.get()?.guild_id.is_none()
+        if limit == 0 { assert b.cached_message(Id { value: 1 }).is_none() }
+        else { assert b.cached_message(Id { value: 1 }).get()?.guild_id.is_none() }
+        event.json = "invalid"
+        assert b.message_update(event)?.is_none() && b.message_delete(event)?.is_none()
+        assert (try b.message_create(event)) is .Err(Error { reason: "unreadable event payload" })
+        assert event.json == "invalid"
+    }
+}

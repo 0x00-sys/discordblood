@@ -20,9 +20,10 @@ priv fn discovery_response(packet: [u8], ssrc: u32) -> Option<std.sys.SocketAddr
     .Some(std.sys.SocketAddr.from_ip(ip, port))
 }
 
-/// Waits up to five seconds on a socket connected with std.sys.dial_udp. It stays open and nonblocking.
+/// Waits up to five seconds on a connected UDP socket. It stays open and nonblocking. Setup cancellation returns ECANCELED.
 pub fn discover_voice_address(socket: std.os.Fd, ssrc: u32, timeout_ns: u64) -> std.sys.SocketAddr
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    if std.tasks.scope_cancelled() { fail std.sys.io_of(std.os.ECANCELED, "") }
     let deadline = std.sys.Clock.now().saturating_add(std.num.min(timeout_ns, 5 * SECOND))
     std.sys.Net.set_nonblocking(socket, true)?
     let poller = std.sys.Poll.open()?
@@ -34,12 +35,15 @@ pub fn discover_voice_address(socket: std.os.Fd, ssrc: u32, timeout_ns: u64) -> 
     loop {
         let left = deadline.saturating_sub(std.sys.Clock.now())
         if left == 0 { fail std.sys.io(.TimedOut, "") }
-        if std.sys.Poll.wait(mut poller, mut events, .Some(left))? == 0 { continue }
+        let count = std.sys.Poll.wait(mut poller, mut events, .Some(left))?
+        if std.tasks.scope_cancelled() { fail std.sys.io_of(std.os.ECANCELED, "") }
+        if count == 0 { continue }
         let _ = std.sys.Net.recv_from(socket, mut reply, 74) catch {
             std.sys.IoError { kind: .WouldBlock, .. } => continue,
             e => fail e,
         }
         let .Some(addr) = discovery_response(reply, ssrc) else { fail std.sys.io(.Invalid, "") }
+        if std.tasks.scope_cancelled() { fail std.sys.io_of(std.os.ECANCELED, "") }
         return addr
     }
 }

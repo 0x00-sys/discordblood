@@ -29,7 +29,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Reject dispatches before READY on a fresh login but allow replay on resume
 - [x] Reconnect after one missed heartbeat ACK even when dispatches continue while reads are active
 - [x] Count presence updates from completed writes
-- [ ] Share one send limit across gateway commands and reserve room for heartbeats
+- [x] Share one send limit across gateway commands and reserve room for heartbeats
 - [ ] Report shard connections and disconnects to handlers, including terminal close codes
 - [x] Expose the sequence number of each dispatch
 - [x] Register and remove handlers during dispatch
@@ -69,7 +69,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 - [x] Fill in server IDs on nested channels, threads and members in server events
 - [x] Link message members to their authors and server
-- [ ] Recover missing server IDs on message events from cached channels
+- [x] Recover missing server IDs on message events from cached channels
 - [x] Read reply targets and forwarded message snapshots
 - [x] Read message interaction metadata and resolved command targets
 - [x] Preserve string and integer nonces on incoming messages
@@ -220,7 +220,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Discover the Gateway URL without a bot token
 - [x] Send raw request bodies with an explicit content type
 - [x] Expose HTTP status, Discord code and retry delay as typed error fields
-- [ ] Cancel individual requests during rate limit waits, retries and HTTP calls
+- [x] Cancel individual requests during rate limit waits, retries and HTTP calls
 - [x] Set response size limits per request and report oversized replies separately
 - [x] Set retry limits per request and allow callers to opt out of 429 retries
 - [x] Retry transient server errors on PUT, DELETE and JSON PATCH. Never replay POST or multipart edits on 5xx
@@ -285,7 +285,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Deliver speaking flags and speaker IDs to handlers without delaying disconnects
 - [x] Apply voice server updates in order after joining. Disconnect on a null endpoint and wait for its replacement
 - [x] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
-- [ ] Cancel in-flight handshakes and UDP discovery on close
+- [x] Cancel in-flight handshakes and UDP discovery on close
 - [ ] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
 - [ ] Apply the voice message size limit during resume and back off after repeated oversized messages
 - [x] Send UDP keepalives and recover from write failures only if the socket is still current
