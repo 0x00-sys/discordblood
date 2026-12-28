@@ -71,9 +71,9 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Decode entitlement changes
 - [x] Decode subscription changes
 
-### Remaining typed events from the fork
+### Typed gateway events from the fork
 
-- [ ] Decode voice states on server creation and updates, including nested member server IDs, without requiring the cache
+- [x] Decode voice states on server creation and updates, including nested member server IDs, without requiring the cache
 - [ ] Decode voice server changes with a redacted token, voice channel effects, status and start time
 - [x] Decode reaction additions and removals, including bulk and emoji removals, and poll votes
 - [ ] Decode thread list syncs, member updates and membership changes
@@ -334,6 +334,10 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 
 ## Before 0.1.0
 
+- [ ] Exercise typed user, channel, thread, member and role changes through fake dispatches
+- [ ] Run a bot against a local gateway and HTTP server through ordered updates, permissions, interaction replies, uploads, rate limits and deletion
+- [ ] Check the README from a fresh clone and run all tests, isolated stress and three benchmark passes per mode and workload
+- [ ] Verify the final build against fake Discord, including REST stubs, gateway faults, concurrent handlers and voice peers
 - [ ] A run against the real Discord with a test bot
 - [x] Examples for commands, components and moderation
 - [x] New benchmarks with typed events and the cache

@@ -125,6 +125,7 @@ Each [typed event](discordblood/events/dispatch.blood) checks the name before de
 | Event method | What to expect |
 |---|---|
 | `event.channel_pins_update()?` | The channel ID and latest pin time. The time can be absent, and DMs have no server ID. |
+| `guild_create()` and `voice_state_update()` | Read `guild.voice_states` at startup and handle moves and disconnects even with caching off. |
 
 The [models](discordblood/model) include `User`, `Member`, `Role`, `Guild` (server), `Channel` and `Message`. Numeric kinds keep unknown values.
 

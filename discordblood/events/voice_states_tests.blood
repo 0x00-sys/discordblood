@@ -1,0 +1,67 @@
+namespace discordblood
+
+test "queued voice states and their members keep the server ID with or without caching" {
+    provide { std.sys.Clock.Test } {
+        for options in [
+            Options { intents: 0 },
+            Options { intents: 0, cache_limit: 3 },
+            Options { intents: 0, cache_limit: 1, cache_types: .Some([.Guild]) },
+        ] {
+            let b = Bot.new("test", options)
+            defer b.close()
+            let s = started()
+            let create = r#"{"id":"3","voice_states":[
+                {"user_id":"7","channel_id":"4","member":{"user":{"id":"7","username":"Pat"}},"future":1},
+                {"user_id":"8","channel_id":"4"}]}"#
+            let update = r#"{"guild_id":"3","user_id":"7","channel_id":"5","member":{"nick":"Sam"},"self_mute":true,"future":2}"#
+            assert queue_frame(b, mut s, "{\"op\":0,\"s\":2,\"t\":\"GUILD_CREATE\",\"d\":$create}").is_none()
+            assert queue_frame(b, mut s, "{\"op\":0,\"s\":3,\"t\":\"VOICE_STATE_UPDATE\",\"d\":$update}").is_none()
+            let q = b.events.view_linear()
+            let .Ok(created) = q[0].try_recv() else { assert false; return }
+            let .Ok(moved) = q[0].try_recv() else { assert false; return }
+            let .Some(guild) = created.guild_create()? else { assert false; return }
+            assert guild.id.value == 3 && guild.voice_states.len() == 2 && created.json == create
+            let first = guild.voice_states[0]
+            assert first.guild_id == .Some(guild.id) && first.channel_id == .Some(Id { value: 4 })
+            assert first.member is .Some(member) && member.guild_id == .Some(guild.id)
+            assert first.member is .Some(member) && member.user is .Some(user) && user.username == "Pat"
+            assert guild.voice_states[1].guild_id == .Some(guild.id) && guild.voice_states[1].member.is_none()
+            let .Some(state) = moved.voice_state_update()? else { assert false; return }
+            assert state.guild_id == .Some(guild.id) && state.user_id == first.user_id && moved.json == update
+            assert state.channel_id == .Some(Id { value: 5 }) && state.self_mute
+            assert state.member is .Some(member) && member.guild_id == .Some(guild.id) && member.nick == .Some("Sam")
+            if options.cache_limit > 0 { assert b.cached_guild(guild.id).get()?.voice_states.is_empty() }
+            if options.cache_limit > 0 && options.cache_types.is_none() {
+                assert moved.previous_voice_state().get()?.channel_id == first.channel_id
+                assert b.cached_voice_state(guild.id, first.user_id).get()?.channel_id == state.channel_id
+            } else {
+                assert moved.previous_voice_state().is_none() && b.cached_voice_state(guild.id, first.user_id).is_none()
+            }
+        }
+    }
+}
+
+test "voice updates allow disconnects and missing server or member data" {
+    let e = Event { shard: 0, name: "VOICE_STATE_UPDATE", json: r#"{"guild_id":"3","user_id":"7","channel_id":null}"# }
+    let .Some(left) = e.voice_state_update()? else { assert false; return }
+    assert left.channel_id.is_none() && left.member.is_none() && left.user_id.value == 7
+    e.json = r#"{"user_id":"7","channel_id":"5","member":{"nick":"Sam"}}"#
+    assert e.voice_state_update()? is .Some(state) && state.guild_id.is_none() && state.member.get()?.guild_id.is_none()
+}
+
+test "voice decoders skip unrelated events and preserve malformed payloads" {
+    let e = Event { shard: 1, name: "VOICE_SERVER_UPDATE", json: "not JSON" }
+    assert e.voice_state_update()?.is_none() && e.guild_create()?.is_none()
+    e.name = "VOICE_STATE_UPDATE"
+    assert (try e.voice_state_update()) is .Err(Error { reason: "unreadable event payload" })
+    assert e.json == "not JSON"
+    for bad in [r#"{"channel_id":"4"}"#, r#"{"user_id":"7","channel_id":"bad"}"#] {
+        let update = Event { shard: 1, name: "VOICE_STATE_UPDATE", json: bad.clone() }
+        assert (try update.voice_state_update()) is .Err(Error { reason: "unreadable event payload" })
+        assert update.json == bad
+        let json = "{\"id\":3,\"voice_states\":[$bad]}"
+        let create = Event { shard: 1, name: "GUILD_CREATE", json: json.clone() }
+        assert (try create.guild_create()) is .Err(Error { reason: "unreadable event payload" })
+        assert create.json == json
+    }
+}
