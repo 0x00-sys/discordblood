@@ -29,7 +29,7 @@ test "a relative reset wins even at zero and a bad one falls back to the epoch" 
     }
 }
 
-test "an absolute reset needs a valid server date" {
+test "a reset without a usable server date needs a local clock" {
     let r = http.ClientResponse { status: 200 }
     r.headers.set("X-RateLimit-Reset", "1470173023")?
     assert reset_after(r).is_none()
@@ -59,4 +59,28 @@ test "an absolute bucket reset alone never authorizes a 429 retry" {
     let (answer, retry) = answer_of(r)
     assert answer.reset_after == .Some(250 * MS + 1)
     assert retry == .Some(0)
+}
+
+test "an exhausted route falls back to the local clock if Date is unavailable" {
+    let wall = std.time.Timestamp { ns: 1470173021000000000 }
+    for date in ["", "invalid"] {
+        let r = http.ClientResponse { status: 200 }
+        if !date.is_empty() { r.headers.set("Date", date)? }
+        r.headers.set("X-RateLimit-Reset", "1470173023.5")?
+        r.headers.set("X-RateLimit-Remaining", "0")?
+        let (answer, _) = answer_of(r, .Some(wall))
+        let l = Limits.new()
+        assert l.take("route", 0) == .Go
+        l.finish("route", 0, answer)
+        assert l.take("route", 0) == .Wait(2500 * MS)
+        assert l.take("route", 2500 * MS) == .Go
+        r.headers.set("X-RateLimit-Reset", "1470173020")?
+        let (past, _) = answer_of(r, .Some(wall))
+        l.finish("route", 2500 * MS, past)
+        assert l.take("route", 2500 * MS) == .Go
+        r.status = 429
+        r.headers.set("X-RateLimit-Reset", "9223372036")?
+        let (slow, retry) = answer_of(r, .Some(wall))
+        assert slow.reset_after == .Some(86400 * SECOND) && retry == .Some(0)
+    }
 }
