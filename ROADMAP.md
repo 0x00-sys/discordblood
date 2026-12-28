@@ -81,7 +81,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Decode rich presence activities with timestamps, assets and application IDs
 - [x] Build avatar URLs with server, user and default avatar fallbacks
 - [ ] Resolve mentions in message text without revealing hidden channels
-- [ ] Use the highest colored role, preferring the older role on ties
+- [x] Use the highest colored role, preferring the older role on ties
 - [ ] Calculate member and message author permissions from one consistent cache snapshot
 - [ ] Distinguish the bot's denied access from unknown permissions for others in hidden channels
 
