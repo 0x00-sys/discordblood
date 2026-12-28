@@ -1,0 +1,48 @@
+namespace discordblood
+
+test "channel and thread changes use the same queue as their messages" {
+    for name in ["CHANNEL_UPDATE", "THREAD_DELETE", "THREAD_MEMBER_UPDATE", "THREAD_MEMBERS_UPDATE"] {
+        assert event_queue(Event { shard: 2, name: name.clone(), json: r#"{"id":"7"}"# }, 4) == 3
+    }
+    for name in ["MESSAGE_CREATE", "MESSAGE_UPDATE", "TYPING_START", "FUTURE"] {
+        assert event_queue(Event { shard: 2, name: name.clone(), json: r#"{"channel_id":7,"id":"9"}"# }, 4) == 3
+    }
+    for json in ["null", "{}", r#"{"channel_id":null}"#, r#"{"channel_id":{}}"#] {
+        assert event_queue(Event { shard: 6, name: "NEW", json: json.clone() }, 4) == 2
+    }
+}
+
+test "ordered queues split the exact bound without unbounded channels" {
+    let b = Bot.new("test", Options { intents: 0, workers: 4, queue: 2, ordered: true })
+    defer b.close()
+    assert b.events.len_linear() == 2
+    for q in b.events.view_linear() {
+        assert q.try_send(Event { shard: 0, name: "ONE", json: "{}" }).is_ok()
+        assert q.try_send(Event { shard: 0, name: "TWO", json: "{}" }) is .Err(.Full { .. })
+    }
+}
+
+test "ordered batch workers drain each channel in order through a gateway failure" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v10/gateway/bot", 200, r#"{"url":"invalid"}"#)
+        let b = Bot.new("test", Options { intents: 0, workers: 2, queue: 81, ordered: true })
+        defer b.close()
+        for i in 0..81 {
+            let e = Event { shard: 0, name: "MESSAGE_CREATE", json: "{\"channel_id\":${i % 2},\"n\":$i}" }
+            let index = event_queue(e, b.events.len_linear())
+            assert b.events.view_linear()[index].try_send(move e).is_ok()
+        }
+        let seen: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+        let result = try b.run_batches { batch =>
+            seen.with { mut items => for e in batch { items.push(e.json.clone()) } }
+        }
+        assert result.is_err()
+        let positions: Vec<u64> = [0, 1]
+        for json in std.sync.Mutex.into_inner(move seen) {
+            let .Some(id) = std.json.decode<EventChannel>(json)?.channel_id else { assert false; return }
+            assert json == "{\"channel_id\":$id,\"n\":${positions[id.value]}}"
+            positions[id.value] += 2
+        }
+        assert positions == [82, 81]
+    }
+}

@@ -56,6 +56,8 @@ bot.run_batches { events =>
 }?
 ```
 
+Set `Options.ordered` to handle events for each channel in arrival order in either mode. This divides the queue among workers, so a busy channel can slow its shard. Events without a channel stay together by shard. If there are fewer queue slots than workers, each slot gets one worker.
+
 `Bot.run` and `Bot.run_batches` use `std.sys.Stdio` to print the shard ID and reason to stderr before each Gateway retry. Stopping the bot is quiet. If reconnecting cannot help, both methods return an error.
 
 Combine [gateway intents](discordblood/gateway/intents.blood) with `|` in `Options.intents`. The ping bot uses `discordblood.INTENT_GUILD_MESSAGES | discordblood.INTENT_MESSAGE_CONTENT`. Enable Message Content in the Discord Developer Portal first.
