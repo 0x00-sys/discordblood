@@ -1,0 +1,63 @@
+namespace discordblood
+
+test "autocomplete finds focused input inside a subcommand group" {
+    let event = Event { shard: 0, name: "INTERACTION_CREATE", json: r#"{
+        "id":"1","application_id":"2","type":4,"token":"fake",
+        "data":{"id":"3","type":1,"name":"manage","options":[
+            {"type":2,"name":"roles","options":[
+                {"type":1,"name":"add","options":[
+                    {"type":5,"name":"notify","value":false},
+                    {"type":3,"name":"name","value":"mo","focused":true}
+                ]}
+            ]}
+        ]}
+    }"# }
+    let i = event.interaction_create()?.get()?
+    let .Some(c) = i.command else { assert false; return }
+    assert c.option("name").is_none()
+    let .Some(group) = c.option("roles") else { assert false; return }
+    assert group.value()? is .Group
+    let .Some(sub) = group.option("add") else { assert false; return }
+    assert sub.value()? is .Subcommand && sub.option("missing").is_none()
+    let .Some(notify) = sub.option("notify") else { assert false; return }
+    assert notify.value()? is .Boolean(false) && !notify.focused
+    let .Some(focused) = c.focused_option() else { assert false; return }
+    assert focused.name == "name" && focused.value()? is .String("mo")
+}
+
+test "interaction option values distinguish numbers and every ID kind without rounding" {
+    let c = std.json.decode<InteractionCommand>(r#"{
+        "id":"1","type":999,"name":"test","options":[
+            {"type":4,"name":"count","value":-9007199254740991},
+            {"type":6,"name":"user","value":"18446744073709551615"},
+            {"type":7,"name":"channel","value":"2"},
+            {"type":8,"name":"role","value":"3"},
+            {"type":9,"name":"mention","value":"4"},
+            {"type":10,"name":"ratio","value":1.25},
+            {"type":11,"name":"file","value":"5"},
+            {"type":500,"name":"unknown","value":{"future":true}}
+        ]
+    }"#)?
+    assert c.kind == 999 && c.focused_option().is_none()
+    assert c.options[0].value()? is .Integer(n) && n == -9007199254740991
+    assert c.options[1].value()? is .User(user) && user.value == std.u64.MAX
+    assert c.options[2].value()? is .Channel(channel) && channel.value == 2
+    assert c.options[3].value()? is .Role(role) && role.value == 3
+    assert c.options[4].value()? is .Mentionable(mention) && mention.value == 4
+    assert c.options[5].value()? is .Number(ratio) && ratio == 1.25
+    assert c.options[6].value()? is .Attachment(file) && file.value == 5
+    assert c.options[7].value()? is .Unknown && c.options[7].kind == 500
+    assert c.options[7].raw_value == r#"{"future":true}"#
+}
+
+test "missing and mistyped interaction option values return safe errors" {
+    for json in [
+        r#"{"type":3,"name":"text"}"#,
+        r#"{"type":4,"name":"count","value":1.5}"#,
+        r#"{"type":5,"name":"flag","value":"false"}"#,
+        r#"{"type":6,"name":"user","value":"fake-secret"}"#,
+    ] {
+        let o = std.json.decode<InteractionOption>(json)?
+        assert (try o.value()) is .Err(Error { reason: "unreadable interaction option" })
+    }
+}
