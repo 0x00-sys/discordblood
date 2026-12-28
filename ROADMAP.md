@@ -18,7 +18,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Register slash commands, user commands and message commands
 - [x] Read interactions and their options
 - [x] Reply, defer, edit and follow up
-- [ ] Autocomplete
+- [x] Autocomplete
 - [ ] Buttons and select menus
 - [ ] Modals
 - [ ] Components v2

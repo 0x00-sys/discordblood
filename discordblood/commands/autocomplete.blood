@@ -1,0 +1,41 @@
+namespace discordblood
+
+/// Suggest up to 25 choices for the focused option. Pass [] for no matches.
+pub fn Bot.autocomplete(b: Bot, i: Interaction, choices: Vec<CommandChoice>) needs { Io } fails { Error } {
+    let data = autocomplete_data(i, choices)?
+    let _ = interaction_callback(b, i.id, i.token.expose(), 8, data)?
+}
+
+priv fn autocomplete_data(i: Interaction, choices: Vec<CommandChoice>) -> str fails { Error } {
+    if i.kind != 4 { fail Error { reason: "expected an autocomplete interaction" } }
+    let .Some(command) = i.command else { fail Error { reason: "missing autocomplete command" } }
+    let .Some(option) = command.focused_option() else { fail Error { reason: "missing focused option" } }
+    let kind = option.kind
+    if command.kind != COMMAND_SLASH || (kind != OPTION_STRING && kind != OPTION_INTEGER && kind != OPTION_NUMBER) {
+        fail Error { reason: "autocomplete needs a string, integer or number option on a slash command" }
+    }
+    if choices.len() > 25 { fail Error { reason: "autocomplete accepts at most 25 choices" } }
+    for choice in choices {
+        check_choice_name(choice.name)?
+        if choice.name_localizations is .Some(names) {
+            for name in names.values_view() { check_choice_name(name)? }
+        }
+        let valid = match choice.value {
+            .Text(s) => kind == OPTION_STRING && std.text.char_count(s) <= 100,
+            .Integer(n) => {
+                let limit: i64 = if kind == OPTION_NUMBER { 1 << 53 } else { (1 << 53) - 1 }
+                kind != OPTION_STRING && n >= -limit && n <= limit
+            },
+            .Number(n) => kind == OPTION_NUMBER && n >= -9007199254740992.0 && n <= 9007199254740992.0,
+            .Unknown(_) => false,
+        }
+        if !valid { fail Error { reason: "invalid choice value for the focused option" } }
+    }
+    "{\"choices\":${std.json.encode(choices)}}"
+}
+
+priv fn check_choice_name(name: str) fails { Error } {
+    if name.is_empty() || std.text.char_count(name) > 100 {
+        fail Error { reason: "choice names must have 1 to 100 characters" }
+    }
+}
