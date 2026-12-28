@@ -142,6 +142,8 @@ Voice signaling and recovery have been tested with local peers and test backends
 
 Enable the Guild Voice States intent. After `bot.request_voice_join`, call [`bot.complete_voice_join`](discordblood/voice/secure_join.blood) on both voice updates. It returns `None` until the matching state and server are available.
 
+Keep the `issuance` field on credentials from the bot. `VoiceSetup.connect` and DAVE setup use it to reject stale connections even when Discord reuses credentials. A standalone `VoiceGateway.connect` starts with raw credentials and cannot distinguish identical joins.
+
 For a send-only bot, omit the receive queue. Set `self_deaf: true` in the `VoiceJoinRequest` you pass to `bot.request_voice_join`. Use `discordblood.VoiceOpusQueues.new(true)` to create only the send queue. With these queues, `VoiceOpusReceiver.read` returns `.Closed` without reading a UDP packet.
 
 Your app must supply a DAVE implementation for key exchange and frame encryption. It must also supply a verified AEAD backend that supports XChaCha20-Poly1305 for RTP packets. `VoiceTransportSession` prefers `aead_aes256_gcm_rtpsize` when both the voice server and your backend support it. Otherwise it selects `aead_xchacha20_poly1305_rtpsize` if offered.
