@@ -1,0 +1,12 @@
+namespace discordblood
+
+/// Fetches the public Gateway URL without sending the bot token.
+pub fn Bot.gateway_url(b: Bot) -> str needs { Io } fails { Error } {
+    let reply = b.request(.Get, "/gateway", "", "")?
+    let url = reply.decode<Gateway>()?.url
+    let invalid = Error { reason: "invalid Discord gateway URL", status: .Some(reply.status) }
+    let parsed = std.url.parse_view(url) catch { _ => fail invalid }
+    if parsed.host.is_empty() || parsed.fragment.is_some() || !is_gateway(url) { fail invalid }
+    if !url.ends_with("/") && parsed.query.is_none() { url.push("/") }
+    url
+}
