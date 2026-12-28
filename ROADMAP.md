@@ -24,7 +24,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Cancel gateway connection setup when the bot stops
 - [x] Set the initial presence in Identify
 - [x] Set the large server threshold in Identify
-- [ ] Pace Identify writes per token and bucket from the end of each write
+- [x] Pace Identify writes per token and bucket from the end of each write
 - [x] Time out silent connections waiting for READY or RESUMED, allowing long replays
 - [x] Reject dispatches before READY on a fresh login but allow replay on resume
 - [x] Reconnect after one missed heartbeat ACK even when dispatches continue while reads are active
