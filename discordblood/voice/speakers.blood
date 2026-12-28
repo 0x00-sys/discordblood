@@ -2,6 +2,8 @@ namespace discordblood
 
 pub struct VoiceSpeakers {
     streams: Map<u32, Id> = Map.new(),
+    participants: Set<Id> = Set.new(),
+    local_ssrc: u32 = 0,
 }
 
 @derive(Copy, std.Json)
@@ -10,7 +12,7 @@ priv struct VoiceDisconnect { user_id: Id }
 pub fn VoiceSpeakers.new() -> VoiceSpeakers { VoiceSpeakers {} }
 
 /// Reset on a fresh voice session. A resume keeps the same streams.
-pub fn VoiceSpeakers.reset(mut s: VoiceSpeakers) { s.streams = Map.new() }
+pub fn VoiceSpeakers.reset(mut s: VoiceSpeakers) { s = VoiceSpeakers.new() }
 
 pub fn VoiceSpeakers.lookup(s: VoiceSpeakers, ssrc: u32) -> Option<Id> { s.streams.lookup(ssrc) }
 
@@ -20,15 +22,24 @@ pub fn VoiceSpeakers.receive(mut s: VoiceSpeakers, text: str) fails { Error } {
 
 /// Use instead of receive to pass speaking updates to a worker after updating the stream map.
 pub fn VoiceSpeakers.receive_event(mut s: VoiceSpeakers, text: str) -> Option<VoiceSpeakingUpdate> fails { Error } {
-    let frame = std.json.decode<VoiceFrame>(text) catch {
+    let (update, _) = update_voice_streams(mut s, speaker_frame(text)?)?
+    update
+}
+
+priv fn speaker_frame(text: str) -> VoiceFrame fails { Error } {
+    std.json.decode<VoiceFrame>(text) catch {
         std.json.Bad { .. } => fail Error { reason: "unreadable voice frame" }
     }
+}
+
+priv fn update_voice_streams(mut s: VoiceSpeakers, frame: VoiceFrame)
+    -> (Option<VoiceSpeakingUpdate>, Option<Id>) fails { Error } {
     match frame.op {
         5 => {
             let update = decode_speaking_update(frame.d)?
             // Stopping speech does not release the stream.
             s.streams.insert(update.ssrc, update.user_id)
-            return .Some(update)
+            return (.Some(update), .None)
         },
         13 => {
             let left = std.json.decode<VoiceDisconnect>(frame.d) catch {
@@ -36,8 +47,9 @@ pub fn VoiceSpeakers.receive_event(mut s: VoiceSpeakers, text: str) -> Option<Vo
             }
             if left.user_id.value == 0 { fail Error { reason: "invalid voice user" } }
             s.streams.retain { _, user => user != left.user_id }
+            return (.None, .Some(left.user_id))
         },
         _ => (),
     }
-    .None
+    (.None, .None)
 }
