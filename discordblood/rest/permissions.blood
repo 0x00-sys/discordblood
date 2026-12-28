@@ -1,0 +1,19 @@
+namespace discordblood
+
+@derive(std.Json)
+priv struct GuildPermissions { permissions: str }
+
+priv fn Bot.guild_permissions(b: Bot, route: str, target: Id) -> str needs { Io } fails { Error } {
+    let result = b.request(.Get, "$route/$target", "GET $route/:target", "")?.decode<GuildPermissions>()?
+    check_role_permissions(result.permissions) catch { _ => fail Error { reason: "invalid guild permissions" } }
+    result.permissions
+}
+
+pub fn Bot.guild_member_permissions(b: Bot, guild: Id, user: Id) -> str needs { Io } fails { Error } {
+    b.guild_permissions("/guilds/$guild/permissions/member", user)?
+}
+
+/// Includes the permissions of @everyone.
+pub fn Bot.guild_role_permissions(b: Bot, guild: Id, role: Id) -> str needs { Io } fails { Error } {
+    b.guild_permissions("/guilds/$guild/permissions/role", role)?
+}
