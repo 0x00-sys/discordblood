@@ -139,6 +139,7 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
             let m = std.json.decode<MessageDeleteBulk>(e.json)?
             for id in m.ids { cache_remove(mut c, .Message(id)) }
         },
+        "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_REMOVE" => cache_vote(mut c, e)?,
         _ => (),
     }
 }
