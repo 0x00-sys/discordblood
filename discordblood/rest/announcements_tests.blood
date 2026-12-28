@@ -30,3 +30,39 @@ test "following an announcement channel rejects incomplete replies and preserves
         assert denied.status == .Some(403) && denied.code == .Some(50013)
     }
 }
+
+test "crossposting returns the published message and shares a route within the channel" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 7 }
+        let path = "/api/v10/channels/7/messages"
+        http.ClientStubCtrl.on_post("$path/8/crosspost", 200, r#"{"id":"8","channel_id":"7","content":"News","flags":1}"#)
+        http.ClientStubCtrl.on_post("$path/9/crosspost", 200, r#"{"id":"9","channel_id":"7"}"#)
+        let published = b.crosspost_message(channel, Id { value: 8 })?
+        assert published.id.value == 8 && published.channel_id == channel
+        assert published.content == "News" && published.flags == 1
+        let next = b.crosspost_message(channel, Id { value: 9 })?
+        assert next.id.value == 9
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        for request in seen {
+            assert request.body == .Empty && request.headers.get("authorization") == .Some("Bot test")
+        }
+        assert b.limits.with({ mut l => l.buckets.keys() }) == ["POST /channels/7/messages/:id/crosspost"]
+    }
+}
+
+test "crossposting rejects incomplete messages and preserves permission errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 7 }
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/messages/8/crosspost", 200, r#"{"id":"8"}"#)
+        let bad = try b.crosspost_message(channel, Id { value: 8 })
+        assert bad is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/messages/9/crosspost", 403, r#"{"code":50013}"#)
+        let .Err(denied) = try b.crosspost_message(channel, Id { value: 9 }) else { assert false; return }
+        assert denied.status == .Some(403) && denied.code == .Some(50013)
+    }
+}

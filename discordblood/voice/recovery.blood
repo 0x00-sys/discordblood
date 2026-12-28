@@ -1,0 +1,92 @@
+namespace discordblood
+
+@derive(Copy, Eq, Show)
+pub enum VoiceRecovery {
+    Stop,
+    WaitForMove { deadline: u64 },
+    Rejoin,
+    Resume,
+}
+
+priv struct VoiceRecoveryState {
+    guild: Id,
+    user: Id,
+    token: std.Redacted<str>,
+    code: Option<u16> = .None,
+    action: Option<VoiceRecovery> = .None,
+    shard: Option<u64> = .None,
+    state: Option<VoiceState> = .None,
+    server: Option<VoiceServer> = .None,
+}
+
+priv fn voice_close_error(r: VoiceRecoveryState) -> Error {
+    let .Some(code) = r.code else { return Error { reason: "voice gateway closed" } }
+    Error { reason: "voice gateway closed with code $code", code: .Some(code.to_u32()) }
+}
+
+priv fn voice_closed(mut r: VoiceRecoveryState, code: Option<u16>, now: u64) -> Error {
+    r.code = code
+    r.action = match code {
+        .Some(4014) => .Some(.WaitForMove { deadline: now.saturating_add(5 * SECOND) }),
+        .Some(4006) | .Some(4009) => .Some(.Rejoin),
+        .None | .Some(1001) | .Some(1011) | .Some(1012) | .Some(1013) | .Some(4015) => .Some(.Resume),
+        _ => .Some(.Stop),
+    }
+    voice_close_error(r)
+}
+
+priv fn voice_decision(r: VoiceRecoveryState, now: u64) -> Option<VoiceRecovery> {
+    if r.action is .Some(.WaitForMove { deadline }) && now >= deadline { return .Some(.Stop) }
+    r.action
+}
+
+/// None until a WebSocket close. WaitForMove gives a deadline in monotonic nanoseconds.
+pub fn VoiceGateway.recovery(g: VoiceGateway) -> Option<VoiceRecovery> needs { std.sys.Clock } {
+    voice_decision(g.recovery, std.sys.Clock.now())
+}
+
+/// While waiting, pass the bot's latest voice state and the new server update in either order. Identify once with the result.
+pub fn VoiceGateway.move_update(mut g: VoiceGateway, e: Event) -> Option<VoiceCredentials> needs { std.sys.Clock } {
+    voice_move_update(mut g.recovery, e, std.sys.Clock.now())
+}
+
+priv fn voice_move_update(mut r: VoiceRecoveryState, e: Event, now: u64) -> Option<VoiceCredentials> {
+    if !(voice_decision(r, now) is .Some(.WaitForMove { .. })) { return .None }
+    if r.shard is .Some(shard) && e.shard != shard { return .None }
+    match e.name {
+        "READY" => {
+            if r.shard.is_some() { r.action = .Some(.Stop) }
+            return .None
+        },
+        "VOICE_STATE_UPDATE" => {
+            let .Ok(state) = try std.json.decode<VoiceState>(e.json) else { return .None }
+            if state.guild_id != r.guild || state.user_id != r.user { return .None }
+            if state.channel_id.is_none() {
+                r.action = .Some(.Stop)
+                return .None
+            }
+            r.state = .Some(move state)
+        },
+        "VOICE_SERVER_UPDATE" => {
+            let .Ok(server) = try std.json.decode<VoiceServerUpdate>(e.json) else { return .None }
+            if server.guild_id != r.guild { return .None }
+            r.server = .None
+            let .Some(endpoint) = server.endpoint else { return .None }
+            if voice_gateway_url(endpoint).is_none() || server.token.is_empty() || server.token == r.token.expose() {
+                return .None
+            }
+            r.server = .Some(VoiceServer { endpoint: endpoint.clone(), token: std.Redacted.new(move server.token) })
+        },
+        _ => return .None,
+    }
+    r.shard = .Some(e.shard)
+    let .Some(state) = r.state else { return .None }
+    let .Some(channel) = state.channel_id else { return .None }
+    if channel.value == 0 || state.session_id.is_empty() { return .None }
+    let .Some(server) = std.mem.replace(mut r.server, .None) else { return .None }
+    r.action = .Some(.Stop)
+    .Some(VoiceCredentials {
+        guild_id: r.guild, user_id: r.user, channel_id: channel, session_id: state.session_id.clone(),
+        endpoint: move server.endpoint, token: move server.token,
+    })
+}

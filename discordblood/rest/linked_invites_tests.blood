@@ -1,0 +1,71 @@
+namespace discordblood
+
+test "linked channel invites use the member's access token for self and the bot token for another user" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let lobby = Id { value: 17 }
+        let path = "/api/v10/lobbies/17/members"
+        http.ClientStubCtrl.on_post("$path/@me/invites", 200, r#"{"code":"mine"}"#)
+        http.ClientStubCtrl.on_post("$path/19/invites", 200, r#"{"code":"theirs"}"#)
+        let mine = b.create_lobby_channel_invite(lobby, std.Redacted.new("fake-access"))?
+        let theirs = b.create_lobby_channel_invite_for_user(lobby, Id { value: 19 })?
+        assert mine.code == "mine" && theirs.code == "theirs"
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        assert seen[0].url == "https://discord.com$path/@me/invites"
+        assert seen[0].headers.get("authorization") == .Some("Bearer fake-access")
+        assert seen[1].url == "https://discord.com$path/19/invites"
+        assert seen[1].headers.get("authorization") == .Some("Bot test")
+        for request in seen { assert request.method == .Post && request.body == .Empty }
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 2 && routes.contains("Bearer POST /lobbies/:lobby/members/@me/invites")
+        assert routes.contains("POST /lobbies/:lobby/members/:user/invites")
+    }
+}
+
+test "linked channel invites reject invalid IDs and access tokens before sending requests" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let lobby = Id { value: 17 }
+        let zero = Id { value: 0 }
+        let token = std.Redacted.new("fake-access")
+        assert (try b.create_lobby_channel_invite(zero, token)) is .Err(Error { reason: "invalid lobby ID" })
+        assert (try b.create_lobby_channel_invite_for_user(zero, Id { value: 19 })) is .Err(Error { reason: "invalid lobby ID" })
+        assert (try b.create_lobby_channel_invite_for_user(lobby, zero)) is .Err(Error { reason: "invalid user ID" })
+        for bad in ["", "Bearer fake-access", "fake\r\naccess"] {
+            let result = try b.create_lobby_channel_invite(lobby, std.Redacted.new(bad.clone()))
+            assert result is .Err(Error { reason: "invalid OAuth2 access token" })
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "linked channel invites never send credentials to a different host" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0, api: "https://discord.com.example/api", allow_any_server: true })
+        defer b.close()
+        let lobby = Id { value: 17 }
+        let mine = try b.create_lobby_channel_invite(lobby, std.Redacted.new("fake-access"))
+        let theirs = try b.create_lobby_channel_invite_for_user(lobby, Id { value: 19 })
+        assert mine is .Err(Error { reason: "invalid Discord API base" })
+        assert theirs is .Err(Error { reason: "invalid Discord API base" })
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "linked channel invite errors keep HTTP details without exposing credentials or response bodies" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let lobby = Id { value: 17 }
+        http.ClientStubCtrl.on_post("/api/v10/lobbies/17/members/@me/invites", 403, r#"{"code":50013,"message":"fake-access"}"#)
+        http.ClientStubCtrl.on_post("/api/v10/lobbies/17/members/19/invites", 200, r#"{"message":"fake-bot"}"#)
+        let denied = try b.create_lobby_channel_invite(lobby, std.Redacted.new("fake-access"))
+        assert denied is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)", status: .Some(403), code: .Some(50013) })
+        let invalid = try b.create_lobby_channel_invite_for_user(lobby, Id { value: 19 })
+        assert invalid is .Err(Error { reason: "unreadable Discord response (HTTP 200)", status: .Some(200) })
+    }
+}

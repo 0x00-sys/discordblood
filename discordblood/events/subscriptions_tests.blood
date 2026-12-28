@@ -1,0 +1,64 @@
+namespace discordblood
+
+test "subscription creation can precede the first entitlement" {
+    let event = Event { shard: 0, name: "SUBSCRIPTION_CREATE", json: r#"{
+        "id":"30","user_id":"20","sku_ids":["10"],"entitlement_ids":[],"renewal_sku_ids":null,
+        "current_period_start":"2026-01-01T00:00:00Z","current_period_end":"2026-02-01T00:00:00Z",
+        "status":1,"canceled_at":null
+    }"# }
+    let .Some(sub) = event.subscription_create()? else { assert false; return }
+    assert sub.id.value == 30 && sub.user_id.value == 20 && sub.sku_ids == [Id { value: 10 }]
+    assert sub.status == SUBSCRIPTION_INACTIVE && sub.entitlement_ids.is_empty()
+    assert sub.renewal_sku_ids.is_none() && sub.canceled_at.is_none() && sub.country.is_none()
+    assert event.subscription_update()?.is_none() && event.subscription_delete()?.is_none()
+}
+
+test "subscription updates keep the renewal plan and cancellation time" {
+    let event = Event { shard: 1, name: "SUBSCRIPTION_UPDATE", json: r#"{
+        "id":"30","user_id":"20","sku_ids":["10"],"entitlement_ids":["40"],"renewal_sku_ids":["11"],
+        "current_period_start":"2026-02-01T00:00:00Z","current_period_end":"2026-03-01T00:00:00Z",
+        "status":0,"canceled_at":null
+    }"# }
+    let .Some(active) = event.subscription_update()? else { assert false; return }
+    assert active.status == SUBSCRIPTION_ACTIVE && active.entitlement_ids == [Id { value: 40 }]
+    assert active.sku_ids == [Id { value: 10 }] && active.renewal_sku_ids == .Some([Id { value: 11 }])
+    assert active.current_period_start == "2026-02-01T00:00:00Z" && active.current_period_end == "2026-03-01T00:00:00Z"
+
+    event.json = r#"{
+        "id":"30","user_id":"20","sku_ids":["10"],"entitlement_ids":["40"],"renewal_sku_ids":null,
+        "current_period_start":"2026-02-01T00:00:00Z","current_period_end":"2026-03-01T00:00:00Z",
+        "status":2,"canceled_at":"2026-02-15T00:00:00Z"
+    }"#
+    let .Some(ending) = event.subscription_update()? else { assert false; return }
+    assert ending.status == SUBSCRIPTION_ENDING && ending.canceled_at == .Some("2026-02-15T00:00:00Z")
+    assert ending.renewal_sku_ids.is_none() && event.subscription_delete()?.is_none()
+}
+
+test "subscription deletion keeps the subscription and unknown status" {
+    let json = r#"{
+        "id":"30","user_id":"20","sku_ids":["10"],"entitlement_ids":["40"],"renewal_sku_ids":null,
+        "current_period_start":"2026-02-01T00:00:00Z","current_period_end":"2026-03-01T00:00:00Z",
+        "status":900,"canceled_at":null,"future":{"value":true}
+    }"#
+    let event = Event { shard: 1, name: "SUBSCRIPTION_DELETE", json: json.clone() }
+    let .Some(sub) = event.subscription_delete()? else { assert false; return }
+    assert sub.id.value == 30 && sub.user_id.value == 20 && sub.entitlement_ids == [Id { value: 40 }]
+    assert sub.status == 900 && event.json == json
+    assert event.subscription_create()?.is_none() && event.subscription_update()?.is_none()
+}
+
+test "subscription decoders skip unrelated events and leave malformed payloads intact" {
+    let event = Event { shard: 2, name: "FUTURE_EVENT", json: "not JSON" }
+    assert event.subscription_create()?.is_none() && event.subscription_update()?.is_none() && event.subscription_delete()?.is_none()
+    event.name = "SUBSCRIPTION_CREATE"
+    assert (try event.subscription_create()) is .Err(Error { reason: "unreadable event payload" })
+    assert event.json == "not JSON" && event.name == "SUBSCRIPTION_CREATE" && event.shard == 2
+    event.name = "SUBSCRIPTION_UPDATE"
+    let json = r#"{"id":"30"}"#
+    event.json = json.clone()
+    assert (try event.subscription_update()) is .Err(Error { reason: "unreadable event payload" })
+    assert event.json == json && event.name == "SUBSCRIPTION_UPDATE" && event.shard == 2
+    event.name = "SUBSCRIPTION_DELETE"
+    assert (try event.subscription_delete()) is .Err(Error { reason: "unreadable event payload" })
+    assert event.json == json && event.name == "SUBSCRIPTION_DELETE" && event.shard == 2
+}

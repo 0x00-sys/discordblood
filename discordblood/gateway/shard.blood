@@ -3,14 +3,12 @@ namespace discordblood
 priv fn run_shard(b: Bot, id: u64, count: u64, pace: u64, url: str) needs { Io, std.sys.Stdio } {
     let s = Session.new(id, count, b.options.intents)
     let delay: u64 = 0
-    // Discord counts a queued frame as received even if the connection drops before we can deliver it.
-    let held: Option<Pending> = .None
-    defer { drain_held(b, move held) }
     while !b.quit.is_set() {
+        let held: Option<Pending> = .None
         let began = std.sys.Clock.now()
         let end = connect_once(b, mut s, mut held, url, pace)
         delay = next_delay(delay, if s.ready { std.sys.Clock.now().saturating_sub(began) } else { 0 })
-        if !retry(b, mut s, end) { return }
+        if !retry(b, mut s, end, move held) { return }
         // Spread retries after a shared outage.
         let wait = delay + random() % (delay / 2 + 1)
         if b.quit.wait_timeout(wait) { return }
@@ -26,7 +24,9 @@ priv fn drain_held(b: Bot, move held: Option<Pending>) {
 
 priv enum End { Stopped, InvalidGateway, Closed(u64), Lost(str) }
 
-priv fn retry(b: Bot, mut s: Session, end: End) -> bool needs { std.sys.Stdio } {
+priv fn retry(b: Bot, mut s: Session, end: End, move held: Option<Pending>) -> bool needs { std.sys.Stdio } {
+    // A resumed connection starts after this event and needs to read Hello immediately.
+    drain_held(b, move held)
     if b.quit.is_set() { return false }
     let reason = match end {
         .Stopped => return false,
@@ -176,8 +176,8 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
                 if awaiting_hello && s.interval != 0 { s.login_sent(std.sys.Clock.now()) }
             },
             .Identify => login_at = .Some(b.login_slot(s.shard % pace)),
-            .Dispatch { name, json } => {
-                let event = Event { shard: s.shard, name, json }
+            .Dispatch { name, json, sequence } => {
+                let event = Event { shard: s.shard, name, json, sequence }
                 voice_event(b, event, s.shards)
                 cache_event(b, event)
                 let index = event_queue(event, b.events.len_linear())
