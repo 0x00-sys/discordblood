@@ -22,6 +22,9 @@ test "subscriptions page by subscription ID for one user" {
         assert item.canceled_at.is_none() && item.country.is_none()
         assert b.subscriptions(sku, user, SubscriptionPage { limit: 1, before: .Some(item.id) })?.is_empty()
         assert b.subscriptions(sku, user, SubscriptionPage { limit: 100, after: .Some(Id { value: 30 }) })?.is_empty()
+        for request in http.ClientStubCtrl.requests() {
+            assert request.headers.get("authorization") == .Some("Bot test")
+        }
         let routes = b.limits.with { mut limits => limits.buckets.keys() }
         assert routes == ["GET /skus/:sku/subscriptions"]
     }
@@ -46,6 +49,60 @@ test "subscription lookup sends the user ID and reads renewal and cancellation d
     }
 }
 
+test "OAuth2 lists and fetches SKU subscriptions without a user ID" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let token = std.Redacted.new("fake-access")
+        let sku = Id { value: 10 }
+        let path = "/api/v10/skus/10/subscriptions"
+        let body = r#"{"id":"30","user_id":"20","sku_ids":["10"],"entitlement_ids":[],"renewal_sku_ids":null,"current_period_start":"2026-01-01T00:00:00Z","current_period_end":"2026-02-01T00:00:00Z","status":1,"canceled_at":null,"country":"CH"}"#
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?limit=50" }, 200, "[$body]")
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?limit=1&before=30" }, 200, "[]")
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?limit=100&after=30" }, 200, "[]")
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path/30" }, 200, body)
+
+        let items = b.oauth2_subscriptions(token, sku, SubscriptionPage {})?
+        assert items.len() == 1 && items[0].user_id.value == 20
+        let id = items[0].id
+        assert b.oauth2_subscriptions(token, sku, SubscriptionPage { limit: 1, before: .Some(id) })?.is_empty()
+        assert b.oauth2_subscriptions(token, sku, SubscriptionPage { limit: 100, after: .Some(id) })?.is_empty()
+        let item = b.oauth2_subscription(token, sku, id)?
+        assert item.id == id && item.status == SUBSCRIPTION_INACTIVE && item.country == .Some("CH")
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 4
+        for request in seen {
+            assert request.headers.get("authorization") == .Some("Bearer fake-access") && request.body == .Empty
+        }
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes == ["Bearer GET /skus/:sku/subscriptions", "Bearer GET /skus/:sku/subscriptions/:id"]
+    }
+}
+
+test "OAuth2 subscription requests never fall back to bot authorization" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let sku = Id { value: 10 }
+        let id = Id { value: 30 }
+        let page = SubscriptionPage {}
+        let empty = std.Redacted.new("")
+        assert (try b.oauth2_subscriptions(empty, sku, page)) is .Err(Error { reason: "invalid OAuth2 access token" })
+        assert (try b.oauth2_subscription(empty, sku, id)) is .Err(Error { reason: "invalid OAuth2 access token" })
+        assert http.ClientStubCtrl.request_count() == 0
+
+        let token = std.Redacted.new("fake-access")
+        http.ClientStubCtrl.on_get("/api/v10/skus/10/subscriptions", 401, "fake-access")
+        http.ClientStubCtrl.on_get("/api/v10/skus/10/subscriptions/30", 401, "fake-access")
+        assert (try b.oauth2_subscriptions(token, sku, page)) is .Err(Error { reason: "Discord returned HTTP 401" })
+        assert (try b.oauth2_subscription(token, sku, id)) is .Err(Error { reason: "Discord returned HTTP 401" })
+        assert http.ClientStubCtrl.request_count() == 2
+        for request in http.ClientStubCtrl.requests() {
+            assert request.headers.get("authorization") == .Some("Bearer fake-access")
+        }
+    }
+}
+
 test "invalid subscription limits fail before sending a request" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("test", Options { intents: 0 })
@@ -54,6 +111,9 @@ test "invalid subscription limits fail before sending a request" {
         let user = Id { value: 20 }
         assert (try b.subscriptions(sku, user, SubscriptionPage { limit: 0 })).is_err()
         assert (try b.subscriptions(sku, user, SubscriptionPage { limit: 101 })).is_err()
+        let token = std.Redacted.new("fake-access")
+        assert (try b.oauth2_subscriptions(token, sku, SubscriptionPage { limit: 0 })).is_err()
+        assert (try b.oauth2_subscriptions(token, sku, SubscriptionPage { limit: 101 })).is_err()
         assert http.ClientStubCtrl.request_count() == 0
     }
 }
