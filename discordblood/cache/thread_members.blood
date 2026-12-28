@@ -1,0 +1,110 @@
+namespace discordblood
+
+/// A cache miss does not imply the user left. Discord only sends other users' changes with the Guild Members intent.
+pub fn Bot.cached_thread_member(b: Bot, thread: Id, user: Id) -> Option<ThreadMember> {
+    cached<ThreadMember>(b, .ThreadMember { thread, user })
+}
+
+@derive(std.Json)
+priv struct GatewayThreadMember {
+    id: Option<Id> = .None,
+    user_id: Option<Id> = .None,
+    guild_id: Option<Id> = .None,
+    join_timestamp: str,
+    flags: u64,
+    member: Option<Member> = .None,
+}
+
+@derive(std.Json)
+priv struct ThreadMembersChange {
+    id: Id,
+    guild_id: Id,
+    member_count: u64,
+    added_members: Vec<GatewayThreadMember> = [],
+    removed_member_ids: Vec<Id> = [],
+}
+
+priv fn thread_membership(m: GatewayThreadMember, thread: Id, guild: Id, bot: Option<Id>) -> Option<ThreadMember> {
+    if (m.id ?? thread) != thread || (m.guild_id ?? guild) != guild { return .None }
+    let user = m.user_id
+    if m.member is .Some(member) {
+        if (member.guild_id ?? guild) != guild { return .None }
+        if member.user is .Some(account) {
+            if (user ?? account.id) != account.id { return .None }
+            user = .Some(account.id)
+        }
+    }
+    if bot is .Some(id) && (user ?? id) != id { return .None }
+    let user_id = user ?? (bot ?? return .None)
+    let result = ThreadMember { id: thread, user_id, join_timestamp: m.join_timestamp.clone(), flags: m.flags }
+    if m.member is .Some(member) {
+        result.member = .Some(Member { guild_id: .Some(guild), ..member.clone() })
+    }
+    .Some(move result)
+}
+
+priv fn cache_thread_member(mut c: Cache, shard: u64, guild: Id, parent: ThreadParent, m: ThreadMember) {
+    let key = CacheKey.ThreadMember { thread: m.id, user: m.user_id }
+    cache_put(mut c, key, Record {
+        shard, guild: .Some(guild), channel: .Some(m.id), thread_parent: parent, json: std.json.encode(m),
+    })
+}
+
+priv fn cache_embedded_member(mut c: Cache, shard: u64, guild: Id, thread: Channel, raw: str) {
+    if raw.is_empty() { return }
+    let parent = cached_thread_parent(thread)
+    if parent is .NotThread || (thread.guild_id ?? guild) != guild { return }
+    if thread.thread_metadata is .Some(meta) && meta.archived { return }
+    let .Ok(current) = try std.json.decode<GatewayThreadMember>(raw) else { return }
+    if thread_membership(current, thread.id, guild, c.bot_id) is .Some(m) {
+        cache_thread_member(mut c, shard, guild, parent, m)
+    }
+}
+
+priv fn cache_current_thread_member(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let current = std.json.decode<GatewayThreadMember>(e.json)?
+    let thread = current.id ?? return
+    let guild = current.guild_id ?? return
+    let .Some(m) = thread_membership(current, thread, guild, c.bot_id) else { return }
+    let key = CacheKey.ThreadMember { thread, user: m.user_id }
+    let item = c.entries.get_view(.Channel(thread)) ?? (c.entries.get_view(key) ?? return)
+    if item.thread_parent is .NotThread || !in_channel_scope(item, .Some(guild), e.shard) { return }
+    let parent = item.thread_parent
+    cache_thread_member(mut c, e.shard, guild, parent, m)
+}
+
+priv fn cache_thread_members(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let change = std.json.decode<ThreadMembersChange>(e.json)?
+    let thread = change.id
+    let guild = change.guild_id
+    let added: Vec<ThreadMember> = []
+    for m in change.added_members {
+        let .Some(member) = thread_membership(m, thread, guild, .None) else { return }
+        added.push(move member)
+    }
+    let parent = ThreadParent.NotThread
+    if c.entries.get_view(.Channel(thread)) is .Some(item) {
+        if item.thread_parent is .NotThread || !in_channel_scope(item, .Some(guild), e.shard) { return }
+        parent = item.thread_parent
+        let channel = std.json.decode<Channel>(item.json)?
+        channel.member_count = change.member_count
+        cache_channel(mut c, e.shard, .Some(guild), channel)
+    }
+    for user in change.removed_member_ids {
+        let key = CacheKey.ThreadMember { thread, user }
+        if c.entries.get_view(key) is .Some(item) && item.guild == .Some(guild) {
+            cache_remove(mut c, key)
+        }
+    }
+    for m in added {
+        let scope = parent
+        if scope is .NotThread {
+            let key = CacheKey.ThreadMember { thread, user: m.user_id }
+            let .Some(old) = c.entries.get_view(key) else { continue }
+            if old.guild != .Some(guild) { continue }
+            scope = old.thread_parent
+        }
+        if m.member is .Some(member) { cache_member(mut c, e.shard, guild, member) }
+        cache_thread_member(mut c, e.shard, guild, scope, m)
+    }
+}

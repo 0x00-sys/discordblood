@@ -47,6 +47,17 @@ test "OAuth2 credentials and response bodies stay out of errors" {
     }
 }
 
+test "a test gateway cannot receive a user's bearer token" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0, allow_any_server: true, api: "https://discord.com.example/api/v10" })
+        defer b.close()
+        let access = std.Redacted.new("fake-access")
+        assert (try b.oauth2_current_authorization(access)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try bearer_request(b, access, .Post, "/test", "POST /test", "{}")) is .Err(Error { reason: "invalid Discord API base" })
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
 test "OAuth2 rejects missing scopes and invalid expiry" {
     for body in [
         r#"{"application":{"id":"5","name":"app"},"expires":"2026-07-13T01:02:03Z"}"#,

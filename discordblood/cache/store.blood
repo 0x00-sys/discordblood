@@ -1,7 +1,11 @@
 namespace discordblood
 
 @derive(Copy, Eq, Hash)
-priv enum CacheKey { Message(Id), Guild(Id), Channel(Id), Role(Id), User(Id), Member { guild: Id, user: Id } }
+priv enum CacheKey {
+    Message(Id), Guild(Id), Channel(Id), Role(Id), User(Id),
+    Member { guild: Id, user: Id },
+    ThreadMember { thread: Id, user: Id },
+}
 
 priv struct Record {
     shard: u64,
@@ -13,6 +17,7 @@ priv struct Record {
 
 priv struct Cache {
     limit: u64,
+    bot_id: Option<Id> = .None,
     entries: std.OrderedMap<CacheKey, Record> = std.OrderedMap.new(),
     guild_sizes: Map<Id, u64> = Map.new(),
     member_users: Map<Id, MemberUser> = Map.new(),
@@ -73,7 +78,9 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
     match e.name {
         "READY" => {
             forget(mut c) { _, item => item.shard == e.shard }
-            cache_user(mut c, e.shard, std.json.decode<CacheReady>(e.json)?.user)
+            let user = std.json.decode<CacheReady>(e.json)?.user
+            c.bot_id = .Some(user.id)
+            cache_user(mut c, e.shard, user)
         },
         "USER_UPDATE" => cache_user(mut c, e.shard, std.json.decode<User>(e.json)?),
         "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" | "GUILD_MEMBER_REMOVE" => cache_member_event(mut c, e)?,
@@ -83,6 +90,8 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
         },
         "GUILD_CREATE" | "GUILD_UPDATE" => cache_guild(mut c, e)?,
         "THREAD_LIST_SYNC" => sync_threads(mut c, e)?,
+        "THREAD_MEMBER_UPDATE" => cache_current_thread_member(mut c, e)?,
+        "THREAD_MEMBERS_UPDATE" => cache_thread_members(mut c, e)?,
         "GUILD_DELETE" => {
             let g = std.json.decode<Removed>(e.json)?
             if g.unavailable { mark_unavailable(mut c, g.id, e.shard)? }

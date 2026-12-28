@@ -11,8 +11,9 @@ pub fn Bot.command(b: Bot, app: Id, guild: Option<Id>, id: Id) -> RegisteredComm
     r.decode<RegisteredCommand>()?
 }
 
-pub fn Bot.commands(b: Bot, app: Id, guild: Option<Id>) -> Vec<RegisteredCommand> needs { Io } fails { Error } {
-    let r = b.command_request(.Get, app, guild, .None, "")?
+/// Omit locale for full translation maps. Pass a Discord locale for localized text where available.
+pub fn Bot.commands(b: Bot, app: Id, guild: Option<Id>, locale: Option<str> = .None) -> Vec<RegisteredCommand> needs { Io } fails { Error } {
+    let r = b.command_request(.Get, app, guild, .None, "", locale)?
     r.decode<Vec<RegisteredCommand>>()?
 }
 
@@ -31,7 +32,9 @@ pub fn Bot.overwrite_commands(b: Bot, app: Id, guild: Option<Id>, commands: Vec<
     r.decode<Vec<RegisteredCommand>>()?
 }
 
-priv fn Bot.command_request(b: Bot, method: http.Method, app: Id, guild: Option<Id>, id: Option<Id>, body: str) -> Reply needs { Io } fails { Error } {
+priv fn Bot.command_request(
+    b: Bot, method: http.Method, app: Id, guild: Option<Id>, id: Option<Id>, body: str, locale: Option<str> = .None,
+) -> Reply needs { Io } fails { Error } {
     let scope = if guild is .Some(g) { "/guilds/$g" } else { "" }
     let path = "/applications/$app$scope/commands"
     let route = "${http.method_name(method)} /applications/:app$scope/commands"
@@ -39,7 +42,21 @@ priv fn Bot.command_request(b: Bot, method: http.Method, app: Id, guild: Option<
         path.push("/$command")
         route.push("/:command")
     } else if method is .Get {
+        if locale is .Some(code) {
+            if !valid_command_locale(code) { fail Error { reason: "invalid Discord locale" } }
+            return request_body(b, method, path, route, .Empty, "", .None, locale)?
+        }
         path.push("?with_localizations=true")
     }
     b.request(method, path, route, body)?
+}
+
+priv fn valid_command_locale(code: str) -> bool {
+    match code {
+        "id" | "da" | "de" | "en-GB" | "en-US" | "es-ES" | "es-419" | "fr" |
+        "hr" | "it" | "lt" | "hu" | "nl" | "no" | "pl" | "pt-BR" | "ro" |
+        "fi" | "sv-SE" | "vi" | "tr" | "cs" | "el" | "bg" | "ru" | "uk" |
+        "hi" | "th" | "zh-CN" | "ja" | "zh-TW" | "ko" => true,
+        _ => false,
+    }
 }
