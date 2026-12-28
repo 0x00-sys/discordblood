@@ -189,6 +189,9 @@ func messages(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
+	if os.Getenv("SCENARIO") == "1" {
+		log.Fatal(http.ListenAndServe("127.0.0.1:18090", &scenario{}))
+	}
 	http.HandleFunc("/ws/", gateway)
 	http.HandleFunc("/api/gateway/bot", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"url":"ws://127.0.0.1:18090/ws","shards":1,"session_start_limit":{"remaining":1000,"max_concurrency":1}}`)

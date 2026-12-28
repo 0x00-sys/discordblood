@@ -1,5 +1,65 @@
 namespace discordblood
 
+test "guild soundboard changes identify the created, updated and deleted sound" {
+    let json = r#"{"guild_id":"7","sound_id":"9007199254740993","name":"Horn","volume":0.5,
+        "available":true,"emoji_id":"123","emoji_name":null,"user":{"id":"8"},"future":true}"#
+    let e = Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_CREATE", json: json.clone() }
+    let sound = e.guild_soundboard_sound_create()?.get()?
+    assert sound.guild_id == .Some(Id { value: 7 }) && sound.sound_id.value == 9007199254740993
+    assert sound.emoji_id.get()?.value == 123 && sound.user.get()?.id.value == 8 && sound.volume == 0.5
+    assert e.guild_soundboard_sound_update()?.is_none() && e.json == json
+
+    e.name = "GUILD_SOUNDBOARD_SOUND_UPDATE"
+    e.json = r#"{"guild_id":7,"sound_id":"9007199254740993","name":"New","volume":0,"available":false,"emoji_id":null}"#
+    let edit = e.guild_soundboard_sound_update()?.get()?
+    assert edit.sound_id == sound.sound_id && edit.guild_id == sound.guild_id && edit.name == "New"
+    assert edit.emoji_id.is_none() && edit.volume == 0.0 && !edit.available
+    assert e.guild_soundboard_sound_create()?.is_none()
+
+    e.name = "GUILD_SOUNDBOARD_SOUND_DELETE"
+    e.json = r#"{"guild_id":"7","sound_id":"9007199254740993","extra":42}"#
+    let deleted = e.guild_soundboard_sound_delete()?.get()?
+    assert deleted.guild_id.value == 7 && deleted.sound_id == sound.sound_id
+}
+
+test "guild soundboard list updates are distinct from requested lists" {
+    let json = r#"{"guild_id":"7","soundboard_sounds":[
+        {"sound_id":"11","name":"Horn","volume":1,"available":true,"extra":42},
+        {"sound_id":"12","name":"Pop","volume":0.5,"available":false,"guild_id":"7"}
+    ]}"#
+    let e = Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUNDS_UPDATE", json: json.clone() }
+    let list = e.guild_soundboard_sounds_update()?.get()?
+    assert list.guild_id.value == 7 && list.soundboard_sounds.len() == 2
+    assert list.soundboard_sounds[0].sound_id.value == 11 && list.soundboard_sounds[1].sound_id.value == 12
+    assert e.soundboard_sounds()?.is_none() && e.guild_soundboard_sound_update()?.is_none() && e.json == json
+    e.json = r#"{"guild_id":"7","soundboard_sounds":[]}"#
+    assert e.guild_soundboard_sounds_update()?.get()?.soundboard_sounds.is_empty()
+    e.name = "SOUNDBOARD_SOUNDS"
+    assert e.guild_soundboard_sounds_update()?.is_none()
+}
+
+test "guild soundboard decoders skip unrelated events and reject malformed changes" {
+    let e = Event { shard: 0, name: "UNKNOWN", json: "not JSON" }
+    assert e.guild_soundboard_sound_create()?.is_none() && e.guild_soundboard_sound_update()?.is_none()
+    assert e.guild_soundboard_sound_delete()?.is_none() && e.guild_soundboard_sounds_update()?.is_none()
+    e.name = "GUILD_SOUNDBOARD_SOUND_CREATE"
+    e.json = r#"{"guild_id":"7","sound_id":"bad","name":"Horn","volume":1,"available":true}"#
+    assert (try e.guild_soundboard_sound_create()).is_err()
+    e.name = "GUILD_SOUNDBOARD_SOUND_UPDATE"
+    e.json = r#"{"guild_id":"7","name":"Horn","volume":1,"available":true}"#
+    assert (try e.guild_soundboard_sound_update()).is_err()
+    e.name = "GUILD_SOUNDBOARD_SOUND_DELETE"
+    for json in [r#"{"guild_id":"7"}"#, r#"{"sound_id":"11"}"#] {
+        e.json = json.clone()
+        assert (try e.guild_soundboard_sound_delete()).is_err() && e.json == json
+    }
+    e.name = "GUILD_SOUNDBOARD_SOUNDS_UPDATE"
+    for json in [r#"{"guild_id":"7"}"#, r#"{"guild_id":"7","soundboard_sounds":[{}]}"#] {
+        e.json = json.clone()
+        assert (try e.guild_soundboard_sounds_update()).is_err() && e.json == json
+    }
+}
+
 test "soundboard replies decode guild sounds and retain unknown fields in the raw dispatch" {
     let payload = r#"{"guild_id":"8","soundboard_sounds":[
         {"sound_id":"9007199254740993","name":"Horn","volume":0.5,"available":false,"guild_id":"8",
