@@ -71,12 +71,12 @@ pub fn VoiceReconnect.resume(r: VoiceReconnect, mut g: VoiceGateway, replay: htt
     resume_voice(mut g, r.credentials.endpoint, replay, { url => dial_reconnect(r, url) }, .Some(r))?
 }
 
-pub fn VoiceReconnect.resume_dave<B: ?Discard + VoiceDaveBackend>(r: VoiceReconnect, mut g: VoiceDaveGateway<B>,
+pub fn VoiceReconnect.resume_dave<B: ?Discard + std.Storable + VoiceDaveBackend>(r: VoiceReconnect, mut g: VoiceDaveGateway<B>,
     replay: http.WsMessage -> ()) needs { Io } fails { Error } {
     resume_dave_voice(mut g, r.credentials.endpoint, replay, { url => dial_reconnect(r, url) }, .Some(r))?
 }
 
-pub fn VoiceReconnect.resume_with_participants<B: ?Discard + VoiceDaveBackend + VoiceDaveParticipants>(
+pub fn VoiceReconnect.resume_with_participants<B: ?Discard + std.Storable + VoiceDaveBackend + VoiceDaveParticipants>(
     r: VoiceReconnect, mut g: VoiceDaveGateway<B>, mut speakers: VoiceSpeakers,
     replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> ()) needs { Io } fails { Error } {
     resume_voice_participants(mut g, r.credentials.endpoint, mut speakers, replay, { url => dial_reconnect(r, url) }, .Some(r))?

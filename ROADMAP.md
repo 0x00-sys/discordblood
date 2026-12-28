@@ -286,6 +286,8 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [x] Send heartbeats with the last sequence number and detect missed replies
 - [x] Discover the public IP address and port over UDP
 - [x] Select the transport mode once per session and check the session description
+- [x] Allow service-backed voice encryption during join, gateway replay and audio delivery
+- [ ] Supply an optional libdave backend for MLS and Opus frames
 - [ ] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`
 - [x] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
 - [x] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE

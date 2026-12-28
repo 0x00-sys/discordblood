@@ -1,35 +1,50 @@
 namespace discordblood
 
 /// Keep ticking the discovery socket through replay. On a full queue retry request_udp_rejoin before closing.
-pub fn VoiceReconnect.resume_with_keepalive<D: ?Discard + VoiceDaveBackend + VoiceDaveParticipants, B: ?Discard + VoiceTransportBackend>(
+pub fn VoiceReconnect.resume_with_keepalive<D: ?Discard + std.Storable + VoiceDaveBackend + VoiceDaveParticipants, B: ?Discard + VoiceTransportBackend>(
     r: VoiceReconnect, mut c: VoiceConnection<D, B>, mut k: VoiceKeepalive, s: VoiceKeepaliveSocket,
     replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> ()) needs { Io } fails { Error } {
     resume_udp_voice(r, mut c, mut k, s, replay, { url => dial_reconnect(r, url) })?
 }
 
-priv fn resume_udp_voice<D: ?Discard + VoiceDaveBackend + VoiceDaveParticipants, B: ?Discard + VoiceTransportBackend>(
+pub fn VoiceReconnect.resume_with_driver<D: ?Discard + std.Storable, B: ?Discard + VoiceTransportBackend>(
+    r: VoiceReconnect, mut c: VoiceConnection<D, B>, mut k: VoiceKeepalive, s: VoiceKeepaliveSocket,
+    replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> (), drive: |mut D, VoiceDaveAction| -> VoiceDaveResult from {})
+    needs { Io } fails { Error } {
+    driven_resume(r, mut c, mut k, s, replay, drive, { url => dial_reconnect(r, url) })?
+}
+
+priv fn resume_udp_voice<D: ?Discard + std.Storable + VoiceDaveBackend + VoiceDaveParticipants, B: ?Discard + VoiceTransportBackend>(
     r: VoiceReconnect, mut c: VoiceConnection<D, B>, mut k: VoiceKeepalive, s: VoiceKeepaliveSocket,
     replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> (), dial: str -> Result<http.WsConn, Error>)
+    needs { Io } fails { Error } {
+    driven_resume(r, mut c, mut k, s, replay, { mut backend, action => drive_voice(mut backend, action) }, dial)?
+}
+
+priv fn driven_resume<D: ?Discard + std.Storable, B: ?Discard + VoiceTransportBackend>(
+    r: VoiceReconnect, mut c: VoiceConnection<D, B>, mut k: VoiceKeepalive, s: VoiceKeepaliveSocket,
+    replay: (http.WsMessage, Option<VoiceSpeakingUpdate>) -> (), drive: |mut D, VoiceDaveAction| -> VoiceDaveResult from {},
+    dial: str -> Result<http.WsConn, Error>)
     needs { Io } fails { Error } {
     let session = c.session()
     if !current_udp_session(r.bot, session) { fail Error { reason: "voice reconnect cancelled" } }
     if k.deadline.is_none() || !same_keepalive_socket(k, s) || k.fd != c.socket.borrow().raw_fd() {
         fail Error { reason: "voice keepalive is not active on this socket" }
     }
-    resume_participant_stream(mut c.gateway, r.credentials.endpoint, mut c.speakers, replay, dial, .Some(r)) { wake =>
+    resume_participant_stream(mut c.gateway, r.credentials.endpoint, mut c.speakers, replay, dial, .Some(r), drive) { wake =>
         if k.tick(s, std.sys.Clock.now()) == .Some(.Rejoin) { return .None }
         .Some(std.num.min(wake, k.wake_at() ?? wake))
     }?
 }
 
-priv fn read_voice_participants<D: ?Discard + VoiceDaveBackend + VoiceDaveParticipants>(
+priv fn read_voice_participants<D: ?Discard + std.Storable>(
     mut g: VoiceDaveGateway<D>, mut speakers: VoiceSpeakers, wake: u64, reconnect: Option<view VoiceReconnect>,
-    before_read: u64 -> Option<u64>) -> Option<(http.WsMessage, Option<VoiceSpeakingUpdate>)> needs { Io } fails { Error } {
-    if g.gateway.conn is .Some(ws) && !(ws.phase() is .Open) { return g.next_with_participants(mut speakers, wake)? }
+    drive: |mut D, VoiceDaveAction| -> VoiceDaveResult from {}, before_read: u64 -> Option<u64>) -> Option<(http.WsMessage, Option<VoiceSpeakingUpdate>)> needs { Io } fails { Error } {
+    if g.gateway.conn is .Some(ws) && !(ws.phase() is .Open) { return g.next_driven_event(mut speakers, wake, drive)? }
     let .Some(until) = before_read(wake) else {
         g.gateway.recovery.action = .Some(.Rejoin)
         if reconnect is .Some(r) { let _ = r.request_dave_rejoin(mut g)? }
         fail Error { reason: "voice UDP keepalive failed" }
     }
-    g.next_with_participants(mut speakers, until)?
+    g.next_driven_event(mut speakers, until, drive)?
 }

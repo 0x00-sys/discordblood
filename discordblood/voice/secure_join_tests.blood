@@ -195,7 +195,8 @@ test "a speaking message read for a superseded voice join cannot reach its callb
         let speakers = VoiceSpeakers.new()
         b.request_voice_join(voice_request())?
         let spoke = false
-        let step = try voice_join_step(mut gateway, mut transport, mut speakers, deadline, { _ => spoke = true }, b, c)
+        let step = try voice_join_step(mut gateway, mut transport, mut speakers, deadline, { _ => spoke = true }, b, c,
+            { mut backend, action => drive_voice(mut backend, action) })
         assert step is .Err(e) && e.reason == "voice join cancelled" && !spoke
     }
 }

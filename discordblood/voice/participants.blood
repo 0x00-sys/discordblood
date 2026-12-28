@@ -10,20 +10,27 @@ pub trait VoiceDaveParticipants {
 priv struct VoiceClientsConnect { user_ids: Vec<Id> }
 
 /// Use instead of next_message and receive_event. Reset speakers only on a fresh session.
-pub fn VoiceDaveGateway.next_with_participants<B: ?Discard + VoiceDaveBackend + VoiceDaveParticipants>(
+pub fn VoiceDaveGateway.next_with_participants<B: ?Discard + std.Storable + VoiceDaveBackend + VoiceDaveParticipants>(
     mut g: VoiceDaveGateway<B>, mut speakers: VoiceSpeakers, deadline: u64)
     -> Option<(http.WsMessage, Option<VoiceSpeakingUpdate>)> needs { Io } fails { Error } {
-    let .Some(message) = g.next_message(deadline)? else { return .None }
+    g.next_driven_event(mut speakers, deadline, { mut b, action => drive_voice(mut b, action) })?
+}
+
+pub fn VoiceDaveGateway.next_driven_event<B: ?Discard + std.Storable>(mut g: VoiceDaveGateway<B>, mut speakers: VoiceSpeakers,
+    deadline: u64, drive: |mut B, VoiceDaveAction| -> VoiceDaveResult from {})
+    -> Option<(http.WsMessage, Option<VoiceSpeakingUpdate>)> needs { Io } fails { Error } {
+    let .Some(message) = next_driven(mut g, deadline, drive)? else { return .None }
     errdefer { g.failed = true }
+    let local = g.gateway.recovery.user
     let update: Option<VoiceSpeakingUpdate> = match message {
-        .Text(text) => receive_dave_participants(mut speakers, g.gateway.recovery.user, mut g.backend, text)?,
+        .Text(text) => process_participants(mut speakers, local, text) { action => drive(mut g.backend, action) }?,
         .Binary(_) => .None,
     }
     .Some((move message, update))
 }
 
-priv fn receive_dave_participants<B: ?Discard + VoiceDaveParticipants>(
-    mut s: VoiceSpeakers, local: Id, mut backend: B, text: str) -> Option<VoiceSpeakingUpdate> fails { Error } {
+priv fn process_participants(mut s: VoiceSpeakers, local: Id, text: str,
+    run: |VoiceDaveAction| -> VoiceDaveResult from {}) -> Option<VoiceSpeakingUpdate> fails { Error } {
     let frame = speaker_frame(text)?
     match frame.op {
         2 => {
@@ -37,7 +44,7 @@ priv fn receive_dave_participants<B: ?Discard + VoiceDaveParticipants>(
                 fail Error { reason: "invalid voice ready" }
             }
             s.local_ssrc = ready.ssrc
-            backend.set_local_ssrc(ready.ssrc)
+            participant_change(run(.Local(ready.ssrc)))?
         },
         11 => {
             let .Ok(joined) = try std.json.decode<VoiceClientsConnect>(frame.d) else {
@@ -47,14 +54,18 @@ priv fn receive_dave_participants<B: ?Discard + VoiceDaveParticipants>(
                 fail Error { reason: "invalid voice users" }
             }
             for user in joined.user_ids {
-                if user != local && s.participants.insert(user) { backend.add_user(user) }
+                if user != local && s.participants.insert(user) { participant_change(run(.Join(user)))? }
             }
         },
         _ => {
             let (update, left) = update_voice_streams(mut s, frame)?
-            if left is .Some(user) && s.participants.remove(user) { backend.remove_user(user) }
+            if left is .Some(user) && s.participants.remove(user) { participant_change(run(.Leave(user)))? }
             return update
         },
     }
     .None
+}
+
+priv fn participant_change(result: VoiceDaveResult) fails { Error } {
+    if !(result is .Accepted) { fail Error { reason: "voice participant change failed" } }
 }

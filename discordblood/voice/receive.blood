@@ -30,10 +30,11 @@ priv fn needs_dave(media: [u8], dave_version: Option<u16>) -> bool fails { Voice
     true
 }
 
-priv fn decrypt_opus<B: ?Discard + VoiceTransportBackend>(
+priv fn decrypt_opus<B: ?Discard + std.Storable + VoiceTransportBackend>(
     mut session: VoiceTransportSession<B>, packet: VoiceRtpPacket, speakers: VoiceSpeakers,
-    decrypt: (Id, [u8]) -> Option<Vec<u8>>, dave_version: Option<u16>) -> VoiceOpusPacket fails { VoiceDropReason } {
-    let .Some(media) = session.open(packet) else { fail .DecryptionFailed }
+    decrypt: (Id, [u8]) -> Option<Vec<u8>>, dave_version: Option<u16>,
+    open_packet: |mut B, [u8], [u8], [u8]| -> Option<Vec<u8>> from {}) -> VoiceOpusPacket fails { VoiceDropReason } {
+    let .Some(media) = session.open_with(packet, open_packet) else { fail .DecryptionFailed }
     let .Some(user_id) = speakers.lookup(packet.ssrc) else { fail .UnknownSpeaker }
     let opus = if needs_dave(media, dave_version)? {
         let .Some(frame) = decrypt(user_id, media) else { fail .DecryptionFailed }
@@ -48,10 +49,19 @@ priv fn decrypt_opus<B: ?Discard + VoiceTransportBackend>(
 /// Read one datagram from the connected discovery socket. Delivery waits for queue space.
 /// Pass the current local protocol version. Only Some(0) allows unmarked Opus through before an upgrade.
 /// Return only decrypted Opus from the DAVE transform. Return None on failure or missing keys.
-pub fn VoiceOpusReceiver.read<B: ?Discard + VoiceTransportBackend>(
+pub fn VoiceOpusReceiver.read<B: ?Discard + std.Storable + VoiceTransportBackend>(
     mut r: VoiceOpusReceiver, socket: std.os.Fd, mut session: VoiceTransportSession<B>,
     speakers: VoiceSpeakers, queues: VoiceOpusQueues, decrypt: (Id, [u8]) -> Option<Vec<u8>>,
     dave_version: Option<u16> = .None) -> VoiceReceiveStep
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    r.read_with(socket, mut session, speakers, queues, decrypt, dave_version,
+        { mut b, nonce, header, data => b.open(nonce, header, data) })?
+}
+
+pub fn VoiceOpusReceiver.read_with<B: ?Discard + std.Storable + VoiceTransportBackend>(
+    mut r: VoiceOpusReceiver, socket: std.os.Fd, mut session: VoiceTransportSession<B>,
+    speakers: VoiceSpeakers, queues: VoiceOpusQueues, decrypt: (Id, [u8]) -> Option<Vec<u8>>,
+    dave_version: Option<u16>, open_packet: |mut B, [u8], [u8], [u8]| -> Option<Vec<u8>> from {}) -> VoiceReceiveStep
     needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let .Some(incoming) = queues.incoming else { return .Closed }
     if incoming.is_closed() { return .Closed }
@@ -66,7 +76,7 @@ pub fn VoiceOpusReceiver.read<B: ?Discard + VoiceTransportBackend>(
     }
     let .Some(packet) = VoiceRtpPacket.parse(r.wire) else { return .Ignored }
     if packet.payload_type != 0x78 { return .Ignored }
-    let audio = decrypt_opus(mut session, packet, speakers, decrypt, dave_version) catch {
+    let audio = decrypt_opus(mut session, packet, speakers, decrypt, dave_version, open_packet) catch {
         reason => return .Dropped(r.diagnostics.dropped(packet.ssrc, reason, std.sys.Clock.now()))
     }
     r.diagnostics.decrypted(packet.ssrc)
