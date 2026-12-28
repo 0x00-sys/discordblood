@@ -5,7 +5,7 @@ A Discord library for [Blood](https://blood-lang.org). Small, fast and built for
 > [!WARNING]
 > Early and experimental. It has not run against the real Discord yet, so use a test bot.
 >
-> Encryption comes from Blood's own TLS library, not from us. It works, but it is new and no independent company has audited it.
+> [Blood 0.0.25's TLS library](https://github.com/anomalyco/blood/blob/v0.0.25/pkg/tls/README.md) is pre-alpha and unaudited. Do not use it in production.
 
 ## Example
 
@@ -193,38 +193,43 @@ For the fault test, replace `-e SCENARIO=1` with `-e SHARDS=2 -e EVENTS=8000 -e 
 
 ## Benchmarks
 
-We ran the same small bot with discordblood and with our Go library, a [discordgo fork](https://github.com/0x00-sys/discordgo). Both got the same simulated traffic over TLS, on the same 3 CPU cores.
+For the closest comparison, use the two `typed` rows. Both bots decode the seven counted events and leave caching off. In both workloads, discordblood processed more events per second and discordgo replied to commands sooner.
 
-10,000 servers, 8 shards:
+**10,000 servers on 8 shards**
 
-| | Events per second | CPU per event | Memory, idle | Memory, after the test | Reply time |
-|---|---:|---:|---:|---:|---:|
-| discordblood | 454,000 | 6.5 µs | 12 MB | 26 MB | 0.59 ms |
-| discordgo fork, cache off | 142,000 | 20.8 µs | 25 MB | 41 MB | 0.40 ms |
-| discordgo fork, default cache | 120,000 | 24.5 µs | 393 MB | 987 MB | 0.41 ms |
+| Bot and mode | Events/s | CPU µs/event | Idle MB | After MB | CPU at 350/s | Reply p50 ms | Reply p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| discordblood `none` | 370,717 | 8.0 | 20 | 28 | 6.9% | 1.785 | 3.236 |
+| discordblood `typed` | 270,564 | 11.0 | 22 | 33 | 9.8% | 2.090 | 3.384 |
+| discordblood `cache` | 110,343 | 19.9 | 37 | 58 | 10.5% | 2.083 | 3.622 |
+| discordgo `raw` | 81,343 | 35.6 | 53 | 61 | 14.0% | 1.556 | 2.198 |
+| discordgo `typed` | 113,706 | 25.2 | 52 | 59 | 10.8% | 1.512 | 2.641 |
+| discordgo `full` | 102,215 | 28.6 | 432 | 997 | 12.4% | 1.692 | 3.049 |
 
-1,000 servers, 1 shard:
+**1,000 servers on 1 shard**
 
-| | Events per second | CPU per event | Memory, idle |
-|---|---:|---:|---:|
-| discordblood | 89,000 | 15.5 µs | 13 MB |
-| discordgo fork, cache off | 57,000 | 20.9 µs | 21 MB |
-| discordgo fork, default cache | 52,000 | 24.9 µs | 47 MB |
+| Bot and mode | Events/s | CPU µs/event | Idle MB | After MB | CPU at 350/s | Reply p50 ms | Reply p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| discordblood `none` | 148,638 | 10.8 | 12 | 18 | 6.6% | 2.062 | 7.708 |
+| discordblood `typed` | 144,616 | 15.0 | 12 | 19 | 8.7% | 2.136 | 6.427 |
+| discordblood `cache` | 92,649 | 19.4 | 23 | 43 | 10.0% | 2.215 | 7.588 |
+| discordgo `raw` | 33,602 | 35.4 | 51 | 53 | 14.2% | 1.726 | 4.390 |
+| discordgo `typed` | 35,705 | 23.8 | 51 | 53 | 11.1% | 1.731 | 5.048 |
+| discordgo `full` | 42,856 | 26.5 | 88 | 245 | 11.3% | 1.857 | 4.807 |
 
-In plain words:
+- In `none`, discordblood reads just the fields the bot uses. The [pinned discordgo fork](https://github.com/0x00-sys/discordgo/blob/b91dc83c07eb/wsapi.go#L1809-L1849) decodes registered events for a raw handler. The `raw` bot then parses message creates and edits again.
+- Both cache modes use typed handlers. Blood's `cache` shares a 10,000-record limit across shards. Go's `full` uses the fork's default state and retains no messages.
+- Each value is the median of three runs on 28 December 2026. Docker ran Linux amd64 images on an Apple M4 Pro. The bot and the simulated Discord server each had three separate CPU cores. These results include x86 emulation.
+- The [runner](bench/run.sh) measures CPU use and reply latency at 350 events/s over TLS, then measures throughput and CPU time per event over 400,000 events after a 60,000-event warmup. Memory is the container working set before traffic and after the flood. All 36 trials passed the event count and reply checks.
 
-- With 8 shards, discordblood handled about 3 times as many events and used about a third of the CPU for each.
-- With 1 shard the lead was smaller, about 1.6 times.
-- Without a cache, it used about half the memory when idle.
-- The Go library answered commands slightly faster.
-- Neither lost an event.
+To repeat a trial, give Docker at least six cores and run the benchmark on its own. Use `1000 1` for the smaller workload. Run each mode three times.
 
-Keep in mind:
-
-- These measurements predate typed events and the cache. They describe the original raw event path.
-- These numbers will change as features are added.
-- A real bot in 90,000 servers gets a few hundred events per second. Both libraries handle that with a few percent of one core.
-- Each number is the median of 3 runs on one Windows PC with Docker, on 28 December 2026. Run it yourself with [bench/run.sh](bench/run.sh).
+```sh
+bash bench/run.sh build
+bash bench/run.sh ours typed 10000 8
+bash bench/run.sh go typed 10000 8
+bash bench/run.sh --help
+```
 
 ## Contributing
 

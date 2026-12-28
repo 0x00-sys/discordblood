@@ -77,7 +77,7 @@ func typed(s *discordgo.Session) {
 	s.AddHandler(func(_ *discordgo.Session, _ *discordgo.GuildAuditLogEntryCreate) { counts[6].Add(1) })
 }
 
-// The same work as the Blood bot: only the fields that are used.
+// The fork populates Event.Struct before this handler reads RawData.
 func raw(_ *discordgo.Session, e *discordgo.Event) {
 	for i, name := range names {
 		if e.Type != name {

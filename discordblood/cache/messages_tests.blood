@@ -1,5 +1,10 @@
 namespace discordblood
 
+priv fn cache_event(b: Bot, e: Event) {
+    let event = e.clone()
+    cache_dispatch(b, mut event)
+}
+
 priv fn remember(b: Bot, id: u64, shard: u64 = 0) {
     cache_event(b, Event { shard, name: "MESSAGE_CREATE", json: "{\"id\":\"$id\",\"guild_id\":\"3\",\"channel_id\":\"2\",\"content\":\"hi\",\"pinned\":true,\"author\":{\"id\":\"5\"},\"embeds\":[{\"title\":\"old\"}]}" })
 }

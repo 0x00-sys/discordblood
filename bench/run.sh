@@ -14,7 +14,8 @@ Use Docker with six CPU cores and close other programs first.
   bash bench/run.sh go {raw|typed|full} servers shards
 
 For example, bash bench/run.sh ours typed 10000 8
-Blood none and Go raw read only the fields used by the bot.
+Blood none reads only the fields the bot uses.
+Go raw decodes registered events and parses message creates and edits again.
 Both typed modes leave the cache off.
 Blood cache uses typed events and a shared limit of 10,000 records.
 Go full uses the fork's default state, which does not retain messages.
