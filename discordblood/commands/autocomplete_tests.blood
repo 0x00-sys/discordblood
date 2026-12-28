@@ -1,0 +1,103 @@
+namespace discordblood
+
+priv fn autocomplete_interaction(options: str) -> Interaction fails { std.json.Bad } {
+    let data = "{\"id\":\"3\",\"name\":\"find\",\"type\":1,\"options\":$options}"
+    read_interaction("{\"id\":\"11\",\"application_id\":\"22\",\"token\":\"fake.token\",\"type\":4,\"data\":$data}")?
+}
+
+test "autocomplete posts localized suggestions for a nested focus and sends empty results" {
+    let i = autocomplete_interaction(r#"[{"type":2,"name":"catalog","options":[
+        {"type":1,"name":"search","options":[
+            {"type":4,"name":"page","value":2},
+            {"type":3,"name":"title","value":"bl","focused":true}
+        ]}
+    ]}]"#)?
+    let .Some(command) = i.command else { assert false; return }
+    let .Some(option) = command.focused_option() else { assert false; return }
+    assert option.name == "title" && option.value()? is .String("bl")
+    let names = Map.new<str, str>()
+    names.insert("fr", "Bleu")
+    let choices: Vec<CommandChoice> = [
+        CommandChoice { name: "Blue", name_localizations: .Some(names), value: .Text("b\"lue") },
+        CommandChoice { name: "Black", value: .Text("black") },
+    ]
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on(.Post, .Target { target: "/api/v10/interactions/11/fake.token/callback" }, 204, "")
+        b.autocomplete(i, choices)?
+        b.autocomplete(i, [])?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        for request in seen { assert request.headers.get("authorization").is_none() }
+        assert seen[0].body == .Json { data: r#"{"type":8,"data":{"choices":[{"name":"Blue","name_localizations":{"fr":"Bleu"},"value":"b\"lue"},{"name":"Black","value":"black"}]}}"# }
+        assert seen[1].body == .Json { data: r#"{"type":8,"data":{"choices":[]}}"# }
+        assert b.limits.with({ mut l => l.buckets.len() == 0 })
+    }
+}
+
+test "autocomplete sends numeric choices as numbers within the focused option's range" {
+    let integer = autocomplete_interaction(r#"[{"type":4,"name":"count","value":-1,"focused":true}]"#)?
+    let number = autocomplete_interaction(r#"[{"type":10,"name":"size","value":1.5,"focused":true}]"#)?
+    let data = autocomplete_data(integer, [
+        CommandChoice { name: "Min", value: .Integer(-9007199254740991) },
+        CommandChoice { name: "Max", value: .Integer(9007199254740991) },
+    ])?
+    assert data == r#"{"choices":[{"name":"Min","value":-9007199254740991},{"name":"Max","value":9007199254740991}]}"#
+    let sizes: Vec<CommandChoice> = [
+        CommandChoice { name: "Half", value: .Number(0.5) },
+        CommandChoice { name: "One", value: .Integer(1) },
+    ]
+    assert autocomplete_data(number, sizes)? == r#"{"choices":[{"name":"Half","value":0.5},{"name":"One","value":1}]}"#
+    assert (try autocomplete_data(integer, sizes)).is_err()
+    let bounds: Vec<i64> = [-9007199254740992, 9007199254740992]
+    for n in bounds {
+        assert (try autocomplete_data(integer, [CommandChoice { name: "Count", value: .Integer(n) }])).is_err()
+        assert (try autocomplete_data(number, [CommandChoice { name: "Size", value: .Integer(n) }])).is_ok()
+        assert (try autocomplete_data(number, [CommandChoice { name: "Size", value: .Number(n.to_f64()) }])).is_ok()
+    }
+    for n in [std.f64.NAN, std.f64.INFINITY, -9007199254740994.0, 9007199254740994.0] {
+        assert (try autocomplete_data(number, [CommandChoice { name: "Size", value: .Number(n) }])).is_err()
+    }
+}
+
+test "autocomplete counts characters in names, localizations and string values" {
+    let i = autocomplete_interaction(r#"[{"type":3,"name":"title","value":"","focused":true}]"#)?
+    let full = std.text.repeat("é", 100)
+    let long = "$full!"
+    let names = Map.new<str, str>()
+    names.insert("fr", full.clone())
+    let choice = CommandChoice { name: full.clone(), name_localizations: .Some(names), value: .Text(full.clone()) }
+    assert (try autocomplete_data(i, Vec.filled(25, choice))).is_ok()
+    for bad in ["", long.clone()] {
+        assert (try autocomplete_data(i, [CommandChoice { name: bad.clone(), value: .Text("ok") }])).is_err()
+        let invalid = Map.new<str, str>()
+        invalid.insert("fr", bad.clone())
+        assert (try autocomplete_data(i, [CommandChoice { name: "Title", name_localizations: .Some(invalid), value: .Text("ok") }])).is_err()
+    }
+    assert (try autocomplete_data(i, [CommandChoice { name: "Title", value: .Text(long) }])).is_err()
+}
+
+test "autocomplete rejects invalid interactions and choices before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = autocomplete_interaction(r#"[{"type":3,"name":"title","value":"b","focused":true}]"#)?
+        assert (try b.autocomplete(i, Vec.filled(26, CommandChoice { name: "Blue", value: .Text("blue") }))).is_err()
+        assert (try b.autocomplete(i, [CommandChoice { name: "Blue", value: .Integer(1) }])).is_err()
+        assert (try b.autocomplete(i, [CommandChoice { name: "Blue", value: .Unknown(.Bool { value: true }) }])).is_err()
+        let missing = autocomplete_interaction(r#"[{"type":3,"name":"title","value":"b"}]"#)?
+        let flag = autocomplete_interaction(r#"[{"type":5,"name":"flag","value":true,"focused":true}]"#)?
+        assert (try b.autocomplete(missing, [])).is_err()
+        assert (try b.autocomplete(flag, [])).is_err()
+        i.kind = 2
+        assert (try b.autocomplete(i, [])).is_err()
+        i.kind = 4
+        let command = i.command.take().get()?
+        assert (try b.autocomplete(i, [])).is_err()
+        command.kind = COMMAND_USER
+        i.command = .Some(move command)
+        assert (try b.autocomplete(i, [])).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
