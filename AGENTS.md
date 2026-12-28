@@ -62,7 +62,7 @@ Test what you changed, once it is worth testing. Don't run everything after each
 - Docs, comments or templates: no tests.
 - Before a pull request: `check`, and the tests that cover the change.
 - Changes to `gateway/`, `bot.blood` or `rest/limits.blood`: also one stress run, at the end.
-- Claims about speed or memory: `bench/run.sh`, three runs, nothing else running. Otherwise don't touch it.
+- For speed or memory claims, run `bench/run.sh` alone three times per mode and workload. Report medians. Compare the two typed modes with caching off.
 - Don't rerun a test that passed if nothing it covers has changed.
 
 Check public struct literals from an example package. A private field blocks construction outside the namespace, even with a default.
@@ -76,6 +76,8 @@ For `cache/voice_states.blood`, test the same user in two servers. A null `chann
 Run the [local scenario](README.md#test-against-fake-discord) for changes to `stress/scenario.blood` or `stress/fake/scenario.go`. Use only the fixed fake credentials. Leave `SCENARIO` unset for the fault and stress run.
 
 Run `go test ./...` in `stress/fake` when changing the peer. Keep injected disconnects and 429s separate from client errors in the stress verdict.
+
+For a fresh full run, set `BLOOD_NO_VERDICT_CACHE=1` inside the Blood container. Check the executed count and run the local scenario after benchmarks.
 
 New logic needs a test that would fail without it. Keep protocol logic free of I/O so its tests are instant.
 
