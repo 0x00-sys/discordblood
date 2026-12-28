@@ -1,0 +1,15 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct GuildEmojisUpdate { pub guild_id: Id, pub emojis: Vec<Emoji> }
+
+@derive(std.Json)
+pub struct GuildStickersUpdate { pub guild_id: Id, pub stickers: Vec<Sticker> }
+
+pub fn Event.guild_emojis_update(e: Event) -> Option<GuildEmojisUpdate> fails { Error } {
+    e.decode<GuildEmojisUpdate>("GUILD_EMOJIS_UPDATE")?
+}
+
+pub fn Event.guild_stickers_update(e: Event) -> Option<GuildStickersUpdate> fails { Error } {
+    e.decode<GuildStickersUpdate>("GUILD_STICKERS_UPDATE")?
+}

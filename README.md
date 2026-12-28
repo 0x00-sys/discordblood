@@ -125,6 +125,7 @@ Each [typed event](discordblood/events/dispatch.blood) checks the name before de
 | Event method | What to expect |
 |---|---|
 | `event.channel_pins_update()?` | The channel ID and latest pin time. The time can be absent, and DMs have no server ID. |
+| `guild_emojis_update()`, `guild_stickers_update()` and `guild_soundboard_sounds_update()` | Read the server’s replacement lists, including empty lists. |
 | `stage_instance_create()`, `guild_scheduled_event_update()` and `guild_scheduled_event_user_add()` | Read stage changes, scheduled events and subscriber IDs. |
 | `thread_list_sync()`, `thread_member_update()` and `thread_members_update()` | Sync active threads, check the bot’s membership and handle additions and removals. |
 | `message_reaction_add()` and `message_poll_vote_add()` | Read burst colors, the optional member or the selected poll answer. |
