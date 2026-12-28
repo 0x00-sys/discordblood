@@ -1,0 +1,59 @@
+namespace stress
+
+fn scenario() -> u8 needs { discordblood.Io, std.sys.Stdio } {
+    let b = discordblood.Bot.new("local-bot", discordblood.Options {
+        api: "http://127.0.0.1:18090/api", allow_any_server: true, intents: 33283,
+        ordered: true, workers: 2, queue: 4, cache_limit: 16,
+    })
+    defer b.close()
+    let step: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    try {
+        let saved = b.register_command(discordblood.Id { value: 2 }, .Some(discordblood.Id { value: 3 }),
+            discordblood.Command { name: "check", description: "Test a reply" })?
+        b.run { e =>
+            if e.sequence.is_none() { return }
+            let n = step.fetch_add(1, .AcqRel) + 1
+            if (try check_change(b, e, n, saved.id)) is .Ok(true) {
+                if n == 7 { b.stop() }
+            } else {
+                std.sys.Stdio.eprintln("unexpected dispatch at step $n")
+                step.store(100, .Release)
+                b.stop()
+            }
+        }?
+        if step.load(.Acquire) == 7 { 0 } else { 1 }
+    } catch { _ => { std.sys.Stdio.eprintln("scenario failed"); 1 } }
+}
+
+fn check_change(b: discordblood.Bot, e: discordblood.Event, n: u64, command_id: discordblood.Id)
+    -> bool needs { discordblood.Io } fails { discordblood.Error } {
+    if e.sequence != .Some(n) || e.shard != 0 { return false }
+    match n {
+        1 => e.ready()? is .Some(r) && r.user.id.value == 1,
+        2 => {
+            let .Some(guild) = e.guild_create()? else { return false }
+            let flags = b.cached_channel_permissions(discordblood.Id { value: 1 }, discordblood.Id { value: 8 }, std.time.Timestamp { ns: 0 })?
+            guild.id.value == 3 && (flags & discordblood.PERMISSION_VIEW_CHANNEL) != 0 &&
+                (flags & discordblood.PERMISSION_SEND_MESSAGES) == 0
+        },
+        3 => e.message_create()? is .Some(m) && m.content == "before" && m.kind == 900,
+        4 => e.message_update()? is .Some(m) && m.content == "after" &&
+            e.previous_message() is .Some(old) && old.content == "before",
+        5 => e.message_delete()? is .Some(m) && b.cached_message(m.id).is_none() &&
+            e.previous_message() is .Some(old) && old.content == "after",
+        6 => e.name == "FUTURE_EVENT" && e.json.contains("extra") && e.message_create()?.is_none(),
+        7 => {
+            let .Some(i) = e.interaction_create()? else { return false }
+            let .Some(command) = i.command else { return false }
+            if command.id != command_id || command.name != "check" { return false }
+            b.respond(i, discordblood.MessageSend { content: "checked", flags: .Some(discordblood.MESSAGE_EPHEMERAL) })?
+            let channel = discordblood.Id { value: 10 }
+            let file = discordblood.Upload { filename: "data.bin", data: [0u8, 255, 13, 10] }
+            let sent = b.create_message_with_files(channel, discordblood.MessageSend { content: "@everyone" }, [file])?
+            if sent.channel_id != channel || sent.id.value != 11 { return false }
+            b.delete_message(channel, sent.id)?
+            true
+        },
+        _ => false,
+    }
+}

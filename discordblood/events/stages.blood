@@ -1,0 +1,13 @@
+namespace discordblood
+
+pub fn Event.stage_instance_create(e: Event) -> Option<StageInstance> fails { Error } {
+    e.decode<StageInstance>("STAGE_INSTANCE_CREATE")?
+}
+
+pub fn Event.stage_instance_update(e: Event) -> Option<StageInstance> fails { Error } {
+    e.decode<StageInstance>("STAGE_INSTANCE_UPDATE")?
+}
+
+pub fn Event.stage_instance_delete(e: Event) -> Option<StageInstance> fails { Error } {
+    e.decode<StageInstance>("STAGE_INSTANCE_DELETE")?
+}

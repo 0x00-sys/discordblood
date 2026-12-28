@@ -1,0 +1,35 @@
+namespace discordblood
+
+test "stage changes keep the channel, topic and optional scheduled event" {
+    let json = r#"{"id":"11","guild_id":"22","channel_id":"33","topic":"Talk","privacy_level":2,
+        "discoverable_disabled":true,"guild_scheduled_event_id":"44","future":{"enabled":true}}"#
+    let e = Event { shard: 0, name: "STAGE_INSTANCE_CREATE", json: json.clone() }
+    let stage = e.stage_instance_create()?.get()?
+    assert stage.id.value == 11 && stage.guild_id.value == 22 && stage.channel_id.value == 33
+    assert stage.topic == "Talk" && stage.privacy_level == STAGE_PRIVACY_GUILD_ONLY
+    assert stage.discoverable_disabled && stage.guild_scheduled_event_id.get()?.value == 44 && e.json == json
+
+    e.name = "STAGE_INSTANCE_UPDATE"
+    e.json = r#"{"id":"11","guild_id":"22","channel_id":33,"topic":"Questions","privacy_level":99,
+        "guild_scheduled_event_id":null}"#
+    let updated = e.stage_instance_update()?.get()?
+    assert updated.topic == "Questions" && updated.privacy_level == 99 && updated.guild_scheduled_event_id.is_none()
+
+    e.name = "STAGE_INSTANCE_DELETE"
+    e.json = r#"{"id":"11","guild_id":"22","channel_id":"33","topic":"Questions","privacy_level":2}"#
+    let closed = e.stage_instance_delete()?.get()?
+    assert closed.id == stage.id && closed.channel_id == stage.channel_id && closed.guild_scheduled_event_id.is_none()
+}
+
+test "stage decoders only reject malformed data for matching events" {
+    let e = Event { shard: 0, name: "UNKNOWN", json: "not JSON" }
+    assert e.stage_instance_create()?.is_none() && e.stage_instance_update()?.is_none() && e.stage_instance_delete()?.is_none()
+    e.name = "STAGE_INSTANCE_CREATE"
+    assert (try e.stage_instance_create()).is_err() && e.json == "not JSON"
+    e.name = "STAGE_INSTANCE_UPDATE"
+    e.json = r#"{"id":"11","guild_id":"22","channel_id":"bad","topic":"Talk","privacy_level":2}"#
+    assert (try e.stage_instance_update()).is_err()
+    e.name = "STAGE_INSTANCE_DELETE"
+    e.json = "{}"
+    assert (try e.stage_instance_delete()).is_err()
+}
