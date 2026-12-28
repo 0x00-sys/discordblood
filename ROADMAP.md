@@ -179,7 +179,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 ### Commands and interactions
 
 - [x] List command permissions in a server and fetch them for one command
-- [ ] Edit one command's permissions with an OAuth2 bearer token
+- [x] Edit one command's permissions with an OAuth2 bearer token
 - [ ] Register Activity entry point handlers and respond with an Activity launch
 - [ ] Request a locale and read localized command, option and choice text
 - [ ] Return callback data when an interaction uses `with_response=true`
