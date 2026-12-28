@@ -147,7 +147,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [ ] Preview and start a member prune for 1 to 30 days
 - [ ] Set and clear incident restrictions on invites and direct messages
 - [ ] List, filter, approve and reject join requests
-- [ ] Read public widgets and build widget image URLs
+- [x] Read public widgets and build widget image URLs
 - [ ] Read and edit widget settings
 - [ ] Get member counts by role
 - [ ] Fetch computed server permissions for a member or role
