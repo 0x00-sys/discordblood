@@ -101,7 +101,7 @@ test "incomplete guilds and foreign roles never grant partial cached permissions
     for event in [
         Event { shard: 0, name: "GUILD_ROLE_DELETE", json: r#"{"guild_id":"1","role_id":"1"}"# },
         Event { shard: 0, name: "GUILD_ROLE_DELETE", json: r#"{"guild_id":"1","role_id":"4"}"# },
-        Event { shard: 0, name: "GUILD_ROLE_UPDATE", json: r#"{"guild_id":"6","role":{"id":"4","permissions":"8"}}"# },
+        Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"6","roles":[{"id":"4","permissions":"8"}]}"# },
         Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"1","unavailable":true}"# },
         Event { shard: 0, name: "CHANNEL_UPDATE", json: r#"{"id":"7","type":0,"guild_id":"1","flags":131072}"# },
     ] {

@@ -171,11 +171,7 @@ priv fn update_cache(mut c: Cache, mut e: Event) fails { std.json.Bad } {
             let selected = selected_fields(e) { key => key != "added_members" && key != "removed_member_ids" }?
             cache_thread_members(mut c, selected)?
         },
-        "GUILD_DELETE" => {
-            let g = std.json.decode<Removed>(e.json)?
-            if g.unavailable { mark_unavailable(mut c, g.id, e.shard)? }
-            else { forget(mut c) { _, item => item.guild == .Some(g.id) && item.shard == e.shard } }
-        },
+        "GUILD_DELETE" => cache_guild_delete(mut c, mut e)?,
         "CHANNEL_CREATE" | "CHANNEL_UPDATE" if tracks(c, .Channel) => {
             let ch = std.json.decode<Channel>(e.json)?
             if e.name == "CHANNEL_UPDATE" && ch.guild_id.is_some() && ch.permission_overwrites.is_empty() &&
@@ -199,14 +195,7 @@ priv fn update_cache(mut c: Cache, mut e: Event) fails { std.json.Bad } {
             }
             cache_thread_event(mut c, e)?
         },
-        "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" if tracks(c, .Role) => {
-            let change = std.json.decode<RoleChange>(e.json)?
-            cache_role(mut c, e.shard, change.guild_id, change.role)
-        },
-        "GUILD_ROLE_DELETE" if tracks(c, .Role) => {
-            let change = std.json.decode<RoleDelete>(e.json)?
-            cache_remove(mut c, .Role(change.role_id))
-        },
+        "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" | "GUILD_ROLE_DELETE" if tracks(c, .Role) => cache_role_event(mut c, mut e)?,
         "MESSAGE_CREATE" | "MESSAGE_UPDATE" if tracks(c, .Message) => cache_message(mut c, e)?,
         "MESSAGE_CREATE" if tracks_channels(c) => {
             let m = std.json.decode<MessageDelete>(e.json)?

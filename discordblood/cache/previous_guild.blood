@@ -1,0 +1,48 @@
+namespace discordblood
+
+/// Server metadata before GUILD_DELETE, including a temporary outage.
+pub fn Event.previous_guild(e: Event) -> Option<Guild> {
+    if e.name != "GUILD_DELETE" { return .None }
+    let .Some(old) = e.previous else { return .None }
+    try std.json.decode<Guild>(old.json)
+}
+
+pub fn Event.previous_role(e: Event) -> Option<Role> {
+    if e.name != "GUILD_ROLE_UPDATE" && e.name != "GUILD_ROLE_DELETE" { return .None }
+    let .Some(old) = e.previous else { return .None }
+    try std.json.decode<Role>(old.json)
+}
+
+priv fn cache_guild_delete(mut c: Cache, mut e: Event) fails { std.json.Bad } {
+    let g = std.json.decode<Removed>(e.json)?
+    let previous: Option<PreviousRecord> = .None
+    if c.entries.get_view(.Guild(g.id)) is .Some(old) {
+        if old.shard != e.shard { return }
+        previous = .Some(PreviousRecord { json: old.json.clone() })
+    }
+    if g.unavailable { mark_unavailable(mut c, g.id, e.shard)? }
+    else { forget(mut c) { _, item => item.guild == .Some(g.id) && item.shard == e.shard } }
+    e.previous = move previous
+}
+
+priv fn cache_role_event(mut c: Cache, mut e: Event) fails { std.json.Bad } {
+    if e.name == "GUILD_ROLE_DELETE" {
+        let change = std.json.decode<RoleDelete>(e.json)?
+        let key = CacheKey.Role(change.role_id)
+        let .Some(old) = c.entries.get_view(key) else { return }
+        if old.shard != e.shard || old.guild != .Some(change.guild_id) { return }
+        if guild_cache_shard(c, change.guild_id) is .Some(shard) && shard != e.shard { return }
+        e.previous = .Some(PreviousRecord { json: old.json.clone() })
+        cache_remove(mut c, key)
+        return
+    }
+    let change = std.json.decode<RoleChange>(e.json)?
+    if guild_cache_shard(c, change.guild_id) is .Some(shard) && shard != e.shard { return }
+    if c.entries.get_view(.Role(change.role.id)) is .Some(old) {
+        if old.shard != e.shard || old.guild != .Some(change.guild_id) { return }
+        if e.name == "GUILD_ROLE_UPDATE" {
+            e.previous = .Some(PreviousRecord { json: old.json.clone() })
+        }
+    }
+    cache_role(mut c, e.shard, change.guild_id, change.role)
+}
