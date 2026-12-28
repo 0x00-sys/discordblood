@@ -1,0 +1,97 @@
+namespace discordblood
+
+priv fn rtp_packet(flags: u8, extra_header: [u8], plaintext_len: u64) -> std.bytes.Bytes {
+    let packet = std.bytes.Bytes.new()
+    packet.push_byte(flags)
+    packet.push_bytes(b"\x78\xfe\xdc\x89\xab\xcd\xef\x01\x23\x45\x67")
+    packet.push_bytes(extra_header)
+    packet.resize(packet.len() + plaintext_len, 0x55)
+    packet.resize(packet.len() + 16, 0xaa)
+    packet.push_u32_be(0x87654321)
+    packet
+}
+
+test "voice RTP reads network order fields and separates the nonce from the tagged ciphertext" {
+    let packet = rtp_packet(0x80, b"", 3)
+    let .Some(p) = VoiceRtpPacket.parse(packet) else { assert false; return }
+    assert p.sequence == 0xfedc
+    assert p.timestamp == 0x89abcdef
+    assert p.ssrc == 0x01234567
+    assert !p.marker && p.payload_type == 0x78
+    assert p.csrc(0).is_none() && p.extension_profile.is_none()
+    assert p.header.eq(packet.view_of()[..12])
+    assert p.ciphertext.eq(packet.view_of()[12..31])
+    assert p.nonce_counter == 0x87654321
+    let .Some(media) = p.payload(b"\xf8\xff\xfe") else { assert false; return }
+    assert media.eq(b"\xf8\xff\xfe")
+}
+
+test "voice rtpsize keeps the CSRCs and extension preamble clear and strips decrypted words and padding" {
+    let packet = rtp_packet(0xb2, b"\x01\x02\x03\x04\xfe\xdc\xba\x98\xbe\xde\x00\x02", 13)
+    packet.put_u16_be(0, 0xb2f9)
+    let .Some(p) = VoiceRtpPacket.parse(packet) else { assert false; return }
+    assert p.marker && p.payload_type == 0x79
+    assert p.csrc(0) == .Some(0x01020304)
+    assert p.csrc(1) == .Some(0xfedcba98)
+    assert p.csrc(2).is_none() && p.csrc(std.u64.MAX).is_none()
+    assert p.extension_profile == .Some(0xbede)
+    assert p.header.eq(packet.view_of()[..24])
+    assert p.ciphertext.eq(packet.view_of()[24..53])
+    let .Some(media) = p.payload(b"12345678\xf8\xff\xfe\xab\x02") else { assert false; return }
+    assert media.eq(b"\xf8\xff\xfe")
+}
+
+test "voice RTP accepts all fifteen sources without an extension" {
+    let sources = std.bytes.Bytes.zeroed(60)
+    sources.put_u32_be(56, 42)
+    let packet = rtp_packet(0x8f, sources, 1)
+    let .Some(p) = VoiceRtpPacket.parse(packet) else { assert false; return }
+    assert p.csrc(14) == .Some(42) && p.csrc(15).is_none()
+    assert p.header.len() == 72
+    assert p.payload(b"\x01").is_some()
+}
+
+test "voice RTP accepts an empty extension with an unknown profile" {
+    let packet = rtp_packet(0x90, b"\x12\x34\x00\x00", 1)
+    let .Some(p) = VoiceRtpPacket.parse(packet) else { assert false; return }
+    assert p.header.len() == 16 && p.extension_profile == .Some(0x1234)
+    let .Some(media) = p.payload(b"\x00") else { assert false; return }
+    assert media.eq(b"\x00")
+}
+
+test "voice RTP removes padding without an extension" {
+    let packet = rtp_packet(0xa0, b"", 4)
+    let .Some(p) = VoiceRtpPacket.parse(packet) else { assert false; return }
+    let .Some(media) = p.payload(b"\xf8\xff\xfe\x01") else { assert false; return }
+    assert media.eq(b"\xf8\xff\xfe")
+}
+
+test "voice RTP rejects wrong versions and truncated sources, preambles, extension bodies and trailers" {
+    for flags in b"\x00\x40\xc0" {
+        assert VoiceRtpPacket.parse(rtp_packet(flags, b"", 3)).is_none()
+    }
+    let packet = rtp_packet(0x91, b"\x00\x00\x00\x01\xbe\xde\x00\x01", 5)
+    for n in 0..packet.len() {
+        assert VoiceRtpPacket.parse(packet.view_of()[..n]).is_none()
+    }
+    assert VoiceRtpPacket.parse(packet).is_some()
+    packet.put_u16_be(18, 0xffff)
+    assert VoiceRtpPacket.parse(packet).is_none()
+    assert VoiceRtpPacket.parse(rtp_packet(0x8f, b"", 3)).is_none()
+    assert VoiceRtpPacket.parse(rtp_packet(0x80, b"", 0)).is_none()
+}
+
+test "voice RTP refuses mismatched plaintext and padding that consumes the media or overlaps the extension" {
+    let packet = rtp_packet(0xb0, b"\xbe\xde\x00\x01", 6)
+    let .Some(p) = VoiceRtpPacket.parse(packet) else { assert false; return }
+    assert p.payload(b"").is_none()
+    assert p.payload(b"abc").is_none()
+    assert p.payload(b"abcd").is_none()
+    assert p.payload(b"abcde\x01\x01").is_none()
+    assert p.payload(b"abcde\x00").is_none()
+    assert p.payload(b"abcde\x02").is_none()
+    assert p.payload(b"abcde\x03").is_none()
+    assert p.payload(b"abcde\xff").is_none()
+    let .Some(media) = p.payload(b"abcde\x01") else { assert false; return }
+    assert media.eq(b"e")
+}
