@@ -16,6 +16,7 @@ A Discord library for Blood. It should be small, fast, and hard to use wrong.
 | `discordblood/commands/` | Commands, interaction responses, components and modals |
 | `discordblood/cache/` | Shared record limit, type selection and event snapshots |
 | `discordblood/voice/` | Joins, recovery, UDP, Opus queues and encryption interfaces |
+| `native/` | Optional encrypted voice package and local peer tests |
 | `examples/` | Small bots |
 | `stress/` | A bot and local Discord peer for gateway faults and HTTP scenarios |
 | `bench/` | Comparison with the discordgo fork |
@@ -28,7 +29,7 @@ Keep the repository easy to walk into.
 - Keep each area in its folder under `discordblood/`.
 - One topic per file, named after it: `rest/channels.blood`, `model/message.blood`. Its tests sit next to it in `channels_tests.blood`.
 - Split a file when it covers two topics or passes about 400 lines. Generated files are the exception, and go in a `generated/` folder.
-- Everything stays in `namespace discordblood`, so users never see the folders.
+- The core uses `namespace discordblood`. Blood requires a separate namespace for the optional `discordvoice` package.
 - No junk: no notes, plans, logs, build output, copies, commented-out code or empty files. Delete what you replace.
 - A new top-level file or folder needs a reason in the pull request.
 
@@ -73,6 +74,8 @@ Check installation instructions in a separate project using the Git dependency. 
 
 For voice driver changes, cover join, replay, participant changes and both media directions with `sh blood.sh test discordblood/voice`.
 
+Test `native/` separately using [its instructions](native/README.md#test). Check the RTP fixtures against discordgo and run the local MLS peer after changing the bindings.
+
 For cache changes, test disabled caching, selected types and eviction. Queue a later change before reading a previous value.
 
 For `cache/voice_states.blood`, test the same user in two servers. A null `channel_id` disconnects the user in one server. An omitted `channel_id` keeps the cached channel.
@@ -88,7 +91,7 @@ New logic needs a test that would fail without it. Keep protocol logic free of I
 ## Code
 
 - The smallest change that fully works. No options, layers or helpers for later.
-- No new dependencies outside Blood's own packages.
+- Keep the core limited to Blood packages. Only the optional voice package links libdave and libsodium.
 - Tokens never appear in logs, errors or issues, and only go to Discord.
 - Never drop an event silently. When the bot is busy, reading waits.
 - Every shard and every worker keeps a thread, and Blood allows about 256. Don't add threads that wait.

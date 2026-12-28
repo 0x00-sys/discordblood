@@ -1,0 +1,85 @@
+namespace discordvoice
+
+priv linear struct DaveState {
+    handle: DaveHandle,
+    version: u16,
+    ready: bool = false,
+}
+
+// Only the scoped callbacks can call native code. A pure call must fail closed.
+impl discordblood.VoiceDaveBackend for DaveState {
+    fn max_protocol_version(b: Self) -> u16 { b.version }
+    fn key_package(mut b: Self, version: u16) -> Option<Vec<u8>> { .None }
+    fn external_sender(mut b: Self, data: [u8]) -> bool { false }
+    fn proposals(mut b: Self, data: [u8]) -> discordblood.VoiceDaveCommit { .Failed }
+    fn announce_commit(mut b: Self, id: u16, data: [u8]) -> bool { false }
+    fn welcome(mut b: Self, id: u16, data: [u8]) -> bool { false }
+    fn close(move b: Self) { let DaveState { .. } = move b }
+}
+
+impl discordblood.VoiceDaveEncryptor for DaveState {
+    fn ready_for_audio(b: Self) -> bool { b.ready }
+    fn encrypt_frame(mut b: Self, ssrc: u32, opus: [u8]) -> Option<Vec<u8>> { .None }
+}
+
+priv fn reply(s: DaveHandle, length: i64) -> discordblood.VoiceDaveResult needs { NativeVoice } {
+    if length <= 0 || length > 16_777_216 { return .Failed }
+    let n = length.to_u64()
+    let out = std.bytes.Bytes.zeroed(n)
+    if !NativeVoice.reply(s, mut out.slice_mut(0, n)) { return .Failed }
+    .Reply(std.bytes.Bytes.into_vec(move out))
+}
+
+priv fn outcome(ok: bool) -> discordblood.VoiceDaveResult { if ok { .Accepted } else { .Failed } }
+
+priv fn drive(mut b: DaveState, action: discordblood.VoiceDaveAction) -> discordblood.VoiceDaveResult needs { NativeVoice } {
+    let s = b.handle
+    match action {
+        .KeyPackage(version) => {
+            b.ready = false
+            reply(s, NativeVoice.key_package(s, version))
+        },
+        .Local(ssrc) => { NativeVoice.ssrc(s, ssrc); .Accepted },
+        .Join(user) => outcome(NativeVoice.peer(s, user.value, true)),
+        .Leave(user) => outcome(NativeVoice.peer(s, user.value, false)),
+        .Message(message) => match message {
+            .ExternalSender(data) => outcome(NativeVoice.external_sender(s, data)),
+            .Proposals(data) => {
+                let n = NativeVoice.proposals(s, data)
+                if n == 0 { return .Accepted }
+                reply(s, n)
+            },
+            .AnnounceCommit { commit, .. } => match NativeVoice.commit(s, false, commit) {
+                1 => .Accepted,
+                0 => .Ignored,
+                _ => .Failed,
+            },
+            .Welcome { welcome, .. } => outcome(NativeVoice.commit(s, true, welcome) == 1),
+            .PrepareEpoch { protocol_version, .. } => outcome(NativeVoice.epoch(s, protocol_version)),
+            .PrepareTransition { transition_id, protocol_version } => outcome(NativeVoice.prepare(s, transition_id, protocol_version)),
+            .ExecuteTransition { transition_id } => {
+                b.ready = NativeVoice.execute(s, transition_id)
+                outcome(b.ready)
+            },
+        },
+    }
+}
+
+priv fn encrypt(b: DaveState, ssrc: u32, data: [u8]) -> Option<Vec<u8>> needs { NativeVoice } {
+    if !b.ready || data.is_empty() || data.len() > 65535 { return .None }
+    let capacity = data.len() + 80
+    let out = std.bytes.Bytes.zeroed(capacity)
+    let n = NativeVoice.encrypt(b.handle, ssrc, data, mut out.slice_mut(0, capacity))
+    if n == 0 || n > capacity { return .None }
+    out.truncate(n)
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+priv fn decrypt(s: DaveHandle, user: discordblood.Id, data: [u8]) -> Option<Vec<u8>> needs { NativeVoice } {
+    if data.is_empty() || data.len() > 65535 { return .None }
+    let out = std.bytes.Bytes.zeroed(data.len())
+    let n = NativeVoice.decrypt(s, user.value, data, mut out.slice_mut(0, data.len()))
+    if n == 0 || n >= data.len() { return .None }
+    out.truncate(n)
+    .Some(std.bytes.Bytes.into_vec(move out))
+}

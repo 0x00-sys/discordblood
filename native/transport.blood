@@ -1,0 +1,44 @@
+namespace discordvoice
+
+priv linear struct SodiumTransport {
+    modes: discordblood.VoiceModes,
+    mode: str = "",
+    key: Vec<u8> = [],
+}
+
+priv fn sodium_modes() -> discordblood.VoiceModes needs { NativeVoice } {
+    let mask = NativeVoice.modes()
+    discordblood.VoiceModes { xchacha20_poly1305: mask > 0, aes256_gcm: mask == 3 }
+}
+
+impl discordblood.VoiceTransportBackend for SodiumTransport {
+    fn modes(b: Self) -> discordblood.VoiceModes { b.modes }
+
+    fn setup(mut b: Self, mode: str, key: [u8]) -> bool {
+        if key.len() != 32 || !b.key.is_empty() || !b.modes.xchacha20_poly1305 ||
+            (mode != discordblood.VOICE_XCHACHA && !(mode == discordblood.VOICE_AES && b.modes.aes256_gcm)) { return false }
+        b.mode = mode.clone()
+        b.key = key.to_vec()
+        true
+    }
+
+    fn ready(b: Self, mode: str) -> bool { b.mode == mode && b.key.len() == 32 }
+
+    fn seal(mut b: Self, nonce: [u8], header: [u8], plaintext: [u8]) -> Option<Vec<u8>> { .None }
+    fn open(mut b: Self, nonce: [u8], header: [u8], ciphertext: [u8]) -> Option<Vec<u8>> { .None }
+
+    fn close(move b: Self) {
+        let SodiumTransport { key, .. } = move b
+        std.crypto.Wipe.wipe_in_place(mut key)
+    }
+}
+
+priv fn packet(b: SodiumTransport, seal: bool, nonce: [u8], header: [u8], data: [u8])
+    -> Option<Vec<u8>> needs { NativeVoice } {
+    if nonce.len() != (if b.mode == discordblood.VOICE_AES { 12 } else { 24 }) ||
+        data.len() > 65535 || data.is_empty() || (!seal && data.len() <= 16) { return .None }
+    let size = if seal { data.len() + 16 } else { data.len() - 16 }
+    let out = std.bytes.Bytes.zeroed(size)
+    if !NativeVoice.packet(seal, b.key, nonce, header, data, mut out.slice_mut(0, size)) { return .None }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}

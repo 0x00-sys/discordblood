@@ -278,7 +278,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 ## Voice
 
 Discord requires XChaCha20-Poly1305 support for voice packets and end-to-end encryption (DAVE) for audio.
-Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
+The [optional voice package](native/README.md) provides both on Linux x86-64.
 
 - [x] Request a join and wait for both voice state and voice server updates, in either order
 - [x] Time out a pending join without cancelling a newer one
@@ -289,8 +289,8 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [x] Allow service-backed voice encryption during join, gateway replay and audio delivery
 - [x] Reuse secure setup for replacement servers and channel moves with a voice driver
 - [x] Keep a driver timer across media calls and resumes without holding a borrow on the connection
-- [ ] Supply an optional libdave backend for MLS and Opus frames
-- [ ] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`
+- [x] Supply an optional libdave backend for MLS and Opus frames
+- [x] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`
 - [x] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
 - [x] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE
 - [x] Handle DAVE transitions when people join or leave
@@ -310,8 +310,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 ## Voice parity with discordgo
 
 Compared discordgo `a23b69d` with discordblood `0d243b3` and the join, speaking, gateway and transport branches.
-Signaling and recovery can use test backends. Secure audio needs a verified RTP backend with XChaCha20-Poly1305 support.
-Keep signaling and routing in discordblood. Leave MLS and frame encryption to an app-supplied DAVE backend.
+Signaling and routing stay in discordblood. Use the optional native package or supply your own backends.
 
 - [x] Send Media Sink Wants (op 15) only when configured. Check `any` and each SSRC (0 to 100) and resend the latest settings on fresh sessions
 - [x] Let callers combine microphone, soundshare and priority speaking flags

@@ -1,0 +1,139 @@
+namespace discordvoice
+
+pub linear struct Voice {
+    priv owner: DaveHandle,
+    priv connection: discordblood.VoiceConnection<DaveState, SodiumTransport>,
+    priv sender: discordblood.VoiceOpusSender,
+    priv receiver: discordblood.VoiceOpusReceiver,
+    priv timer: discordblood.VoiceDriverTimer,
+}
+
+/// Call on both voice updates. None means the matching pair has not arrived.
+pub fn join(bot: discordblood.Bot, request: discordblood.VoiceJoinRequest, deadline: u64,
+    on_speaking: discordblood.VoiceSpeakingUpdate -> (), sinks: discordblood.VoiceSinks = discordblood.VoiceSinks.new(),
+    flags: u32 = discordblood.SPEAKING_MICROPHONE) -> Option<Voice>
+    needs { discordblood.Io, NativeVoice } fails { discordblood.Error } {
+    let modes = sodium_modes()
+    if !modes.xchacha20_poly1305 { fail discordblood.Error { reason: "voice encryption unavailable" } }
+    let owner: Option<DaveHandle> = .None
+    errdefer { if owner is .Some(handle) { NativeVoice.destroy(handle) } }
+    let .Some(connection) = bot.join_with_driver<DaveState, SodiumTransport>(request, deadline,
+        { user, channel => create(mut owner, user, channel) }, { => SodiumTransport { modes } }, on_speaking, sinks,
+        { mut b, action => drive(mut b, action) })? else { return .None }
+    .Some(connected(move connection, owner, flags)?)
+}
+
+priv fn create(mut owner: Option<DaveHandle>, user: discordblood.Id, channel: discordblood.Id)
+    -> Option<DaveState> needs { NativeVoice } {
+    let version = NativeVoice.version()
+    if owner.is_some() || version == 0 { return .None }
+    let .Some(handle) = NativeVoice.create(user.value, channel.value) else { return .None }
+    owner = .Some(handle)
+    .Some(DaveState { handle, version })
+}
+
+priv fn connected(move connection: discordblood.VoiceConnection<DaveState, SodiumTransport>,
+    owner: Option<DaveHandle>, flags: u32) -> Voice needs { discordblood.Io } fails { discordblood.Error } {
+    errdefer connection.close()
+    let .Some(handle) = owner else { fail discordblood.Error { reason: "missing DAVE session" } }
+    let sender = discordblood.VoiceOpusSender.new(connection.ssrc, flags)?
+    let timer = connection.driver_timer()
+    Voice { owner: handle, connection: move connection, sender,
+        receiver: discordblood.VoiceOpusReceiver.new(), timer }
+}
+
+/// Keep session while disconnected. True means a fresh connection is ready.
+pub fn replace(mut session: discordblood.VoiceSession, bot: discordblood.Bot, mut live: Option<Voice>,
+    moves_only: bool, deadline: u64, on_speaking: discordblood.VoiceSpeakingUpdate -> (),
+    sinks: discordblood.VoiceSinks = discordblood.VoiceSinks.new(), flags: u32 = discordblood.SPEAKING_MICROPHONE)
+    -> bool needs { discordblood.Io, NativeVoice } fails { discordblood.Error } {
+    let previous: Option<(DaveHandle, discordblood.VoiceOpusSender, discordblood.VoiceOpusReceiver, discordblood.VoiceDriverTimer)> = .None
+    let current: Option<discordblood.VoiceConnection<DaveState, SodiumTransport>> = if live.take() is .Some(old) {
+        let Voice { connection, owner, sender, receiver, timer } = move old
+        previous = .Some((owner, move sender, move receiver, timer))
+        .Some(move connection)
+    } else { .None }
+    let owner: Option<DaveHandle> = .None
+    errdefer { if owner is .Some(handle) { NativeVoice.destroy(handle) } }
+    let result = try session.replace_with_driver(bot, mut current, moves_only, deadline,
+        { user, channel => create(mut owner, user, channel) }, { => SodiumTransport { modes: sodium_modes() } },
+        on_speaking, sinks, { mut b, action => drive(mut b, action) })
+    match move previous {
+        .Some((handle, sender, receiver, timer)) => {
+            if current.take() is .Some(connection) {
+                if std.mem.replace(mut live, .Some(Voice { owner: handle, connection: move connection,
+                    sender, receiver, timer })) is .Some(other) { other.close() }
+            } else { NativeVoice.destroy(handle) }
+        },
+        .None => (),
+    }
+    if move current is .Some(rest) { rest.close() }
+    let fresh = match move result {
+        .Ok(.Some(connection)) => move connection,
+        .Ok(.None) => return false,
+        .Err(e) => fail e,
+    }
+    let voice = connected(move fresh, owner, flags)?
+    session = voice.session()
+    if std.mem.replace(mut live, .Some(move voice)) is .Some(old) { old.close() }
+    true
+}
+
+pub fn Voice.close(move v: Voice) needs { discordblood.Io, NativeVoice } {
+    let Voice { connection, owner, .. } = move v
+    connection.close()
+    NativeVoice.destroy(owner)
+}
+
+pub fn Voice.ready(v: Voice) -> bool { v.connection.gateway.dave_ready() && v.connection.transport.ready() }
+
+pub fn Voice.session(v: Voice) -> discordblood.VoiceSession { v.connection.session() }
+
+pub fn Voice.recovery(v: Voice) -> Option<discordblood.VoiceRecovery> needs { std.sys.Clock } {
+    v.connection.gateway.recovery()
+}
+
+pub fn Voice.request_rejoin(mut v: Voice, bot: discordblood.Bot) -> bool needs { std.sys.Clock } fails { discordblood.Error } {
+    v.connection.gateway.request_rejoin(bot)?
+}
+
+pub fn Voice.move_update(mut v: Voice, event: discordblood.Event) -> Option<discordblood.VoiceCredentials> needs { std.sys.Clock } {
+    v.connection.gateway.move_update(event)
+}
+
+pub fn Voice.media_sink_wants(mut v: Voice, wants: discordblood.VoiceMediaSinkWants)
+    needs { discordblood.Io } fails { discordblood.Error } {
+    v.connection.gateway.media_sink_wants(wants)?
+}
+
+pub fn Voice.resume(mut v: Voice, reconnect: discordblood.VoiceReconnect,
+    replay: (http.WsMessage, Option<discordblood.VoiceSpeakingUpdate>) -> ())
+    needs { discordblood.Io, NativeVoice } fails { discordblood.Error } {
+    reconnect.resume_driver_stream(mut v.connection, mut v.timer, replay,
+        { mut b, action => drive(mut b, action) })?
+}
+
+/// Poll through the next keepalive or deadline. A UDP failure requests a fresh join.
+pub fn Voice.next(mut v: Voice, bot: discordblood.Bot, deadline: u64)
+    -> Option<(http.WsMessage, Option<discordblood.VoiceSpeakingUpdate>)>
+    needs { discordblood.Io, NativeVoice } fails { discordblood.Error } {
+    let wake = std.num.min(deadline, v.timer.tick(mut v.connection, bot)?)
+    v.connection.gateway.next_driven_event(mut v.connection.speakers, wake,
+        { mut b, action => drive(mut b, action) })?
+}
+
+pub fn Voice.send(mut v: Voice, queues: discordblood.VoiceOpusQueues)
+    -> discordblood.VoiceSendStep needs { discordblood.Io, NativeVoice } fails { discordblood.Error } {
+    v.sender.send_with(mut v.connection.gateway, mut v.connection.transport, queues, v.connection.socket,
+        { mut b, ssrc, opus => encrypt(b, ssrc, opus) },
+        { mut b, nonce, header, data => packet(b, true, nonce, header, data) })?
+}
+
+pub fn Voice.read(mut v: Voice, queues: discordblood.VoiceOpusQueues)
+    -> discordblood.VoiceReceiveStep needs { std.sys.Net, std.sys.Clock, NativeVoice } fails { std.sys.IoError } {
+    let handle = v.owner
+    let version = v.connection.gateway.dave_version()
+    v.receiver.read_with(v.connection.socket, mut v.connection.transport, v.connection.speakers, queues,
+        { user, data => decrypt(handle, user, data) }, version,
+        { mut b, nonce, header, data => packet(b, false, nonce, header, data) })?
+}
