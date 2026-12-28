@@ -37,7 +37,7 @@ pub fn VoiceOpusSender.send<D: ?Discard + VoiceDaveEncryptor, B: ?Discard + Voic
     if g.gateway.conn.phase() is .Closed || g.gateway.recovery.action.is_some() {
         fail Error { reason: "voice gateway closed" }
     }
-    if g.version == 0 || !g.backend.ready_for_audio() || !transport.ready() { return .NotReady }
+    if g.failed || g.version == 0 || !g.backend.ready_for_audio() || !transport.ready() { return .NotReady }
     if s.speaking.ssrc != transport.ssrc { fail Error { reason: "voice sender SSRC mismatch" } }
     let step = transport.next(mut s.speaking, !s.held.is_empty() || queues.audio_ready())
     if step is .Nothing { return .Idle }

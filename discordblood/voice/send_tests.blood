@@ -8,6 +8,11 @@ priv struct SendDaveSpy {
 
 impl VoiceDaveBackend for SendDaveSpy {
     fn max_protocol_version(b: Self) -> u16 { 1 }
+    fn key_package(mut b: Self, protocol_version: u16) -> Option<Vec<u8>> { .None }
+    fn external_sender(mut b: Self, sender: [u8]) -> bool { false }
+    fn proposals(mut b: Self, proposals: [u8]) -> VoiceDaveCommit { .Failed }
+    fn announce_commit(mut b: Self, transition_id: u16, commit: [u8]) -> bool { false }
+    fn welcome(mut b: Self, transition_id: u16, welcome: [u8]) -> bool { false }
     fn close(move b: Self) {}
 }
 
@@ -68,6 +73,10 @@ test "voice send gates both backends and paces encrypted UDP audio and silence b
         g.backend.ready = false
         assert s.send(mut g, mut t, q, client)? == .NotReady
         g.backend.ready = true
+        g.failed = true
+        assert s.send(mut g, mut t, q, client)? == .NotReady
+        assert q.audio_ready() && g.backend.frames.is_empty()
+        g.failed = false
         t.backend.online = false
         assert s.send(mut g, mut t, q, client)? == .NotReady
         t.backend.online = true
