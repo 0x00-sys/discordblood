@@ -1,0 +1,21 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct ReactionEmoji {
+    pub id: Option<Id> = .None,
+    pub name: Option<str> = .None,
+    pub animated: bool = false,
+}
+
+@derive(Copy, std.Json)
+pub struct ReactionCountDetails { pub normal: u64 = 0, pub burst: u64 = 0 }
+
+@derive(std.Json)
+pub struct Reaction {
+    pub emoji: ReactionEmoji,
+    pub count: u64 = 0,
+    pub count_details: ReactionCountDetails = ReactionCountDetails {},
+    pub me: bool = false,
+    pub me_burst: bool = false,
+    pub burst_colors: Vec<str> = [],
+}

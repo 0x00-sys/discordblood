@@ -1,0 +1,116 @@
+namespace discordblood
+
+priv fn react(b: Bot, name: str, fields: str) {
+    cache_event(b, Event { shard: 0, name: "MESSAGE_REACTION_$name", json: "{\"message_id\":\"1\",\"channel_id\":\"2\",$fields}" })
+}
+
+test "cached reactions count bot events once per kind and keep other users" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "READY", json: r#"{"user":{"id":"7"}}"# })
+    remember(b, 1)
+    let id = Id { value: 1 }
+    let normal = r#""user_id":"7","emoji":{"id":null,"name":"wave"}"#
+    let burst = r#""user_id":"7","emoji":{"name":"wave"},"type":1"#
+    let other = r#""user_id":"8","emoji":{"name":"wave"},"burst":true"#
+    react(b, "ADD", r#""user_id":"8","emoji":{"name":"wave"}"#)
+    react(b, "ADD", other)
+    react(b, "ADD", r##""user_id":"7","emoji":{"name":"wave"},"burst":true,"burst_colors":["#ff00ff"]"##)
+    react(b, "ADD", burst)
+    react(b, "ADD", normal)
+    react(b, "ADD", normal)
+    let .Some(before) = b.cached_reactions(id) else { assert false; return }
+    assert before.len() == 1 && before[0].count == 4 && before[0].me && before[0].me_burst
+    assert before[0].count_details.normal == 2 && before[0].count_details.burst == 2
+    react(b, "REMOVE", normal)
+    react(b, "REMOVE", normal)
+    assert b.cached_reactions(id) is .Some(a) && a[0].count == 3 && !a[0].me && a[0].me_burst
+    react(b, "REMOVE", burst)
+    react(b, "REMOVE", burst)
+    assert b.cached_reactions(id) is .Some(a) && a[0].count == 2 && !a[0].me_burst && a[0].burst_colors[0] == "#ff00ff"
+    react(b, "REMOVE", other)
+    react(b, "REMOVE", other)
+    let .Some(after) = b.cached_reactions(id) else { assert false; return }
+    assert after[0].count == 1 && after[0].count_details.normal == 1 && after[0].count_details.burst == 0
+    assert after[0].burst_colors.is_empty()
+    assert before[0].burst_colors[0] == "#ff00ff" && before[0].count == 4
+    react(b, "REMOVE", r#""user_id":"8","emoji":{"name":"wave"}"#)
+    assert b.cached_reactions(id) is .Some(a) && a.is_empty()
+}
+
+test "cached reactions match custom emoji by ID across renames and clear both kinds" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    remember(b, 1)
+    let id = Id { value: 1 }
+    react(b, "ADD", r#""user_id":"7","emoji":{"id":"9","name":"wave","animated":true}"#)
+    react(b, "ADD", r#""user_id":"7","emoji":{"id":"9","name":"new"},"type":1"#)
+    react(b, "ADD", r#""user_id":"7","emoji":{"id":"10","name":"wave"}"#)
+    react(b, "ADD", r#""user_id":"7","emoji":{"id":null,"name":"wave"}"#)
+    let .Some(items) = b.cached_reactions(id) else { assert false; return }
+    assert items.len() == 3 && items[0].count == 2 && items[0].emoji.animated
+    react(b, "REMOVE_EMOJI", r#""emoji":{"id":"9","name":"renamed"}"#)
+    let .Some(left) = b.cached_reactions(id) else { assert false; return }
+    assert left.len() == 2 && left[0].emoji.id == .Some(Id { value: 10 }) && left[1].emoji.id.is_none()
+    react(b, "REMOVE", r#""user_id":"7","emoji":{"id":"10","name":null}"#)
+    assert b.cached_reactions(id) is .Some(a) && a.len() == 1 && a[0].emoji.id.is_none()
+    cache_event(b, Event { shard: 0, name: "MESSAGE_REACTION_REMOVE_ALL", json: r#"{"message_id":"1","channel_id":"2"}"# })
+    assert b.cached_reactions(id) is .Some(a) && a.is_empty()
+}
+
+test "cached reactions use message snapshots and preserve unrelated fields on edits" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    let id = Id { value: 1 }
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{
+        "id":"1","channel_id":"2","content":"hi","reactions":[{"emoji":{"name":"wave"},"count":2}]
+    }"# })
+    react(b, "REMOVE", r#""user_id":"8","emoji":{"name":"wave"},"type":1"#)
+    assert b.cached_reactions(id) is .Some(a) && a[0].count == 1 && a[0].count_details.normal == 1
+    react(b, "ADD", r#""user_id":"9","emoji":{"name":"wave"},"burst":true"#)
+    assert b.cached_message(id) is .Some(m) && m.content == "hi"
+    cache_event(b, Event { shard: 0, name: "MESSAGE_UPDATE", json: r#"{"id":"1","channel_id":"2","content":"new"}"# })
+    assert b.cached_reactions(id) is .Some(a) && a[0].count == 2 && a[0].count_details.burst == 1
+    cache_event(b, Event { shard: 0, name: "MESSAGE_UPDATE", json: r#"{"id":"1","channel_id":"2","reactions":[]}"# })
+    assert b.cached_reactions(id) is .Some(a) && a.is_empty()
+}
+
+test "cached reactions ignore missing messages, invalid changes and other channels" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+    defer b.close()
+    let id = Id { value: 1 }
+    react(b, "ADD", r#""user_id":"8","emoji":{"name":"wave"}"#)
+    assert b.cached_reactions(id).is_none()
+    remember(b, 1)
+    remember(b, 2)
+    react(b, "ADD", r#""user_id":"8","emoji":{"name":"wave"},"type":2"#)
+    react(b, "ADD", r#""user_id":"8","emoji":{"id":null,"name":null}"#)
+    react(b, "ADD", r#""emoji":{"name":"wave"}"#)
+    react(b, "ADD", r#""user_id":"8","emoji":{"name":"wave"},"guild_id":"4""#)
+    cache_event(b, Event { shard: 0, name: "MESSAGE_REACTION_ADD", json: r#"{"message_id":"1","channel_id":"4","user_id":"7","emoji":{"name":"wave"}}"# })
+    assert b.cached_reactions(id) is .Some(a) && a.is_empty()
+    for i in 1..=21 { react(b, "ADD", "\"user_id\":\"8\",\"emoji\":{\"id\":\"$i\"}") }
+    react(b, "ADD", r#""user_id":"9","emoji":{"id":"1"}"#)
+    assert b.cached_reactions(id) is .Some(a) && a.len() == 20 && a[0].count == 2
+    remember(b, 3)
+    assert b.cached_reactions(id).is_none() && b.cached_message(Id { value: 2 }).is_some()
+}
+
+test "cached reactions protect the bot's last reaction and guard full counters" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "READY", json: r#"{"user":{"id":"7"}}"# })
+    cache_event(b, Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{
+        "id":"1","channel_id":"2","reactions":[
+            {"emoji":{"name":"wave"},"count":1,"count_details":{"burst":1},"me_burst":true},
+            {"emoji":{"name":"full"},"count":18446744073709551615}
+        ]
+    }"# })
+    react(b, "REMOVE", r#""user_id":"8","emoji":{"name":"wave"},"type":1"#)
+    react(b, "REMOVE", r#""user_id":"8","emoji":{"name":"wave"}"#)
+    react(b, "ADD", r#""user_id":"7","emoji":{"name":"wave"},"type":1"#)
+    react(b, "ADD", r#""user_id":"8","emoji":{"name":"full"}"#)
+    let .Some(items) = b.cached_reactions(Id { value: 1 }) else { assert false; return }
+    assert items.len() == 2 && items[0].count == 1 && items[0].me_burst
+    assert items[1].count == std.u64.MAX
+}
