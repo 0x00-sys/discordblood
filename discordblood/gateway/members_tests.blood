@@ -1,0 +1,60 @@
+namespace discordblood
+
+test "member requests distinguish full lists, prefix queries and user lists" {
+    let guild = Id { value: 9 }
+    let full = MemberRequest { guild_id: guild, filter: .All, nonce: "a\"b" }
+    assert (try member_query(full, 0)).is_err()
+    assert member_query(full, INTENT_GUILD_MEMBERS)?.frame == r#"{"op":8,"d":{"guild_id":"9","query":"","limit":0,"presences":false,"nonce":"a\"b"}}"#
+    let r = MemberRequest { guild_id: guild, filter: .Prefix { query: "ab", limit: 100 }, presences: true }
+    assert (try member_query(r, 0)).is_err()
+    assert member_query(r, INTENT_GUILD_PRESENCES)?.frame.contains(r#""query":"ab","limit":100,"presences":true"#)
+    r.presences = false
+    r.filter = .Users([Id { value: 1 }, guild])
+    let frame = member_query(r, 0)?.frame
+    assert frame.contains(r#""user_ids":["1","9"]"#) && !frame.contains("query")
+    r.nonce = std.text.repeat("é", 17)
+    assert (try member_query(r, 0)).is_err()
+    r.nonce = ""
+    for filter in [
+        MemberFilter.Users([]), .Users(Vec.filled(101, guild)), .Prefix { query: "", limit: 1 },
+        .Prefix { query: "a", limit: 101 }, .Prefix { query: std.text.repeat("x", 4096), limit: 1 },
+    ] {
+        r.filter = filter.clone()
+        assert (try member_query(r, 0)).is_err()
+    }
+}
+
+test "member requests wait for their own shard and retry failed writes" {
+    let b = Bot.new("test", Options { intents: INTENT_GUILD_MEMBERS, queue: 3 })
+    defer b.close()
+    let a = MemberRequest { guild_id: Id { value: 1 << 22 }, filter: .All }
+    b.request_members(a)?
+    b.request_members(a)?
+    b.request_members(MemberRequest { guild_id: Id { value: 3 << 22 }, filter: .All })?
+    assert (try b.request_members(a)).is_err()
+    let s = Session.new(1, 2, 0)
+    let q = b.requests.with { mut queue => queue.clone() }
+    assert next_query(q, Session.new(0, 2, 0), 0).is_none()
+    for _ in 0..2 {
+        let .Some(item) = next_query(q, s, 0) else { assert false; return }
+        assert item.guild == a.guild_id
+    }
+    let .Some(item) = next_query(q, s, 1) else { assert false; return }
+    query_sent(mut q, item, 1)
+    let .Some(other) = next_query(q, s, 2) else { assert false; return }
+    assert other.guild != item.guild
+    query_sent(mut q, other, 2)
+    assert next_query(q, s, 30 * SECOND).is_none()
+    assert next_query(q, s, 30 * SECOND + 1) is .Some(next) && next.guild == item.guild
+    b.stop()
+    assert (try b.request_members(a)).is_err()
+}
+
+test "member chunks retain the nonce, missing IDs, guild and presences" {
+    let e = Event { shard: 0, name: "GUILD_MEMBERS_CHUNK", json: r#"{"guild_id":"8","nonce":"a","members":[{"user":{"id":"4"}}],"chunk_index":0,"chunk_count":1,"not_found":["5"],"presences":[{"user":{"id":"4"},"status":"new","activities":[{"type":19,"name":"x"}]}]}"# }
+    let .Some(chunk) = e.guild_members_chunk()? else { assert false; return }
+    assert chunk.members[0].guild_id == .Some(chunk.guild_id)
+    assert chunk.nonce == .Some("a") && chunk.not_found[0].value == 5
+    assert chunk.presences[0].activities[0].kind == 19
+    assert Event { shard: 0, name: "OTHER", json: "null" }.guild_members_chunk()?.is_none()
+}

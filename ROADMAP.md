@@ -56,7 +56,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 ## Gateway
 
 - [x] Status and activity
-- [ ] Request server members
+- [x] Request server members
 - [x] Compression
 - [x] Permission calculations
 
