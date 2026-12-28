@@ -156,7 +156,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 ### Channels and messages
 
-- [ ] Search server messages with filters and pagination
+- [x] Search server messages with filters and pagination
 - [ ] Search channel threads by name, tags and archive state
 - [x] Return index progress and retry delay for HTTP 202 from either search
 - [ ] Follow announcement channels
