@@ -100,7 +100,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Autocomplete
 - [x] Buttons and select menus
 - [x] Modals
-- [ ] Components v2
+- [x] Components v2
 
 ## REST
 
