@@ -1,0 +1,40 @@
+namespace discordblood
+
+test "named intents match Discord's gateway bits" {
+    assert INTENT_GUILDS == 1
+    assert INTENT_GUILD_MEMBERS == 2
+    assert INTENT_GUILD_MODERATION == 4
+    assert INTENT_GUILD_EXPRESSIONS == 8
+    assert INTENT_GUILD_INTEGRATIONS == 16
+    assert INTENT_GUILD_WEBHOOKS == 32
+    assert INTENT_GUILD_INVITES == 64
+    assert INTENT_GUILD_VOICE_STATES == 128
+    assert INTENT_GUILD_PRESENCES == 256
+    assert INTENT_GUILD_MESSAGES == 512
+    assert INTENT_GUILD_MESSAGE_REACTIONS == 1024
+    assert INTENT_GUILD_MESSAGE_TYPING == 2048
+    assert INTENT_DIRECT_MESSAGES == 4096
+    assert INTENT_DIRECT_MESSAGE_REACTIONS == 8192
+    assert INTENT_DIRECT_MESSAGE_TYPING == 16_384
+    assert INTENT_MESSAGE_CONTENT == 32_768
+    assert INTENT_GUILD_SCHEDULED_EVENTS == 65_536
+    assert INTENT_AUTO_MODERATION_CONFIGURATION == 1_048_576
+    assert INTENT_AUTO_MODERATION_EXECUTION == 2_097_152
+    assert INTENT_GUILD_MESSAGE_POLLS == 16_777_216
+    assert INTENT_DIRECT_MESSAGE_POLLS == 33_554_432
+}
+
+test "standard intents exclude exactly the three privileged intents" {
+    let privileged = INTENT_GUILD_MEMBERS | INTENT_GUILD_PRESENCES | INTENT_MESSAGE_CONTENT
+    assert INTENTS_NONE == 0
+    assert INTENTS_ALL == 0x0331_ffff
+    assert (INTENTS_STANDARD & privileged) == 0
+    assert (INTENTS_STANDARD | privileged) == INTENTS_ALL
+}
+
+test "identify sends the ping bot's combined intents as a number" {
+    let options = Options { intents: INTENT_GUILD_MESSAGES | INTENT_MESSAGE_CONTENT }
+    let s = Session.new(0, 1, options.intents)
+    let frame = s.identify(std.Redacted.new(""))
+    assert std.json.Cursor.new(frame).field("d")?.field("intents")?.as_u64()? == 33_280
+}
