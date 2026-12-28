@@ -35,6 +35,23 @@ pub struct Channel {
     pub default_sort_order: Option<u64> = .None,
     pub default_forum_layout: u64 = 0,
     pub thread_metadata: Option<ThreadMetadata> = .None,
+    /// True on THREAD_CREATE when Discord creates the thread.
+    pub newly_created: bool = false,
+    @std.Json(rename: "member", raw: true, omit_empty: true)
+    pub raw_member: str = "",
+}
+
+/// The current user's embedded membership, or None if absent or malformed.
+pub fn Channel.thread_member(channel: Channel) -> Option<GatewayThreadMember> {
+    if channel.raw_member.is_empty() { return .None }
+    let .Ok(m) = try std.json.decode<GatewayThreadMember>(channel.raw_member) else { return .None }
+    if (m.id ?? channel.id) != channel.id { return .None }
+    if channel.guild_id is .Some(guild) && (m.guild_id ?? guild) != guild { return .None }
+    if m.member is .Some(member) {
+        if member.guild_id is .Some(guild) && ((channel.guild_id ?? guild) != guild || (m.guild_id ?? guild) != guild) { return .None }
+        if member.user is .Some(user) && (m.user_id ?? user.id) != user.id { return .None }
+    }
+    .Some(move m)
 }
 
 @derive(std.Json)

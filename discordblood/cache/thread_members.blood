@@ -6,13 +6,13 @@ pub fn Bot.cached_thread_member(b: Bot, thread: Id, user: Id) -> Option<ThreadMe
 }
 
 @derive(std.Json)
-priv struct GatewayThreadMember {
-    id: Option<Id> = .None,
-    user_id: Option<Id> = .None,
-    guild_id: Option<Id> = .None,
-    join_timestamp: str,
-    flags: u64,
-    member: Option<Member> = .None,
+pub struct GatewayThreadMember {
+    pub id: Option<Id> = .None,
+    pub user_id: Option<Id> = .None,
+    pub guild_id: Option<Id> = .None,
+    pub join_timestamp: str,
+    pub flags: u64,
+    pub member: Option<Member> = .None,
 }
 
 @derive(std.Json)
