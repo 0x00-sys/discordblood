@@ -164,7 +164,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] List voice regions
 - [ ] Set and clear voice channel status
 - [ ] Fetch voice states and edit stage suppression and requests to speak
-- [ ] Read back channel video quality, forum defaults and thread message totals
+- [x] Read back channel video quality, forum defaults and thread message totals
 - [ ] Add and remove invite target users individually and in bulk
 - [ ] Create invites with a CSV target list and reject conflicting inline IDs
 - [ ] Download or replace an invite's target list and check import status
