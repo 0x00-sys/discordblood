@@ -33,6 +33,8 @@ pub struct Event {
     pub json: str,
     /// The dispatch number within this shard's session.
     pub sequence: Option<u64> = .None,
+    /// Cache hits before an edit or deletion, in ID list order for bulk deletes.
+    pub previous_messages: Vec<PreviousMessage> = [],
 }
 
 pub struct Error {

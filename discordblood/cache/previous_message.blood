@@ -1,0 +1,51 @@
+namespace discordblood
+
+pub struct PreviousMessage {
+    pub id: Id,
+    priv record: Record,
+}
+
+pub fn PreviousMessage.decode(previous: PreviousMessage) -> Option<Message> {
+    decode_cached_message(previous.record)
+}
+
+/// For a single edit or deletion. For bulk deletes, use previous_messages.
+pub fn Event.previous_message(e: Event) -> Option<Message> {
+    if e.name != "MESSAGE_UPDATE" && e.name != "MESSAGE_DELETE" { return .None }
+    let .Some(previous) = e.previous_messages.get_view(0) else { return .None }
+    previous.decode()
+}
+
+priv fn matches_message(old: Record, shard: u64, channel: Id, guild: Option<Id>) -> bool {
+    old.shard == shard && old.channel == .Some(channel) && in_channel_scope(old, guild, shard)
+}
+
+priv fn delete_message(mut c: Cache, mut e: Event, id: Id, channel: Id, guild: Option<Id>) {
+    let key = CacheKey.Message(id)
+    let .Some(old) = c.entries.get_view(key) else { return }
+    if !matches_message(old, e.shard, channel, guild) { return }
+    e.previous_messages.push(PreviousMessage { id, record: old.to_owned() })
+    cache_remove(mut c, key)
+}
+
+priv fn cache_dispatch(b: Bot, mut e: Event) {
+    if b.options.cache_limit == 0 { return }
+    b.cache.with { mut c => apply_dispatch(mut c, mut e) catch { std.json.Bad { .. } => return } }
+}
+
+priv fn apply_dispatch(mut c: Cache, mut e: Event) fails { std.json.Bad } {
+    match e.name {
+        "MESSAGE_UPDATE" => {
+            if save_message(mut c, e)? is .Some(previous) { e.previous_messages.push(move previous) }
+        },
+        "MESSAGE_DELETE" => {
+            let m = std.json.decode<MessageDelete>(e.json)?
+            delete_message(mut c, mut e, m.id, m.channel_id, m.guild_id)
+        },
+        "MESSAGE_DELETE_BULK" => {
+            let m = std.json.decode<MessageDeleteBulk>(e.json)?
+            for id in m.ids { delete_message(mut c, mut e, id, m.channel_id, m.guild_id) }
+        },
+        _ => update_cache(mut c, e)?,
+    }
+}
