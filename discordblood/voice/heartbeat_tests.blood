@@ -1,0 +1,90 @@
+namespace discordblood
+
+const VOICE_HELLO: str = r#"{"op":8,"d":{"heartbeat_interval":1000,"v":8}}"#
+const VOICE_ACK: str = r#"{"op":6,"d":{"t":1}}"#
+
+test "voice hello starts heartbeats immediately with no sequence" {
+    let h = VoiceHeartbeat.new()
+    h.opened(SECOND)
+    assert h.receive(r#"{"op":2,"d":{"heartbeat_interval":2}}"#, SECOND) == .Nothing
+    assert h.tick(2 * SECOND) == .Nothing
+    assert h.receive(VOICE_HELLO, 2 * SECOND) == .Send(r#"{"op":3,"d":{"t":1,"seq_ack":-1}}"#)
+    assert h.wake_at() == 3 * SECOND
+    assert h.receive(VOICE_ACK, 3 * SECOND - 1) == .Nothing
+    assert h.tick(3 * SECOND - 1) == .Nothing
+    assert h.tick(3 * SECOND) == .Send(r#"{"op":3,"d":{"t":2,"seq_ack":-1}}"#)
+}
+
+test "voice heartbeats follow the last numbered frame through wraparound" {
+    let h = VoiceHeartbeat.new()
+    assert h.receive(r#"{"op":5,"seq":65535,"d":{}}"#, 0) == .Nothing
+    assert h.receive(VOICE_HELLO, 0) == .Send(r#"{"op":3,"d":{"t":1,"seq_ack":65535}}"#)
+    assert h.receive(r#"{"op":99,"seq":0,"d":[1,2]}"#, 1) == .Nothing
+    assert h.receive(r#"{"op":9,"d":null}"#, 2) == .Nothing
+    assert h.receive(VOICE_ACK, 3) == .Nothing
+    assert h.tick(SECOND) == .Send(r#"{"op":3,"d":{"t":2,"seq_ack":0}}"#)
+    assert h.receive_binary([1, 2, 99, 4]) == .Nothing
+    assert h.receive(r#"{"op":6,"d":{"t":2}}"#, SECOND + 1) == .Nothing
+    assert h.tick(2 * SECOND) == .Send(r#"{"op":3,"d":{"t":3,"seq_ack":258}}"#)
+}
+
+test "a delayed voice heartbeat gets a full interval and stale replies do not extend it" {
+    let h = VoiceHeartbeat.new()
+    assert h.receive(VOICE_HELLO, 0) is .Send(_)
+    assert h.receive(VOICE_ACK, MS) == .Nothing
+    assert h.tick(1500 * MS) is .Send(_)
+    assert h.receive(VOICE_ACK, 1600 * MS) == .Nothing
+    assert h.receive(r#"{"op":5,"seq":7,"d":{}}"#, 1700 * MS) == .Nothing
+    assert h.tick(2500 * MS - 1) == .Nothing
+    assert h.tick(2500 * MS) == .Reconnect { reason: "missed voice heartbeat ACK" }
+    assert h.seq_ack() == 7
+}
+
+test "a voice ACK arriving at the deadline cannot hide a timeout" {
+    let h = VoiceHeartbeat.new()
+    assert h.receive(VOICE_HELLO, 0) is .Send(_)
+    assert h.receive(VOICE_ACK, SECOND) is .Reconnect { .. }
+}
+
+test "reopening voice keeps the sequence and retires the old nonce" {
+    let h = VoiceHeartbeat.new()
+    assert h.receive(VOICE_HELLO, 0) is .Send(_)
+    assert h.receive_binary([0, 7, 25]) == .Nothing
+    h.opened(0)
+    assert h.receive(VOICE_HELLO, 0) == .Send(r#"{"op":3,"d":{"t":2,"seq_ack":7}}"#)
+    assert h.receive(VOICE_ACK, 1) == .Nothing
+    assert h.tick(SECOND) is .Reconnect { .. }
+    h.opened(SECOND)
+    assert h.tick(SECOND + HELLO_TIMEOUT - 1) == .Nothing
+    assert h.tick(SECOND + HELLO_TIMEOUT) == .Reconnect { reason: "no voice hello" }
+}
+
+test "voice refuses an older heartbeat format without accepting its sequence" {
+    let h = VoiceHeartbeat.new()
+    assert h.receive(r#"{"op":8,"seq":3,"d":{"heartbeat_interval":1000,"v":7}}"#, 0) is .Reconnect { .. }
+    assert h.seq_ack() == -1
+    assert h.tick(SECOND) == .Nothing
+}
+
+test "invalid voice intervals reconnect without overflowing" {
+    for ms in ["0", "-1", "9223372036855", "18446744073709551615", "null", "\"1\""] {
+        let h = VoiceHeartbeat.new()
+        assert h.receive("{\"op\":8,\"d\":{\"heartbeat_interval\":$ms}}", 0) is .Reconnect { .. }
+    }
+    let h = VoiceHeartbeat.new()
+    h.opened(std.u64.MAX - 1)
+    assert h.receive(r#"{"op":8,"d":{"heartbeat_interval":9223372036854}}"#, std.u64.MAX - 1) is .Send(_)
+    assert h.wake_at() == std.u64.MAX
+}
+
+test "malformed voice frames cannot change the sequence or acknowledge a heartbeat" {
+    let h = VoiceHeartbeat.new()
+    assert h.receive(VOICE_HELLO, 0) is .Send(_)
+    for frame in ["{", "{}", r#"{"op":5,"seq":-1}"#, r#"{"op":5,"seq":65536}"#,
+                  r#"{"op":6,"seq":4,"d":{}}"#, r#"{"op":6,"d":1}"#, r#"{"op":6,"d":{"t":"1"}}"#, VOICE_HELLO] {
+        assert h.receive(frame, 1) is .Reconnect { .. }
+    }
+    assert h.receive_binary([1, 2]) is .Reconnect { .. }
+    assert h.seq_ack() == -1
+    assert h.tick(SECOND) is .Reconnect { .. }
+}
