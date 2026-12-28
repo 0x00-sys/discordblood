@@ -1,0 +1,96 @@
+namespace discordblood
+
+test "guild pages keep shard zero and share a route across filters" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let path = "/api/v10/users/@me/guilds"
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?limit=200" }, 200, "[]")
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?limit=1&before=30&after=10&shard=0&with_counts=true" }, 200,
+            r#"[{"id":"20","permissions":"18446744073709551616","approximate_member_count":15,"approximate_presence_count":0}]"#)
+        assert b.guilds(GuildPage {})?.is_empty()
+        let guilds = b.guilds(GuildPage {
+            limit: 1, before: .Some(Id { value: 30 }), after: .Some(Id { value: 10 }), shard: .Some(0), with_counts: true,
+        })?
+        assert guilds.len() == 1 && guilds[0].id.value == 20
+        assert guilds[0].permissions == .Some("18446744073709551616")
+        assert guilds[0].approximate_member_count == .Some(15) && guilds[0].approximate_presence_count == .Some(0)
+        assert b.limits.with { mut l => l.buckets.len() == 1 && l.buckets.contains("GET /users/@me/guilds") }
+        for request in http.ClientStubCtrl.requests() {
+            assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bot test")
+        }
+    }
+}
+
+test "guild counts share the guild route and previews have their own route" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 10 }
+        let path = "/api/v10/guilds/10"
+        http.ClientStubCtrl.on(.Get, .Target { target: path.clone() }, 200, r#"{"id":"10","owner_id":"42"}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?with_counts=true" }, 200,
+            r#"{"id":"10","approximate_member_count":50,"approximate_presence_count":3}"#)
+        http.ClientStubCtrl.on_get("$path/preview", 200,
+            r#"{"id":"10","name":"Garden","description":null,"features":["DISCOVERABLE"],"approximate_member_count":50}"#)
+        let guild = b.guild(id, false)?
+        assert guild.owner_id == .Some(Id { value: 42 }) && guild.approximate_member_count.is_none()
+        let counted = b.guild(id, true)?
+        assert counted.approximate_member_count == .Some(50) && counted.approximate_presence_count == .Some(3)
+        let preview = b.guild_preview(id)?
+        assert preview.name == "Garden" && preview.features == ["DISCOVERABLE"] && preview.approximate_member_count == .Some(50)
+        assert b.limits.with { mut l =>
+            l.buckets.len() == 2 && l.buckets.contains("GET /guilds/10") && l.buckets.contains("GET /guilds/10/preview")
+        }
+    }
+}
+
+test "guild edits distinguish omitted fields from zero, false, empty lists and null" {
+    assert std.json.encode(GuildEdit {}) == "{}"
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_patch("/api/v10/guilds/10", 200, r#"{"id":"10","name":"Garden","afk_channel_id":"99"}"#)
+        let updated = b.edit_guild(Id { value: 10 }, GuildEdit {
+            name: .Some("Garden"), verification_level: .Set(0), default_message_notifications: .Set(0),
+            explicit_content_filter: .Set(0), afk_channel_id: .Set(Id { value: 99 }), afk_timeout: .Some(300),
+            system_channel_flags: .Some(0), features: .Some([]), description: .Clear,
+            premium_progress_bar_enabled: .Some(false), safety_alerts_channel_id: .Clear,
+        })?
+        assert updated.name == "Garden" && updated.afk_channel_id == .Some(Id { value: 99 })
+        let seen = http.ClientStubCtrl.requests()
+        assert seen[0].body is .Json { data } &&
+            data == r#"{"name":"Garden","verification_level":0,"default_message_notifications":0,"explicit_content_filter":0,"afk_channel_id":"99","afk_timeout":300,"system_channel_flags":0,"features":[],"description":null,"premium_progress_bar_enabled":false,"safety_alerts_channel_id":null}"#
+        assert b.limits.with { mut l => l.buckets.contains("PATCH /guilds/10") }
+    }
+}
+
+test "invalid guild limits and settings fail before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 10 }
+        for limit in [0u64, 201] { assert (try b.guilds(GuildPage { limit })).is_err() }
+        assert (try b.edit_guild(id, GuildEdit { verification_level: .Set(5) })).is_err()
+        assert (try b.edit_guild(id, GuildEdit { default_message_notifications: .Set(2) })).is_err()
+        assert (try b.edit_guild(id, GuildEdit { explicit_content_filter: .Set(3) })).is_err()
+        assert (try b.edit_guild(id, GuildEdit { afk_timeout: .Some(120) })).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "leaving a guild accepts no content and propagates Discord errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_delete("/api/v10/users/@me/guilds/10", 204, "")
+        http.ClientStubCtrl.on_delete("/api/v10/users/@me/guilds/20", 404, r#"{"code":10004}"#)
+        b.leave_guild(Id { value: 10 })?
+        assert (try b.leave_guild(Id { value: 20 })) is .Err(Error { reason: "Discord returned HTTP 404 (code 10004)" })
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && seen[0].body.is_empty() && seen[0].headers.get("authorization") == .Some("Bot test")
+        assert b.limits.with { mut l =>
+            l.buckets.contains("DELETE /users/@me/guilds/10") && l.buckets.contains("DELETE /users/@me/guilds/20")
+        }
+    }
+}

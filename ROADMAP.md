@@ -35,7 +35,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Channels
 - [ ] Threads
 - [x] Thread members
-- [ ] Servers
+- [x] Servers
 - [x] Members
 - [x] Bans
 - [x] Roles

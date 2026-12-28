@@ -1,0 +1,77 @@
+namespace discordblood
+
+@derive(Copy)
+pub struct GuildPage {
+    pub limit: u64 = 200,
+    pub before: Option<Id> = .None,
+    pub after: Option<Id> = .None,
+    /// Large bots must pass each value from zero up to, but excluding, the session start limit's max_concurrency.
+    pub shard: Option<u64> = .None,
+    pub with_counts: bool = false,
+}
+
+/// Omit fields to keep them. Use .Clear to send null.
+@derive(std.Json)
+pub struct GuildEdit {
+    @std.Json(omit_empty) pub name: Option<str> = .None,
+    @std.Json(omit_empty) pub verification_level: std.FieldPatch<u64> = .Unchanged,
+    @std.Json(omit_empty) pub default_message_notifications: std.FieldPatch<u64> = .Unchanged,
+    @std.Json(omit_empty) pub explicit_content_filter: std.FieldPatch<u64> = .Unchanged,
+    @std.Json(omit_empty) pub afk_channel_id: std.FieldPatch<Id> = .Unchanged,
+    @std.Json(omit_empty) pub afk_timeout: Option<u64> = .None,
+    @std.Json(omit_empty) pub icon: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub splash: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub discovery_splash: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub banner: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub system_channel_id: std.FieldPatch<Id> = .Unchanged,
+    @std.Json(omit_empty) pub system_channel_flags: Option<u64> = .None,
+    @std.Json(omit_empty) pub rules_channel_id: std.FieldPatch<Id> = .Unchanged,
+    @std.Json(omit_empty) pub public_updates_channel_id: std.FieldPatch<Id> = .Unchanged,
+    @std.Json(omit_empty) pub preferred_locale: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub features: Option<Vec<str>> = .None,
+    @std.Json(omit_empty) pub description: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub premium_progress_bar_enabled: Option<bool> = .None,
+    @std.Json(omit_empty) pub safety_alerts_channel_id: std.FieldPatch<Id> = .Unchanged,
+}
+
+/// Lists one page of partial guilds the bot belongs to.
+pub fn Bot.guilds(b: Bot, page: GuildPage) -> Vec<Guild> needs { Io } fails { Error } {
+    if page.limit < 1 || page.limit > 200 { fail Error { reason: "guild limit must be 1 to 200" } }
+    let path = "/users/@me/guilds"
+    let query = "?limit=${page.limit}"
+    if page.before is .Some(id) { query.push("&before=$id") }
+    if page.after is .Some(id) { query.push("&after=$id") }
+    if page.shard is .Some(shard) { query.push("&shard=$shard") }
+    if page.with_counts { query.push("&with_counts=true") }
+    b.request(.Get, "$path$query", "GET $path", "")?.decode<Vec<Guild>>()?
+}
+
+pub fn Bot.guild(b: Bot, guild: Id, with_counts: bool) -> Guild needs { Io } fails { Error } {
+    let path = "/guilds/$guild"
+    let query = if with_counts { "?with_counts=true" } else { "" }
+    b.request(.Get, "$path$query", "GET $path", "")?.decode<Guild>()?
+}
+
+pub fn Bot.guild_preview(b: Bot, guild: Id) -> Guild needs { Io } fails { Error } {
+    let path = "/guilds/$guild/preview"
+    b.request(.Get, path, "GET $path", "")?.decode<Guild>()?
+}
+
+pub fn Bot.edit_guild(b: Bot, guild: Id, edit: GuildEdit) -> Guild needs { Io } fails { Error } {
+    if edit.verification_level is .Set(level) && level > 4 { fail Error { reason: "invalid guild verification level" } }
+    if edit.default_message_notifications is .Set(level) && level > 1 { fail Error { reason: "invalid guild notification level" } }
+    if edit.explicit_content_filter is .Set(level) && level > 2 { fail Error { reason: "invalid guild content filter" } }
+    if edit.afk_timeout is .Some(seconds) {
+        match seconds {
+            60 | 300 | 900 | 1800 | 3600 => {},
+            _ => fail Error { reason: "invalid guild AFK timeout" },
+        }
+    }
+    let path = "/guilds/$guild"
+    b.request(.Patch, path, "PATCH $path", std.json.encode(edit))?.decode<Guild>()?
+}
+
+pub fn Bot.leave_guild(b: Bot, guild: Id) needs { Io } fails { Error } {
+    let path = "/users/@me/guilds/$guild"
+    let _ = b.request(.Delete, path, "DELETE $path", "")?
+}
