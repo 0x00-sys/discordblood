@@ -47,7 +47,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [ ] Soundboard
 - [ ] Scheduled events
 - [ ] Stages
-- [ ] Auto moderation
+- [x] Auto moderation
 - [ ] Audit log
 - [ ] Application
 - [ ] Entitlements
