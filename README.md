@@ -216,34 +216,34 @@ For the fault test, replace `-e SCENARIO=1` with `-e SHARDS=2 -e EVENTS=8000 -e 
 
 ## Benchmarks
 
-For the closest comparison, use the two `typed` rows. Both bots decode the seven counted events and leave caching off. In both workloads, discordblood processed more events per second and discordgo replied to commands sooner.
+Compare the `typed` rows. Both bots decode the same seven event types with caching off. On eight shards, discordblood processed 2.37 times as many events per second as discordgo. On one shard, it processed 3.73 times as many. Discordgo had lower median and p99 reply latency in both workloads.
 
 **10,000 servers on 8 shards**
 
 | Bot and mode | Events/s | CPU µs/event | Idle MB | After MB | CPU at 350/s | Reply p50 ms | Reply p99 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| discordblood `none` | 370,717 | 8.0 | 20 | 28 | 6.9% | 1.785 | 3.236 |
-| discordblood `typed` | 270,564 | 11.0 | 22 | 33 | 9.8% | 2.090 | 3.384 |
-| discordblood `cache` | 110,343 | 19.9 | 37 | 58 | 10.5% | 2.083 | 3.622 |
-| discordgo `raw` | 81,343 | 35.6 | 53 | 61 | 14.0% | 1.556 | 2.198 |
-| discordgo `typed` | 113,706 | 25.2 | 52 | 59 | 10.8% | 1.512 | 2.641 |
-| discordgo `full` | 102,215 | 28.6 | 432 | 997 | 12.4% | 1.692 | 3.049 |
+| discordblood `none` | 388,699 | 7.7 | 21 | 28 | 7.0% | 1.672 | 2.814 |
+| discordblood `typed` | 269,017 | 11.1 | 21 | 31 | 9.4% | 1.936 | 2.915 |
+| discordblood `cache` | 107,108 | 20.2 | 37 | 58 | 10.1% | 1.930 | 3.796 |
+| discordgo `raw` | 80,559 | 35.4 | 53 | 61 | 14.5% | 1.521 | 2.818 |
+| discordgo `typed` | 113,328 | 25.6 | 50 | 59 | 11.2% | 1.488 | 2.353 |
+| discordgo `full` | 103,568 | 28.1 | 425 | 1,000 | 12.0% | 1.563 | 2.408 |
 
 **1,000 servers on 1 shard**
 
 | Bot and mode | Events/s | CPU µs/event | Idle MB | After MB | CPU at 350/s | Reply p50 ms | Reply p99 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| discordblood `none` | 148,638 | 10.8 | 12 | 18 | 6.6% | 2.062 | 7.708 |
-| discordblood `typed` | 144,616 | 15.0 | 12 | 19 | 8.7% | 2.136 | 6.427 |
-| discordblood `cache` | 92,649 | 19.4 | 23 | 43 | 10.0% | 2.215 | 7.588 |
-| discordgo `raw` | 33,602 | 35.4 | 51 | 53 | 14.2% | 1.726 | 4.390 |
-| discordgo `typed` | 35,705 | 23.8 | 51 | 53 | 11.1% | 1.731 | 5.048 |
-| discordgo `full` | 42,856 | 26.5 | 88 | 245 | 11.3% | 1.857 | 4.807 |
+| discordblood `none` | 141,175 | 11.4 | 12 | 17 | 6.5% | 1.941 | 7.730 |
+| discordblood `typed` | 135,876 | 15.9 | 12 | 19 | 9.0% | 2.181 | 8.091 |
+| discordblood `cache` | 90,197 | 20.0 | 23 | 43 | 10.0% | 2.219 | 8.148 |
+| discordgo `raw` | 33,028 | 35.5 | 51 | 53 | 14.6% | 1.814 | 3.757 |
+| discordgo `typed` | 36,444 | 23.2 | 51 | 52 | 11.1% | 1.784 | 4.995 |
+| discordgo `full` | 43,542 | 25.9 | 86 | 249 | 12.6% | 1.799 | 4.292 |
 
 - In `none`, discordblood reads just the fields the bot uses. The [pinned discordgo fork](https://github.com/0x00-sys/discordgo/blob/b91dc83c07eb/wsapi.go#L1809-L1849) decodes registered events for a raw handler. The `raw` bot then parses message creates and edits again.
 - Both cache modes use typed handlers. Blood's `cache` shares a 10,000-record limit across shards. Go's `full` uses the fork's default state and retains no messages.
-- Each value is the median of three runs on 28 December 2026. Docker ran Linux amd64 images on an Apple M4 Pro. The bot and the simulated Discord server each had three separate CPU cores. These results include x86 emulation.
-- The [runner](bench/run.sh) measures CPU use and reply latency at 350 events/s over TLS, then measures throughput and CPU time per event over 400,000 events after a 60,000-event warmup. Memory is the container working set before traffic and after the flood. All 36 trials passed the event count and reply checks.
+- Each value is the median of three runs on 28 December 2026 with [discordblood `442d779`](https://github.com/0x00-sys/discordblood/tree/442d779a9930af9e415f98f2152d967f9d27e352), Blood 0.0.25 and [discordgo `b91dc83`](bench/go/go.mod). Docker ran Linux amd64 images on an Apple M4 Pro. The bot and the simulated Discord server used separate sets of three virtual CPUs. These results include x86 emulation.
+- The [runner](bench/run.sh) measures CPU use and reply latency at 350 events/s over TLS for eight seconds, then measures throughput and CPU time per event over 400,000 events after a 60,000-event warmup. Memory is the container working set before traffic and after the flood. All 36 trials passed the event count and reply checks.
 
 To repeat a trial, give Docker at least six cores and run the benchmark on its own. Use `1000 1` for the smaller workload. Run each mode three times.
 
