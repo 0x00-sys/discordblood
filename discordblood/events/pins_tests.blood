@@ -1,0 +1,21 @@
+namespace discordblood
+
+test "pin updates preserve timestamps and accept DMs with no pins" {
+    let json = r#"{"channel_id":"7","guild_id":"8","last_pin_timestamp":"2026-07-13T09:10:11.123Z","extra":42}"#
+    let e = Event { shard: 0, name: "CHANNEL_PINS_UPDATE", json: json.clone() }
+    let pins = e.channel_pins_update()?.get()?
+    assert pins.channel_id.value == 7 && pins.guild_id.get()?.value == 8
+    assert pins.last_pin_timestamp == .Some("2026-07-13T09:10:11.123Z") && e.json == json
+    for data in [r#"{"channel_id":9}"#, r#"{"channel_id":9,"last_pin_timestamp":null}"#] {
+        e.json = data.clone()
+        let dm = e.channel_pins_update()?.get()?
+        assert dm.channel_id.value == 9 && dm.guild_id.is_none() && dm.last_pin_timestamp.is_none()
+    }
+}
+
+test "only matching pin events require a channel" {
+    let e = Event { shard: 0, name: "UNKNOWN", json: "{}" }
+    assert e.channel_pins_update()?.is_none()
+    e.name = "CHANNEL_PINS_UPDATE"
+    assert (try e.channel_pins_update()).is_err() && e.json == "{}"
+}

@@ -39,12 +39,10 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
     if !valid_stages(c, guild, g.stage_instances) { return }
     let scheduled = std.mem.replace(mut g.guild_scheduled_events, [])
     if !prepare_scheduled_events(c, e, guild, mut scheduled)? { return }
-    let voices: Vec<UserVoiceState> = []
-    if e.name == "GUILD_CREATE" && tracks(c, .VoiceState) &&
-        std.json.Cursor.new(e.json).get_field("voice_states")? is .Some(items) {
-        voices = items.decode<Vec<UserVoiceState>>()?
-        if !prepare_voice_states(c, guild, mut voices) { return }
-    }
+    let voices = if e.name == "GUILD_CREATE" && tracks(c, .VoiceState) {
+        std.mem.replace(mut g.voice_states, [])
+    } else { [] }
+    if !voices.is_empty() && !prepare_voice_states(c, guild, mut voices) { return }
     let threads: Vec<ChannelChange> = []
     if tracks(c, .ThreadMember) && e.name == "GUILD_CREATE" && !g.threads.is_empty() {
         threads = std.json.Cursor.new(e.json).field("threads")?.decode<Vec<ChannelChange>>()?
