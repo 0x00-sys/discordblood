@@ -1,12 +1,5 @@
 namespace discordblood
 
-@derive(std.Json)
-priv struct ChannelPinsUpdate {
-    channel_id: Id,
-    guild_id: Option<Id> = .None,
-    last_pin_timestamp: Option<str> = .None,
-}
-
 priv fn cache_pins(mut c: Cache, e: Event) fails { std.json.Bad } {
     let pins = std.json.decode<ChannelPinsUpdate>(e.json)?
     let .Some(old) = c.entries.get_view(.Channel(pins.channel_id)) else { return }
