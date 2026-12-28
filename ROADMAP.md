@@ -182,7 +182,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Create invites with a CSV target list and reject conflicting inline IDs
 - [x] Download or replace an invite's target list and check import status
 - [x] Accept raw and percent-encoded reaction emoji without double encoding
-- [x] Set bot-wide allowed mentions for message sends, edits and uploads. Preserve explicit overrides, including no mentions
+- [x] Set bot-wide allowed mentions for channel sends, edits and uploads. Let callers override them or pass `AllowedMentions {}` to suppress all mentions
 - [x] Apply bot mention defaults and explicit overrides to forum posts and webhooks, including uploads
 - [x] Apply bot mention defaults and explicit overrides to interaction replies, updates and followups, including uploads
 - [x] Keep or remove attachments on edits without uploading a file
