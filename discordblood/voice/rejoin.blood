@@ -2,8 +2,13 @@ namespace discordblood
 
 /// On Rejoin, queue once and close this gateway. Retry a full queue before closing. Use take_voice_credentials on both updates.
 pub fn VoiceGateway.request_rejoin(mut g: VoiceGateway, b: Bot) -> bool needs { std.sys.Clock } fails { Error } {
-    if g.recovery.action != .Some(.Rejoin) { return false }
+    queue_voice_rejoin(mut g, b, .None)?
+}
+
+priv fn queue_voice_rejoin(mut g: VoiceGateway, b: Bot, generation: Option<u64>) -> bool needs { std.sys.Clock } fails { Error } {
+    if g.recovery() != .Some(.Rejoin) { return false }
     let queued = request_voice_recovery(b, g.recovery.guild, true, { join =>
+        if generation is .Some(id) && join.generation != id { return false }
         if join.pending || !join.sent || join.generation != join.issued_generation || join.server.is_some() { return false }
         if join.change is .Ready && !join.moving { return false }
         let .Some(issued) = join.issued else { return false }
