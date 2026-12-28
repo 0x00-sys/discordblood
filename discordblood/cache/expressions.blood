@@ -1,0 +1,36 @@
+namespace discordblood
+
+/// One cache slot holds the full list, including an empty one.
+pub fn Bot.cached_emojis(b: Bot, guild: Id) -> Option<Vec<Emoji>> { cached<Vec<Emoji>>(b, .Emojis(guild)) }
+
+/// One cache slot holds the full list, including an empty one.
+pub fn Bot.cached_stickers(b: Bot, guild: Id) -> Option<Vec<Sticker>> { cached<Vec<Sticker>>(b, .Stickers(guild)) }
+
+priv fn cache_emojis(mut c: Cache, shard: u64, guild: Id, emojis: Vec<Emoji>) {
+    cache_put(mut c, .Emojis(guild), Record { shard, guild: .Some(guild), channel: .None, json: std.json.encode(emojis) })
+}
+
+priv fn cache_stickers(mut c: Cache, shard: u64, guild: Id, stickers: Vec<Sticker>) {
+    for sticker in stickers {
+        if (sticker.guild_id ?? guild) != guild { return }
+    }
+    cache_put(mut c, .Stickers(guild), Record { shard, guild: .Some(guild), channel: .None, json: std.json.encode(stickers) })
+}
+
+priv fn expression_shard(c: Cache, guild: Id) -> Option<u64> {
+    if c.entries.get_view(.Guild(guild)) is .Some(item) { return .Some(item.shard) }
+    if c.entries.get_view(.Emojis(guild)) is .Some(item) { return .Some(item.shard) }
+    if c.entries.get_view(.Stickers(guild)) is .Some(item) { return .Some(item.shard) }
+    .None
+}
+
+priv fn cache_expression_event(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let data = std.json.Cursor.new(e.json)
+    let guild = data.field("guild_id")?.decode<Id>()?
+    if expression_shard(c, guild) != .Some(e.shard) { return }
+    if e.name == "GUILD_EMOJIS_UPDATE" {
+        cache_emojis(mut c, e.shard, guild, data.field("emojis")?.decode<Vec<Emoji>>()?)
+    } else {
+        cache_stickers(mut c, e.shard, guild, data.field("stickers")?.decode<Vec<Sticker>>()?)
+    }
+}

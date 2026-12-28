@@ -50,7 +50,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Cache presences from server events and member chunks without clearing omitted user fields
 - [ ] Track normal and burst reactions, including removals by emoji and duplicate bot events
 - [ ] Apply poll votes to known answers when results are cached
-- [ ] Refresh cached emoji and sticker lists from server events
+- [x] Refresh cached emoji and sticker lists from server events
 - [ ] Track soundboard changes and full list replacements
 - [ ] Track stage instances from server creation through deletion
 - [ ] Track scheduled events and preserve attendance counts across partial updates
