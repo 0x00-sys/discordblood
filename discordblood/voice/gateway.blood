@@ -43,24 +43,33 @@ priv struct VoiceIdentify {
 pub fn VoiceGateway.connect(server: Id, user: Id, session_id: str, endpoint: str, token: std.Redacted<str>,
     sinks: VoiceSinks = VoiceSinks {}) -> VoiceGateway
     needs { Io } fails { Error } {
+    let url = voice_address(server, user, session_id, endpoint, token)?
+    let conn = dial_voice(url)?
+    identify_voice(move conn, server, user, session_id, token, sinks, 0)?
+}
+
+priv fn voice_address(server: Id, user: Id, session_id: str, endpoint: str, token: std.Redacted<str>) -> str fails { Error } {
     let .Some(url) = voice_gateway_url(endpoint) else { fail Error { reason: "invalid voice gateway endpoint" } }
     if server.value == 0 || user.value == 0 || session_id.is_empty() || token.expose().is_empty() {
         fail Error { reason: "missing voice gateway credentials" }
     }
-    let conn = http.WsConn.connect(url, [], .None, http.WsDialConfig {}) catch {
+    url
+}
+
+priv fn dial_voice(url: str) -> http.WsConn needs { Io } fails { Error } {
+    http.WsConn.connect(url, [], .None, http.WsDialConfig {}) catch {
         err => fail Error { reason: "voice gateway connect failed: ${socket_reason(err)}" },
     }
-    identify_voice(move conn, server, user, session_id, token, sinks)?
 }
 
 priv fn identify_voice(move conn: http.WsConn, server: Id, user: Id, session_id: str, token: std.Redacted<str>,
-    sinks: VoiceSinks) -> VoiceGateway
+    sinks: VoiceSinks, max_dave_version: u16) -> VoiceGateway
     needs { Io } fails { Error } {
     let heartbeat = VoiceHeartbeat.new()
     heartbeat.opened(std.sys.Clock.now())
     let data = VoiceIdentify {
         server_id: server, user_id: user, session_id: session_id.clone(), token: token.expose().to_owned(),
-        max_dave_protocol_version: 0,
+        max_dave_protocol_version: max_dave_version,
     }
     if !say(mut conn, "{\"op\":0,\"d\":${std.json.encode(data)}}") {
         conn.abort()
