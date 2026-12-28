@@ -5,15 +5,6 @@ pub fn Bot.cached_stage_instance(b: Bot, id: Id) -> Option<StageInstance> {
     cached<StageInstance>(b, .StageInstance(id))
 }
 
-priv fn guild_cache_shard(c: Cache, guild: Id) -> Option<u64> {
-    if expression_shard(c, guild) is .Some(shard) { return .Some(shard) }
-    if !c.guild_sizes.contains(guild) { return .None }
-    for id in c.stage_channels.values_view() {
-        if c.entries.get_view(.StageInstance(id)) is .Some(item) && item.guild == .Some(guild) { return .Some(item.shard) }
-    }
-    .None
-}
-
 priv fn valid_stages(c: Cache, guild: Id, stages: Vec<StageInstance>) -> bool {
     let ids = Set.new<Id>()
     let channels = Set.new<Id>()

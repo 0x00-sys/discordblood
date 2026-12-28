@@ -1,0 +1,226 @@
+namespace discordblood
+
+priv const HORN_SOUND: str = r#"{"sound_id":"5","name":"Horn","volume":0.5,"available":true,
+    "emoji_id":"8","user":{"id":"7","username":"Creator"}}"#
+priv const POP_SOUND: str = r#"{"sound_id":"6","guild_id":"3","name":"Pop","volume":1,"available":true}"#
+
+priv fn remember_sounds(b: Bot) {
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json:
+        "{\"id\":\"3\",\"name\":\"Server\",\"soundboard_sounds\":[$HORN_SOUND]}" })
+}
+
+test "soundboard patches keep omitted fields and earlier snapshots until deletion" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+    defer b.close()
+    let id = Id { value: 5 }
+    remember_sounds(b)
+    let .Some(before) = b.cached_soundboard_sound(id) else { assert false; return }
+    assert before.guild_id == .Some(Id { value: 3 }) && before.emoji_id == .Some(Id { value: 8 })
+    cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_UPDATE", json:
+        r#"{"guild_id":"3","sound_id":"5","volume":0,"available":false,"emoji_id":null,"emoji_name":"star"}"# })
+    cache_event(b, Event { shard: 0, name: "GUILD_UPDATE", json: r#"{"id":"3","name":"New"}"# })
+    assert b.cached_guild(Id { value: 3 }) is .Some(g) && g.name == "New" && g.soundboard_sounds.is_empty()
+    let .Some(after) = b.cached_soundboard_sound(id) else { assert false; return }
+    assert after.name == "Horn" && !after.available && after.volume == 0.0
+    assert after.emoji_id.is_none() && after.emoji_name == .Some("star")
+    assert after.user is .Some(u) && u.username == "Creator"
+    cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_UPDATE", json:
+        r#"{"guild_id":"3","sound_id":"5","name":"New","emoji_name":null,"user":null}"# })
+    assert b.cached_soundboard_sound(id) is .Some(s) && s.name == "New" && s.emoji_name.is_none() && s.user.is_none()
+    cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_DELETE", json: r#"{"guild_id":"3","sound_id":"5"}"# })
+    assert b.cached_soundboard_sound(id).is_none() && b.cache.with({ mut c => c.entries.len() == 1 })
+    assert before.available && before.volume == 0.5 && after.user.is_some()
+}
+
+test "soundboard creates replace a sound and complete edits can fill a cache miss" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 3 })
+    defer b.close()
+    remember_sounds(b)
+    let create = Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_CREATE", json: POP_SOUND.replace(r#""6""#, r#""5""#) }
+    cache_event(b, create)
+    cache_event(b, create)
+    assert b.cached_soundboard_sound(Id { value: 5 }) is .Some(s) && s.name == "Pop" && s.user.is_none()
+    cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_UPDATE", json: POP_SOUND })
+    assert b.cached_soundboard_sound(Id { value: 6 }) is .Some(s) && s.volume == 1.0
+    assert b.cache.with({ mut c => c.entries.len() == 3 })
+}
+
+test "soundboard lists replace only their guild and distinguish omitted and empty arrays" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 5 })
+    defer b.close()
+    let id = Id { value: 5 }
+    let pop = Id { value: 6 }
+    let other = HORN_SOUND.replace(r#""5""#, r#""9""#)
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: "{\"id\":\"4\",\"soundboard_sounds\":[$other]}" })
+    remember_sounds(b)
+    for name in ["GUILD_SOUNDBOARD_SOUNDS_UPDATE", "SOUNDBOARD_SOUNDS", "GUILD_UPDATE"] {
+        let field = if name == "GUILD_UPDATE" { "id" } else { "guild_id" }
+        let event = Event { shard: 0, name: name.clone(), json: "{\"$field\":\"3\",\"soundboard_sounds\":[$HORN_SOUND,$POP_SOUND]}" }
+        cache_event(b, event)
+        assert b.cached_soundboard_sound(id).is_some() && b.cached_soundboard_sound(pop).is_some()
+        event.json = "{\"$field\":\"3\",\"soundboard_sounds\":[$POP_SOUND]}"
+        cache_event(b, event)
+        assert b.cached_soundboard_sound(id).is_none() && b.cached_soundboard_sound(pop).is_some()
+        event.json = "{\"$field\":\"3\"}"
+        cache_event(b, event)
+        assert b.cached_soundboard_sound(pop).is_some()
+        event.json = "{\"$field\":\"3\",\"soundboard_sounds\":[]}"
+        cache_event(b, event)
+        assert b.cached_soundboard_sound(pop).is_none() && b.cached_soundboard_sound(Id { value: 9 }).is_some()
+        assert b.cached_guild(Id { value: 3 }) is .Some(g) && g.name == "Server" && g.soundboard_sounds.is_empty()
+        assert b.cache.with({ mut c => c.entries.len() == 3 })
+    }
+}
+
+test "malformed soundboard lists and foreign sound IDs cannot partially replace a full cache" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 3 })
+    defer b.close()
+    remember_sounds(b)
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"4"}"# })
+    let wrong = POP_SOUND.replace(r#""3""#, r#""4""#)
+    let zero = POP_SOUND.replace(r#""6""#, r#""0""#)
+    let loud = POP_SOUND.replace(r#""volume":1"#, r#""volume":2"#)
+    for name in ["GUILD_CREATE", "GUILD_UPDATE", "GUILD_SOUNDBOARD_SOUNDS_UPDATE", "SOUNDBOARD_SOUNDS"] {
+        let field = if name == "GUILD_CREATE" || name == "GUILD_UPDATE" { "id" } else { "guild_id" }
+        for list in ["null", "[$POP_SOUND,{}]", "[$wrong]", "[$zero]", "[$loud]", "[$POP_SOUND,$POP_SOUND]"] {
+            cache_event(b, Event { shard: 0, name: name.clone(), json: "{\"$field\":\"3\",\"soundboard_sounds\":$list}" })
+        }
+        cache_event(b, Event { shard: 0, name: name.clone(), json: "{\"$field\":\"4\",\"soundboard_sounds\":[$HORN_SOUND]}" })
+        assert b.cached_soundboard_sound(Id { value: 5 }) is .Some(s) && s.guild_id == .Some(Id { value: 3 })
+        assert b.cached_soundboard_sound(Id { value: 6 }).is_none()
+        assert b.cached_guild(Id { value: 3 }) is .Some(g) && g.name == "Server"
+        assert b.cached_guild(Id { value: 4 }).is_some()
+    }
+}
+
+test "invalid or out of scope soundboard changes leave a full cache intact" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 3 })
+    defer b.close()
+    remember_sounds(b)
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"4"}"# })
+    let existing = POP_SOUND.replace(r#""6""#, r#""5""#)
+    for name in ["GUILD_SOUNDBOARD_SOUND_CREATE", "GUILD_SOUNDBOARD_SOUND_UPDATE", "GUILD_SOUNDBOARD_SOUND_DELETE"] {
+        for json in [existing.replace(r#""3""#, r#""4""#), HORN_SOUND, r#"{"guild_id":"3"}"#,
+            POP_SOUND.replace(r#""3""#, r#""9""#), POP_SOUND.replace(r#""6""#, r#""0""#)] {
+            cache_event(b, Event { shard: 0, name: name.clone(), json: json.clone() })
+        }
+        cache_event(b, Event { shard: 1, name: name.clone(), json: existing.clone() })
+        cache_event(b, Event { shard: 1, name: name.clone(), json: POP_SOUND })
+    }
+    for json in [r#"{"guild_id":"3","sound_id":"5","name":null}"#, r#"{"guild_id":"3","sound_id":"5","volume":-1}"#,
+        r#"{"guild_id":"3","sound_id":"6","name":"Partial"}"#] {
+        cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_UPDATE", json: json.clone() })
+    }
+    assert b.cached_soundboard_sound(Id { value: 5 }) is .Some(s) && s.name == "Horn" && s.volume == 0.5
+    assert b.cached_soundboard_sound(Id { value: 6 }).is_none()
+    assert b.cached_guild(Id { value: 3 }).is_some() && b.cached_guild(Id { value: 4 }).is_some()
+}
+
+test "soundboard records share the limit and keep the shard after guild eviction" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    remember_sounds(b)
+    assert b.cached_soundboard_sound(Id { value: 5 }).is_none()
+    let create = Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_CREATE", json: POP_SOUND }
+    cache_event(b, create)
+    assert b.cached_guild(Id { value: 3 }).is_none()
+    cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_UPDATE", json:
+        r#"{"guild_id":"3","sound_id":"6","name":"New"}"# })
+    for name in ["GUILD_SOUNDBOARD_SOUNDS_UPDATE", "SOUNDBOARD_SOUNDS", "GUILD_UPDATE", "GUILD_DELETE"] {
+        cache_event(b, Event { shard: 1, name: name.clone(), json: r#"{"id":"3","guild_id":"3","soundboard_sounds":[]}"# })
+    }
+    assert b.cached_soundboard_sound(Id { value: 6 }) is .Some(s) && s.name == "New"
+    let list = Event { shard: 0, name: "SOUNDBOARD_SOUNDS", json: "{\"guild_id\":\"3\",\"soundboard_sounds\":[$HORN_SOUND]}" }
+    cache_event(b, list)
+    assert b.cached_soundboard_sound(Id { value: 5 }).is_some() && b.cached_soundboard_sound(Id { value: 6 }).is_none()
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"3"}"# })
+    cache_event(b, create)
+    cache_event(b, list)
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+}
+
+test "older soundboard edits and lists cannot undo a replacement or deletion" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 3 })
+    defer b.close()
+    let id = Id { value: 6 }
+    remember_sounds(b)
+    let create = Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_CREATE", json: POP_SOUND, sequence: .Some(10) }
+    cache_event(b, create)
+    let edit = Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_UPDATE", json:
+        r#"{"guild_id":"3","sound_id":"6","name":"New"}"#, sequence: .Some(11) }
+    cache_event(b, edit)
+    cache_event(b, create)
+    let clear = Event { shard: 0, name: "SOUNDBOARD_SOUNDS", json: r#"{"guild_id":"3","soundboard_sounds":[]}"#, sequence: .Some(9) }
+    cache_event(b, clear)
+    assert b.cached_soundboard_sound(id) is .Some(s) && s.name == "New"
+    cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_DELETE", json:
+        r#"{"guild_id":"3","sound_id":"6"}"#, sequence: .Some(12) })
+    cache_event(b, create)
+    assert b.cached_soundboard_sound(id).is_none()
+    clear.sequence = .Some(14)
+    cache_event(b, clear)
+    cache_event(b, Event { shard: 0, name: "GUILD_UPDATE", sequence: .Some(13), json:
+        "{\"id\":\"3\",\"soundboard_sounds\":[$POP_SOUND]}" })
+    assert b.cached_soundboard_sound(id).is_none() && b.cached_soundboard_sound(Id { value: 5 }).is_none()
+    cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_DELETE", json:
+        r#"{"guild_id":"3","sound_id":"6"}"#, sequence: .Some(16) })
+    create.sequence = .Some(15)
+    cache_event(b, create)
+    assert b.cached_soundboard_sound(id).is_none()
+}
+
+test "a soundboard sequence survives eviction by another record of the same guild" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    remember_sounds(b)
+    cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_CREATE", json: POP_SOUND, sequence: .Some(5) })
+    cache_event(b, Event { shard: 0, name: "GUILD_UPDATE", json: r#"{"id":"3","name":"New"}"#, sequence: .Some(6) })
+    cache_event(b, Event { shard: 0, name: "SOUNDBOARD_SOUNDS", sequence: .Some(4), json:
+        "{\"guild_id\":\"3\",\"soundboard_sounds\":[$POP_SOUND]}" })
+    assert b.cached_guild(Id { value: 3 }) is .Some(g) && g.name == "New"
+    assert b.cached_soundboard_sound(Id { value: 6 }).is_none()
+}
+
+test "soundboard ownership follows surviving guild collections and ends with the last one" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+    defer b.close()
+    remember_scheduled(b)
+    let create = Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_CREATE", json: POP_SOUND }
+    cache_event(b, Event { shard: 0, name: "GUILD_SCHEDULED_EVENT_CREATE", json: SCHEDULED_CHAT.replace(r#""5""#, r#""7""#) })
+    cache_event(b, Event { shard: 0, name: "CHANNEL_CREATE", json: r#"{"id":"4","guild_id":"3","type":2}"# })
+    assert b.cached_guild(Id { value: 3 }).is_none() && b.cached_scheduled_event(Id { value: 7 }).is_some()
+    cache_event(b, create)
+    assert b.cached_soundboard_sound(Id { value: 6 }).is_some()
+    cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_DELETE", json: r#"{"guild_id":"3","sound_id":"6"}"# })
+    cache_event(b, create)
+    assert b.cached_soundboard_sound(Id { value: 6 }).is_none() && b.cached_channel(Id { value: 4 }).is_some()
+}
+
+test "a member count update from another shard cannot transfer the guild's soundboard" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })
+    defer b.close()
+    remember_guild(b)
+    cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_CREATE", json: POP_SOUND })
+    cache_event(b, Event { shard: 1, name: "GUILD_MEMBER_ADD", json: r#"{"guild_id":"3","user":{"id":"7"}}"# })
+    cache_event(b, Event { shard: 1, name: "GUILD_EMOJIS_UPDATE", json: r#"{"guild_id":"3","emojis":[]}"# })
+    cache_event(b, Event { shard: 1, name: "SOUNDBOARD_SOUNDS", json: r#"{"guild_id":"3","soundboard_sounds":[]}"# })
+    assert b.cached_guild(Id { value: 3 }) is .Some(g) && g.member_count == .Some(5)
+    assert b.cached_soundboard_sound(Id { value: 6 }).is_some()
+}
+
+test "soundboard snapshots survive outages and reset on guild replacement or a fresh session" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 4 })
+    defer b.close()
+    remember_sounds(b)
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"3","unavailable":true}"# })
+    assert b.cached_soundboard_sound(Id { value: 5 }).is_some()
+    cache_event(b, Event { shard: 1, name: "GUILD_CREATE", sequence: .Some(2), json: r#"{"id":"3"}"# })
+    assert b.cached_soundboard_sound(Id { value: 5 }).is_none()
+    cache_event(b, Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUND_CREATE", json: POP_SOUND })
+    assert b.cached_soundboard_sound(Id { value: 6 }).is_none()
+    cache_event(b, Event { shard: 1, name: "GUILD_SOUNDBOARD_SOUND_CREATE", sequence: .Some(3), json: POP_SOUND })
+    cache_event(b, Event { shard: 0, name: "READY", json: r#"{"user":{"id":"1"}}"# })
+    assert b.cached_soundboard_sound(Id { value: 6 }).is_some()
+    cache_event(b, Event { shard: 1, name: "READY", json: r#"{"user":{"id":"1"}}"# })
+    assert b.cached_soundboard_sound(Id { value: 6 }).is_none() && b.cache.with({ mut c => c.guild_sizes.is_empty() })
+}

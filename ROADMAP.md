@@ -51,7 +51,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Track normal and burst reactions, including removals by emoji and duplicate bot events
 - [x] Apply poll votes to known answers when results are cached
 - [x] Refresh cached emoji and sticker lists from server events
-- [ ] Track soundboard changes and full list replacements
+- [x] Track soundboard changes and full list replacements
 - [x] Track stage instances from server creation through deletion
 - [x] Track scheduled events and preserve attendance counts across partial updates
 - [x] Decode typing events with the channel and user
@@ -157,7 +157,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Send URL-encoded audit log reasons in the `X-Audit-Log-Reason` header on raw authenticated requests
 - [x] Add audit log reasons for server settings, integration removal, AutoMod rules, stages and scheduled event creation and edits
 - [x] Add audit log reasons for member edits, kicks, bans, pruning and role changes
-- [ ] Add audit log reasons for channels, permission overwrites, voice status, announcement follows and bot-authenticated webhooks
+- [x] Add audit log reasons for channels, permission overwrites, voice status, announcement follows and bot-authenticated webhooks
 - [x] Add audit log reasons for bulk message deletion, pins, threads, invites and forum posts, including uploads
 - [x] Add audit log reasons for server emojis, stickers and soundboard sounds, including sticker uploads
 
@@ -264,7 +264,7 @@ Audio depends on Blood packages for both. Neither is available in Blood 0.0.25.
 - [x] Discover the public IP address and port over UDP
 - [x] Select the transport mode once per session and check the session description
 - [ ] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`
-- [ ] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
+- [x] Prefer `aead_aes256_gcm_rtpsize` when the voice server offers it
 - [x] Exchange binary Voice Gateway messages to create or join the MLS group for DAVE
 - [x] Handle DAVE transitions when people join or leave
 - [x] Rejoin the group after an invalid MLS commit or welcome
@@ -291,7 +291,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Apply voice server updates in order after joining. Disconnect on a null endpoint and wait for its replacement
 - [x] Stop retries on voice close codes 4014, 4017, 4021 and 4022. Allow a server update to complete a move after 4014
 - [x] Cancel in-flight handshakes and UDP discovery on close
-- [ ] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
+- [x] Time out stalled speaking and DAVE writes so heartbeats and shutdown can proceed
 - [ ] Apply the voice message size limit during resume and back off after repeated oversized messages
 - [x] Send UDP keepalives and recover from write failures only if the socket is still current
 - [ ] Replace a pending WebSocket resume with one fresh join on UDP failure
@@ -300,7 +300,7 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [x] Create a DAVE backend per fresh session and advertise its supported version in Identify
 - [x] Tell DAVE the local SSRC and report each remote participant joining or leaving once
 - [x] Reject malformed DAVE messages before calling the backend
-- [ ] Stop media before closing DAVE and reject callbacks from a closed session
+- [x] Stop media before closing DAVE and reject callbacks from a closed session
 - [x] Hold the current Opus frame during DAVE transitions and expose readiness to callers
 - [x] Route marked frames from peers that switch to DAVE before the local transition
 - [x] Require a working transport backend before accepting the negotiated mode or consuming queued audio

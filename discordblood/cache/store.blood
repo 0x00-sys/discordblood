@@ -3,7 +3,7 @@ namespace discordblood
 @derive(Copy, Eq, Hash)
 priv enum CacheKey {
     Message(Id), Guild(Id), Channel(Id), Role(Id), User(Id),
-    Emojis(Id), Stickers(Id), StageInstance(Id), ScheduledEvent(Id),
+    Emojis(Id), Stickers(Id), StageInstance(Id), ScheduledEvent(Id), SoundboardSound(Id),
     Member { guild: Id, user: Id },
     Presence { guild: Id, user: Id },
     ThreadMember { thread: Id, user: Id },
@@ -21,20 +21,45 @@ priv struct Cache {
     limit: u64,
     bot_id: Option<Id> = .None,
     entries: std.OrderedMap<CacheKey, Record> = std.OrderedMap.new(),
-    guild_sizes: Map<Id, u64> = Map.new(),
+    guild_sizes: Map<Id, GuildSize> = Map.new(),
     stage_channels: Map<Id, Id> = Map.new(),
     member_users: Map<Id, MemberUser> = Map.new(),
 }
 
-priv fn uncount(mut c: Cache, guild: Id) {
-    let count = c.guild_sizes.lookup(guild) ?? return
-    if count == 1 { let _ = c.guild_sizes.remove(guild) }
-    else { c.guild_sizes.insert(guild, count - 1) }
+@derive(Copy)
+priv struct GuildSize {
+    records: u64 = 0,
+    owners: u64 = 0,
+    shard: u64 = 0,
+    sound_sequence: Option<u64> = .None,
+}
+
+priv fn owns_guild(key: CacheKey) -> bool {
+    match key {
+        .Guild(_) | .Emojis(_) | .Stickers(_) | .StageInstance(_) | .ScheduledEvent(_) | .SoundboardSound(_) => true,
+        _ => false,
+    }
+}
+
+priv fn guild_cache_shard(c: Cache, guild: Id) -> Option<u64> {
+    let .Some(size) = c.guild_sizes.get_view(guild) else { return .None }
+    if size.owners == 0 { .None } else { .Some(size.shard) }
+}
+
+priv fn uncount(mut c: Cache, guild: Id, key: CacheKey) {
+    let size = c.guild_sizes.lookup(guild) ?? return
+    if size.records == 1 { let _ = c.guild_sizes.remove(guild); return }
+    size.records -= 1
+    if owns_guild(key) {
+        size.owners -= 1
+        if size.owners == 0 { size.sound_sequence = .None }
+    }
+    c.guild_sizes.insert(guild, size)
 }
 
 priv fn cache_remove(mut c: Cache, key: CacheKey) {
     let .Some(record) = c.entries.remove(key) else { return }
-    if record.guild is .Some(id) { uncount(mut c, id) }
+    if record.guild is .Some(id) { uncount(mut c, id, key) }
     match key {
         .StageInstance(_) => if record.channel is .Some(id) { let _ = c.stage_channels.remove(id) },
         .Member { user, .. } => forget_member_user(mut c, user),
@@ -46,19 +71,28 @@ priv fn cache_remove(mut c: Cache, key: CacheKey) {
 priv fn cache_put(mut c: Cache, key: CacheKey, move record: Record) {
     if c.limit == 0 { return }
     let previous: Option<Id> = .None
+    let evict: Option<CacheKey> = .None
     if c.entries.get_view(key) is .Some(old) {
+        if old.shard != record.shard && owns_guild(key) { return }
         previous = old.guild
     } else if c.entries.len() >= c.limit {
         let oldest = c.entries.key_at(0) catch { NotFound {} => return }
-        cache_remove(mut c, oldest)
+        evict = .Some(oldest)
     }
     if previous != record.guild {
-        if previous is .Some(id) { uncount(mut c, id) }
+        if previous is .Some(id) { uncount(mut c, id, key) }
         if record.guild is .Some(id) {
-            let count = c.guild_sizes.lookup(id) ?? 0
-            c.guild_sizes.insert(id, count + 1)
+            let size = c.guild_sizes.lookup(id) ?? GuildSize {}
+            size.records += 1
+            if owns_guild(key) {
+                size.owners += 1
+                size.shard = record.shard
+            }
+            c.guild_sizes.insert(id, size)
         }
     }
+    // Count the replacement first so a one-slot cache keeps the guild's sequence.
+    if evict is .Some(oldest) { cache_remove(mut c, oldest) }
     c.entries.insert(key, move record)
 }
 
@@ -102,6 +136,9 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
         "PRESENCE_UPDATE" => cache_presence(mut c, e.shard, .None, std.json.Cursor.new(e.json)),
         "GUILD_CREATE" | "GUILD_UPDATE" => cache_guild(mut c, e)?,
         "GUILD_EMOJIS_UPDATE" | "GUILD_STICKERS_UPDATE" => cache_expression_event(mut c, e)?,
+        "GUILD_SOUNDBOARD_SOUND_CREATE" | "GUILD_SOUNDBOARD_SOUND_UPDATE" |
+        "GUILD_SOUNDBOARD_SOUND_DELETE" => cache_sound_event(mut c, e)?,
+        "GUILD_SOUNDBOARD_SOUNDS_UPDATE" | "SOUNDBOARD_SOUNDS" => cache_sound_list(mut c, e)?,
         "STAGE_INSTANCE_CREATE" | "STAGE_INSTANCE_UPDATE" | "STAGE_INSTANCE_DELETE" => cache_stage_event(mut c, e)?,
         "GUILD_SCHEDULED_EVENT_CREATE" | "GUILD_SCHEDULED_EVENT_UPDATE" |
         "GUILD_SCHEDULED_EVENT_DELETE" => cache_scheduled_event(mut c, e)?,
