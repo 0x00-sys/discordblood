@@ -109,8 +109,8 @@ priv fn webhook_edit_path(b: Bot, webhook: Id, token: std.Redacted<str>, message
 pub fn Bot.edit_webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id, edit: MessageEdit,
     thread_id: Option<Id> = .None) -> Message needs { Io } fails { Error } {
     let path = webhook_edit_path(b, webhook, token, message, edit, thread_id)?
-    let resolved = MessageEdit { allowed_mentions: resolve_mentions(edit.allowed_mentions, b.options.allowed_mentions), ..edit.clone() }
-    anonymous_request(b, .Patch, path, "/webhooks/$webhook/messages", response_edit(resolved)?)?.decode<Message>()?
+    let json = response_edit(edit, [], [], .None, b.options.allowed_mentions)?
+    anonymous_request(b, .Patch, path, "/webhooks/$webhook/messages", json)?.decode<Message>()?
 }
 
 pub fn Bot.delete_webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id,
