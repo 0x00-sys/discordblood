@@ -44,6 +44,7 @@ priv fn thread_membership(m: GatewayThreadMember, thread: Id, guild: Id, bot: Op
 }
 
 priv fn cache_thread_member(mut c: Cache, shard: u64, guild: Id, parent: ThreadParent, m: ThreadMember) {
+    if !tracks(c, .ThreadMember) { return }
     let key = CacheKey.ThreadMember { thread: m.id, user: m.user_id }
     cache_put(mut c, key, Record {
         shard, guild: .Some(guild), channel: .Some(m.id), thread_parent: parent, json: std.json.encode(m),
@@ -51,7 +52,7 @@ priv fn cache_thread_member(mut c: Cache, shard: u64, guild: Id, parent: ThreadP
 }
 
 priv fn cache_embedded_member(mut c: Cache, shard: u64, guild: Id, thread: Channel, raw: str) {
-    if raw.is_empty() { return }
+    if !tracks(c, .ThreadMember) || raw.is_empty() { return }
     let parent = cached_thread_parent(thread)
     if parent is .NotThread || (thread.guild_id ?? guild) != guild { return }
     if thread.thread_metadata is .Some(meta) && meta.archived { return }
@@ -61,15 +62,24 @@ priv fn cache_embedded_member(mut c: Cache, shard: u64, guild: Id, thread: Chann
     }
 }
 
+priv fn membership_parent(c: Cache, thread: Id, user: Id, guild: Id, shard: u64) -> Option<ThreadParent> {
+    let key = CacheKey.ThreadMember { thread, user }
+    if c.entries.get_view(key) is .Some(old) {
+        if old.guild != .Some(guild) || old.shard != shard { return .None }
+        return .Some(old.thread_parent)
+    }
+    if tracks(c, .Thread) { .None } else { .Some(.Unknown) }
+}
+
 priv fn cache_current_thread_member(mut c: Cache, e: Event) fails { std.json.Bad } {
     let current = std.json.decode<GatewayThreadMember>(e.json)?
     let thread = current.id ?? return
     let guild = current.guild_id ?? return
     let .Some(m) = thread_membership(current, thread, guild, c.bot_id) else { return }
-    let key = CacheKey.ThreadMember { thread, user: m.user_id }
-    let item = c.entries.get_view(.Channel(thread)) ?? (c.entries.get_view(key) ?? return)
-    if item.thread_parent is .NotThread || !in_channel_scope(item, .Some(guild), e.shard) { return }
-    let parent = item.thread_parent
+    let parent: ThreadParent = if c.entries.get_view(.Channel(thread)) is .Some(item) {
+        if item.thread_parent is .NotThread || !in_channel_scope(item, .Some(guild), e.shard) { return }
+        item.thread_parent
+    } else { membership_parent(c, thread, m.user_id, guild, e.shard) ?? return }
     cache_thread_member(mut c, e.shard, guild, parent, m)
 }
 
@@ -102,13 +112,10 @@ priv fn cache_thread_members(mut c: Cache, e: Event) fails { std.json.Bad } {
         let .Some(item) = items.next_elem()? else { return }
         let scope = parent
         if scope is .NotThread {
-            let key = CacheKey.ThreadMember { thread, user: m.user_id }
-            let .Some(old) = c.entries.get_view(key) else { continue }
-            if old.guild != .Some(guild) { continue }
-            scope = old.thread_parent
+            scope = membership_parent(c, thread, m.user_id, guild, e.shard) ?? continue
         }
-        if m.member is .Some(member) { cache_member(mut c, e.shard, guild, member, item.field("member")?)? }
-        if item.opt_field("presence")? is .Some(presence) {
+        if tracks_accounts(c) && m.member is .Some(member) { cache_member(mut c, e.shard, guild, member, item.field("member")?)? }
+        if tracks(c, .Presence) && item.opt_field("presence")? is .Some(presence) {
             cache_presence(mut c, e.shard, .Some(guild), presence, .Some(m.user_id))
         }
         cache_thread_member(mut c, e.shard, guild, scope, m)

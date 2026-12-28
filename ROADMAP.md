@@ -40,7 +40,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 ### Events and cache
 
-- [ ] Choose which record types use the shared cache
+- [x] Choose which record types use the shared cache
 - [x] Give handlers the previous cached message on edit or deletion
 - [ ] Give handlers the previous cached member, including its user, on update or removal
 - [ ] Give handlers the previous cached channel or thread on update or deletion, including thread archival

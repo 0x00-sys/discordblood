@@ -50,7 +50,7 @@ priv fn cache_scheduled_event(mut c: Cache, e: Event) fails { std.json.Bad } {
         if e.name == "GUILD_SCHEDULED_EVENT_UPDATE" { std.json.decode<ScheduledEvent>(merge_fields(old.json, e.json)?)? }
         else { std.json.decode<ScheduledEvent>(e.json)? }
     } else {
-        if e.name == "GUILD_SCHEDULED_EVENT_DELETE" || guild_cache_shard(c, change.guild_id) != .Some(e.shard) { return }
+        if e.name == "GUILD_SCHEDULED_EVENT_DELETE" || !accepts_guild_event(c, change.guild_id, e.shard) { return }
         std.json.decode<ScheduledEvent>(e.json)?
     }
     if valid_event_channel(c, event, .Some(e.shard)) { cache_scheduled(mut c, e.shard, event) }
