@@ -138,8 +138,8 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 ### Servers
 
-- [ ] Get and list templates. Keep numeric placeholder IDs and exact permission bits in snapshots
-- [ ] Create, sync, edit and delete templates
+- [x] Get and list templates. Keep numeric placeholder IDs and exact permission bits in snapshots
+- [x] Create, sync, edit and delete templates
 - [ ] Read and update onboarding prompts and default channels
 - [ ] Read and edit welcome screens, including clearing fields
 - [ ] Read new member home settings and handle an empty response
