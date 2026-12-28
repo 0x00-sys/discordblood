@@ -2,6 +2,7 @@
 namespace discordblood
 
 const HELLO: str = "{\"op\":10,\"d\":{\"heartbeat_interval\":1000}}"
+const SLOW_HELLO: str = r#"{"op":10,"d":{"heartbeat_interval":300000}}"#
 const READY: str = "{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"session_id\":\"abc\",\"resume_gateway_url\":\"wss://us-east.discord.gg\"}}"
 const ACK: str = "{\"op\":11}"
 
@@ -96,6 +97,78 @@ test "a silent connection is dropped" {
     s.opened(SECOND)
     assert s.tick(20 * SECOND) == .Nothing
     assert s.tick(s.wake_at()) == .Reconnect { reason: "no hello" }
+}
+
+test "the READY timeout starts after the paced Identify write and resets on reconnect" {
+    let s = Session.new(0, 1, 0)
+    s.opened(0)
+    assert s.receive(SLOW_HELLO, 0, 250 * SECOND, token()) == .Identify
+    assert get(mut s, ACK, SECOND) == .Nothing
+    assert s.tick(60 * SECOND) == .Nothing
+    s.login_sent(60 * SECOND)
+    assert s.wake_at() == 105 * SECOND
+    assert s.tick(105 * SECOND - 1) == .Nothing
+    assert s.tick(105 * SECOND) == .Reconnect { reason: "no READY or RESUMED" }
+    s.opened(106 * SECOND)
+    assert s.wake_at() == 126 * SECOND
+    assert s.receive(SLOW_HELLO, 107 * SECOND, 100 * SECOND, token()) == .Identify
+    assert s.tick(107 * SECOND) == .Nothing
+}
+
+test "a missed heartbeat still ends startup before the READY timeout" {
+    let s = Session.new(0, 1, 0)
+    assert get(mut s, HELLO, 0) == .Identify
+    s.login_sent(0)
+    assert s.tick(0) is .Send(_)
+    assert s.wake_at() == SECOND
+    assert s.tick(SECOND) == .Reconnect { reason: "missed heartbeat ACK" }
+}
+
+test "heartbeat ACKs keep startup alive until READY" {
+    let s = Session.new(0, 1, 0)
+    assert get(mut s, SLOW_HELLO, 0) == .Identify
+    s.login_sent(0)
+    assert s.wake_at() == 0
+    assert s.tick(0) is .Send(_)
+    assert s.wake_at() == STARTUP_TIMEOUT
+    assert get(mut s, ACK, 30 * SECOND) == .Nothing
+    assert s.tick(60 * SECOND) == .Nothing
+    assert get(mut s, READY, 60 * SECOND) is .Dispatch { .. }
+    assert s.wake_at() == 300 * SECOND
+    assert s.tick(110 * SECOND) == .Nothing
+}
+
+test "a long replay can outlast the startup timeout until RESUMED" {
+    let s = started()
+    s.opened(0)
+    assert s.receive(SLOW_HELLO, 0, 250 * SECOND, token()) is .Send(_)
+    s.login_sent(SECOND)
+    for seq in 2..6 {
+        let now = (seq - 1) * 30 * SECOND
+        assert s.tick(now) == .Nothing
+        let frame = "{\"op\":0,\"s\":$seq,\"t\":\"MESSAGE_CREATE\",\"d\":{}}"
+        assert get(mut s, frame, now) is .Dispatch { .. }
+        assert !s.ready && s.wake_at() == now + STARTUP_TIMEOUT
+    }
+    assert get(mut s, r#"{"op":0,"s":6,"t":"RESUMED","d":{}}"#, 150 * SECOND) is .Dispatch { .. }
+    assert s.ready && s.wake_at() == 250 * SECOND
+    assert s.tick(200 * SECOND) == .Nothing
+}
+
+test "a paused replay times out only after reads resume and keeps its sequence" {
+    let s = started()
+    s.opened(0)
+    assert s.receive(SLOW_HELLO, 0, 250 * SECOND, token()) is .Send(_)
+    s.login_sent(SECOND)
+    assert s.wake_at() == SECOND + STARTUP_TIMEOUT
+    assert get(mut s, r#"{"op":0,"s":7,"t":"MESSAGE_CREATE","d":{}}"#, 2 * SECOND) is .Dispatch { .. }
+    for now in [60 * SECOND, 120 * SECOND] {
+        s.paused()
+        assert s.tick(now) == .Nothing
+    }
+    assert s.wake_at() == 120 * SECOND + STARTUP_TIMEOUT
+    assert s.tick(s.wake_at()) == .Reconnect { reason: "no READY or RESUMED" }
+    assert s.resume is .Some(r) && r.seq == 7
 }
 
 test "an invalid session is only kept if Discord says so" {
