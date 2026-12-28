@@ -1,0 +1,24 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct Member {
+    pub guild_id: Option<Id> = .None,
+    pub user: Option<User> = .None,
+    pub nick: Option<str> = .None,
+    pub avatar: Option<str> = .None,
+    pub banner: Option<str> = .None,
+    pub roles: Vec<Id> = [],
+    pub joined_at: Option<str> = .None,
+    pub premium_since: Option<str> = .None,
+    pub deaf: bool = false,
+    pub mute: bool = false,
+    pub flags: u64 = 0,
+    pub pending: bool = false,
+    pub permissions: Option<str> = .None,
+    pub communication_disabled_until: Option<str> = .None,
+}
+
+pub fn Member.display_name(member: Member) -> str {
+    if member.nick is .Some(nick) && !nick.is_empty() { return nick.clone() }
+    if member.user is .Some(user) { user.display_name() } else { "" }
+}

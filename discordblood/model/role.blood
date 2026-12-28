@@ -1,0 +1,26 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct Role {
+    pub id: Id,
+    pub name: str = "",
+    pub color: u64 = 0,
+    pub colors: Option<RoleColors> = .None,
+    pub hoist: bool = false,
+    pub icon: Option<str> = .None,
+    pub unicode_emoji: Option<str> = .None,
+    pub position: i64 = 0,
+    pub permissions: str = "0",
+    pub managed: bool = false,
+    pub mentionable: bool = false,
+    pub flags: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct RoleColors {
+    pub primary_color: u64,
+    pub secondary_color: Option<u64> = .None,
+    pub tertiary_color: Option<u64> = .None,
+}
+
+pub fn Role.mention(role: Role) -> str { "<@&${role.id}>" }

@@ -78,7 +78,9 @@ Dep {
 
 REST requests use `https://discord.com/api` with an optional version such as `/v10`. Start each path with `/`. Use `allow_any_server` only with a fake server and fake tokens.
 
-Events are raw JSON for now. There is no cache, no voice and no typed API yet. See the [roadmap](ROADMAP.md).
+Decode the payloads you need with `std.json.decode<discordblood.Message>(event.json)?`. The [models](discordblood/model) also include `User`, `Member`, `Role`, `Guild` (server) and `Channel`. Numeric kinds keep unknown values. The original JSON stays on the event.
+
+See the [roadmap](ROADMAP.md) for what is still missing.
 
 ## Benchmarks
 

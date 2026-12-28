@@ -6,7 +6,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 
 - [ ] Say why a connection failed. Today `Bot.run` retries in silence.
 - [x] IDs as their own type, with the creation time
-- [ ] Models for users, members, roles, servers, channels and messages
+- [x] Models for users, members, roles, servers, channels and messages
 - [ ] Typed events, with unknown events and values kept instead of failing
 - [x] Intents by name
 - [x] Handle events in batches

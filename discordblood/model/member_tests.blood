@@ -1,0 +1,10 @@
+namespace discordblood
+
+test "members can arrive without a user" {
+    let member = std.json.decode<Member>(r#"{"nick":"Local","roles":["7"],"joined_at":null}"#)?
+    assert member.display_name() == "Local" && member.roles[0].value == 7
+    member.nick = .None
+    assert member.display_name().is_empty()
+    member.user = .Some(User { id: Id { value: 5 }, username: "fallback" })
+    assert member.display_name() == "fallback"
+}
