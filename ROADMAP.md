@@ -25,6 +25,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 ## REST
 
 - [x] Check API addresses and paths before sending tokens. Keep secrets out of errors.
+- [x] Decode typed REST replies and read the full gateway session limit
 - [ ] Send and edit messages with embeds
 - [ ] Message history, deletion and pins
 - [ ] Reactions

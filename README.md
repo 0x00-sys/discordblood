@@ -76,6 +76,8 @@ Dep {
 - Events: a bounded queue and a fixed number of workers
 - REST: sending messages, interaction replies, any other request by path, rate limits
 
+Use `reply.decode<T>()?` for a JSON response from `bot.request`. The type must implement `std.Json`. For example, `bot.gateway()?` returns a `Gateway` with the recommended shard count and session limits.
+
 REST requests use `https://discord.com/api` with an optional version such as `/v10`. Start each path with `/`. Use `allow_any_server` only with a fake server and fake tokens.
 
 Decode the payloads you need with `std.json.decode<discordblood.Message>(event.json)?`. The [models](discordblood/model) also include `User`, `Member`, `Role`, `Guild` (server) and `Channel`. Numeric kinds keep unknown values. The original JSON stays on the event.

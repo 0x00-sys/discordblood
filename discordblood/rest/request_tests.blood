@@ -2,6 +2,26 @@ namespace discordblood
 
 priv bundle RestTestHost = { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup }
 
+test "gateway discovery reads the full session limit" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/gateway/bot", 200,
+            r#"{"url":"wss://gateway.discord.gg/","shards":9,"session_start_limit":{"total":1000,"remaining":22,"reset_after":42,"max_concurrency":2},"extra":1}"#)
+        let gateway = b.gateway()?
+        assert gateway.shards == 9 && gateway.url == "wss://gateway.discord.gg/"
+        let limit = gateway.session_start_limit
+        assert limit.total == 1000 && limit.remaining == 22 && limit.reset_after == 42 && limit.max_concurrency == 2
+    }
+}
+
+test "typed REST replies decode lists and keep malformed bodies private" {
+    let reply = Reply { status: 200, body: "[\"9\",\"10\"]" }
+    assert reply.decode<Vec<Id>>()?[1].value == 10
+    reply.body = r#"{"url":{"secret":"fake-token"}}"#
+    assert (try reply.decode<Gateway>()) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+}
+
 test "only the Discord API gets bot and interaction tokens by default" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         for api in [
