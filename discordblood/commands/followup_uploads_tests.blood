@@ -1,0 +1,120 @@
+namespace discordblood
+
+priv const FOLLOWUP_TARGET: str = "/api/v10/webhooks/22/fake.token"
+
+test "file-only followups use the interaction webhook and apply the size limit per file" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        i.attachment_size_limit = 2
+        let files: Vec<Upload> = [
+            Upload { filename: "a.bin", data: [0, 255], description: "binary", is_spoiler: true },
+            Upload { filename: "b.txt", data: [98], content_type: "text/plain" },
+        ]
+        http.ClientStubCtrl.on(.Post, .Target { target: FOLLOWUP_TARGET }, 200,
+            r#"{"id":"44","channel_id":"9","flags":64,"attachments":[{"id":"55","filename":"a.bin","size":2}]}"#)
+        let sent = b.create_followup_with_files(i, MessageSend { flags: .Some(MESSAGE_EPHEMERAL) }, files)?
+        assert sent.id.value == 44 && sent.flags == MESSAGE_EPHEMERAL && sent.attachments[0].id.value == 55
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1 && seen[0].headers.get("authorization").is_none()
+        assert b.limits.with { mut l => l.buckets.is_empty() }
+        let mime = seen[0].headers.get("content-type") ?? ""
+        let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
+        assert !boundary.is_empty()
+        let json = r#"{"allowed_mentions":{"parse":[],"replied_user":false},"flags":64,"attachments":[{"id":"0","filename":"a.bin","description":"binary","is_spoiler":true},{"id":"1","filename":"b.txt"}]}"#
+        assert seen[0].body is .Bytes { data } && std.bytes.eq(data, multipart(json, files, boundary)?)
+    }
+}
+
+test "original and followup upload edits keep only listed IDs and preserve mention settings" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        let files: Vec<Upload> = [Upload { filename: "note.txt", data: [97] }]
+        http.ClientStubCtrl.on(.Patch, .Target { target: "$FOLLOWUP_TARGET/messages/@original" }, 200, r#"{"id":"33","channel_id":"9"}"#)
+        http.ClientStubCtrl.on(.Patch, .Target { target: "$FOLLOWUP_TARGET/messages/44" }, 200, r#"{"id":"44","channel_id":"9"}"#)
+        let edit = MessageEdit { content: .Some("<@6>"), allowed_mentions: AllowedMentions { users: [Id { value: 6 }] } }
+        assert b.edit_original_response_with_files(i, edit, [Id { value: 55 }], files)?.id.value == 33
+        let media = UnfurledMediaItem { url: "attachment://note.txt" }
+        let replace = MessageEdit { components_v2: .Some([.File(FileComponent { file: media })]) }
+        assert b.edit_followup_with_files(i, Id { value: 44 }, replace, [], files)?.id.value == 44
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        assert b.limits.with { mut l => l.buckets.is_empty() }
+        let original = r#"{"content":"<@6>","allowed_mentions":{"parse":[],"users":["6"],"replied_user":false},"attachments":[{"id":"55"},{"id":"0","filename":"note.txt"}]}"#
+        let followup = r#"{"content":null,"embeds":null,"components":[{"type":13,"file":{"url":"attachment://note.txt"},"spoiler":false}],"flags":32768,"allowed_mentions":{"parse":[],"replied_user":false},"poll":null,"attachments":[{"id":"0","filename":"note.txt"}]}"#
+        for n in 0..seen.len() {
+            assert seen[n].headers.get("authorization").is_none()
+            let mime = seen[n].headers.get("content-type") ?? ""
+            let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
+            let json = if n == 0 { original } else { followup }
+            assert seen[n].body is .Bytes { data } && std.bytes.eq(data, multipart(json, files, boundary)?)
+        }
+    }
+}
+
+test "interaction webhook uploads reject invalid files, messages and attachment lists before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        let file = Upload { filename: "a.txt", data: [97] }
+        let files: Vec<Upload> = [file.clone()]
+        let edit = MessageEdit {}
+        assert (try b.create_followup_with_files(i, MessageSend { content: "x" }, [])).is_err()
+        assert (try b.edit_original_response_with_files(i, edit, [i.id], [])).is_err()
+        assert (try b.edit_followup_with_files(i, i.id, edit, [], [])).is_err()
+        assert (try b.create_followup_with_files(i, MessageSend { nonce: .Some("x") }, files)).is_err()
+        assert (try b.create_followup_with_files(i, MessageSend { components_v2: [v2_text("x")] }, files)).is_err()
+        let row = ActionRow { components: .Buttons([Button { label: "Go", custom_id: "go" }]) }
+        let v2 = MessageSend { components: [row], flags: .Some(MESSAGE_IS_COMPONENTS_V2) }
+        assert (try b.create_followup_with_files(i, v2, files)).is_err()
+        let private_edit = MessageEdit { flags: .Some(MESSAGE_EPHEMERAL) }
+        assert (try b.edit_original_response_with_files(i, private_edit, [], files)).is_err()
+        let conflict = MessageEdit { attachments: .Some([]) }
+        assert (try b.edit_followup_with_files(i, i.id, conflict, [], files)) is
+            .Err(Error { reason: "use keep instead of attachments when uploading files" })
+        assert (try b.edit_original_response_with_files(i, edit, [i.id, i.id], files)).is_err()
+        assert (try b.edit_followup_with_files(i, i.id, edit, [Id { value: 1 }], Vec.filled(2, file.clone()))).is_err()
+        assert (try b.edit_original_response_with_files(i, edit, [i.id], Vec.filled(10, file.clone()))).is_err()
+        assert (try b.create_followup_with_files(i, MessageSend {}, Vec.filled(11, file.clone()))).is_err()
+        let bad = Upload { filename: "a\r\nx", data: [97] }
+        assert (try b.edit_followup_with_files(i, i.id, edit, [], [bad])).is_err()
+        i.attachment_size_limit = 1
+        let large: Vec<Upload> = [file, Upload { filename: "b.txt", data: [98, 99] }]
+        assert (try b.create_followup_with_files(i, MessageSend {}, large)) is
+            .Err(Error { reason: "file exceeds the interaction attachment size limit" })
+        assert (try b.edit_original_response_with_files(i, edit, [], large)).is_err()
+        assert (try b.edit_followup_with_files(i, i.id, edit, [], large)).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "interaction uploads keep tokens on Discord and out of errors and never replay server errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let other = Bot.new("fake-bot", Options { intents: 0, allow_any_server: true, api: "https://discord.com.example/api/v10" })
+        defer other.close()
+        let i = reply_interaction()?
+        let files: Vec<Upload> = [Upload { filename: "a.txt", data: [97] }]
+        let send = MessageSend {}
+        let edit = MessageEdit {}
+        assert (try other.respond_with_files(i, send, files)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try other.create_followup_with_files(i, send, files)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try other.edit_original_response_with_files(i, edit, [], files)) is .Err(Error { reason: "invalid Discord API base" })
+        i.token = std.Redacted.new("fake/token")
+        assert (try b.edit_followup_with_files(i, i.id, edit, [], files)) is .Err(Error { reason: "invalid Discord API path" })
+        assert http.ClientStubCtrl.request_count() == 0
+        i.token = std.Redacted.new("fake.token")
+        http.ClientStubCtrl.on_post(FOLLOWUP_TARGET, 502, r#"{"code":123,"message":"fake.token"}"#)
+        http.ClientStubCtrl.on_patch("$FOLLOWUP_TARGET/messages/@original", 503, "fake.token")
+        http.ClientStubCtrl.on_patch("$FOLLOWUP_TARGET/messages/11", 500, "fake.token")
+        assert (try b.create_followup_with_files(i, send, files)) is .Err(Error { reason: "Discord returned HTTP 502 (code 123)" })
+        assert (try b.edit_original_response_with_files(i, edit, [], files)) is .Err(Error { reason: "Discord returned HTTP 503" })
+        assert (try b.edit_followup_with_files(i, i.id, edit, [], files)) is .Err(Error { reason: "Discord returned HTTP 500" })
+        assert http.ClientStubCtrl.request_count() == 3
+    }
+}

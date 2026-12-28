@@ -1,0 +1,18 @@
+namespace discordblood
+
+@derive(std.Json)
+priv struct ChannelPinsUpdate {
+    channel_id: Id,
+    guild_id: Option<Id> = .None,
+    last_pin_timestamp: Option<str> = .None,
+}
+
+priv fn cache_pins(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let pins = std.json.decode<ChannelPinsUpdate>(e.json)?
+    let .Some(old) = c.entries.get_view(.Channel(pins.channel_id)) else { return }
+    if old.shard != e.shard || (pins.guild_id.is_some() && pins.guild_id != old.guild) { return }
+    if pins.last_pin_timestamp is .Some(time) && (try std.time.parse_rfc3339(time)).is_err() { return }
+    let channel = std.json.decode<Channel>(old.json)?
+    channel.last_pin_timestamp = move pins.last_pin_timestamp
+    cache_channel(mut c, e.shard, channel.guild_id, channel)
+}
