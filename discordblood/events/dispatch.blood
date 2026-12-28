@@ -17,6 +17,16 @@ pub struct MessageDelete { pub id: Id, pub channel_id: Id, pub guild_id: Option<
 pub struct MessageDeleteBulk { pub ids: Vec<Id>, pub channel_id: Id, pub guild_id: Option<Id> = .None }
 
 @derive(std.Json)
+pub struct TypingStart {
+    pub channel_id: Id,
+    pub guild_id: Option<Id> = .None,
+    pub user_id: Id,
+    /// Unix time in seconds.
+    pub timestamp: u64,
+    pub member: Option<Member> = .None,
+}
+
+@derive(std.Json)
 pub struct MemberRemove { pub guild_id: Id, pub user: User }
 
 @derive(std.Json)
@@ -54,6 +64,10 @@ pub fn Event.message_delete(e: Event) -> Option<MessageDelete> fails { Error } {
 
 pub fn Event.message_delete_bulk(e: Event) -> Option<MessageDeleteBulk> fails { Error } {
     e.decode<MessageDeleteBulk>("MESSAGE_DELETE_BULK")?
+}
+
+pub fn Event.typing_start(e: Event) -> Option<TypingStart> fails { Error } {
+    e.decode<TypingStart>("TYPING_START")?
 }
 
 pub fn Event.guild_create(e: Event) -> Option<Guild> fails { Error } {
