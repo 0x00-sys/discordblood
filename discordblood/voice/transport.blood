@@ -1,7 +1,7 @@
 namespace discordblood
 
-priv const VOICE_AES: str = "aead_aes256_gcm_rtpsize"
-priv const VOICE_XCHACHA: str = "aead_xchacha20_poly1305_rtpsize"
+pub const VOICE_AES: str = "aead_aes256_gcm_rtpsize"
+pub const VOICE_XCHACHA: str = "aead_xchacha20_poly1305_rtpsize"
 
 @derive(Copy)
 pub struct VoiceModes {
@@ -14,10 +14,11 @@ priv enum TransportPhase {
     Discovering,
     Selected,
     Confirmed(std.Redacted<Vec<u8>>),
+    Active,
     Failed,
 }
 
-/// Keep this across resumes. A fresh voice session needs a new transport.
+/// Signaling only. Use VoiceTransportSession for media and keep it across resumes.
 pub struct VoiceTransport {
     priv supported: VoiceModes,
     priv max_dave_version: u16,
@@ -44,9 +45,13 @@ pub fn VoiceTransport.new(supported: VoiceModes, max_dave_version: u16 = 0) -> V
     VoiceTransport { supported, max_dave_version }
 }
 
-priv fn VoiceTransport.reject(mut t: VoiceTransport, reason: str) -> VoiceTransportStep {
+priv fn fail_voice_transport(mut t: VoiceTransport) {
     t.phase = .Failed
     t.mode = ""
+}
+
+priv fn VoiceTransport.reject(mut t: VoiceTransport, reason: str) -> VoiceTransportStep {
+    fail_voice_transport(mut t)
     .Rejoin { reason: reason.clone() }
 }
 
@@ -95,7 +100,7 @@ pub fn VoiceTransport.receive(mut t: VoiceTransport, text: str) -> VoiceTranspor
 
 /// Discord closes the session if Select Protocol is sent twice.
 pub fn VoiceTransport.discovered(mut t: VoiceTransport, address: std.sys.SocketAddr) -> VoiceTransportStep {
-    if t.phase is .Selected || t.phase is .Confirmed(_) { return .Nothing }
+    if t.phase is .Selected || t.phase is .Confirmed(_) || t.phase is .Active { return .Nothing }
     if !(t.phase is .Discovering) || address.port() == 0 { return t.reject("invalid voice discovery") }
     t.phase = .Selected
     .Send("{\"op\":1,\"d\":{\"protocol\":\"udp\",\"data\":{\"address\":\"${address.ip()}\",\"port\":${address.port()},\"mode\":\"${t.mode}\"}}}")

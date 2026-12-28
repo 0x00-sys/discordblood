@@ -23,7 +23,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Run selected shards while keeping the full shard count
 - [ ] Cancel gateway connection setup when the bot stops
 - [x] Set the initial presence in Identify
-- [ ] Set the large server threshold in Identify
+- [x] Set the large server threshold in Identify
 - [ ] Pace Identify writes per token and bucket from the end of each write
 - [x] Time out silent connections waiting for READY or RESUMED, allowing long replays
 - [x] Reject dispatches before READY on a fresh login but allow replay on resume
@@ -43,7 +43,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Choose which record types use the shared cache
 - [ ] Give handlers the previous cached message on edit or deletion
 - [ ] Update last message IDs for messages and new forum or media posts
-- [ ] Update or clear the last pin time on CHANNEL_PINS_UPDATE
+- [x] Update or clear the last pin time on CHANNEL_PINS_UPDATE
 - [x] Sync active threads for the parents named in THREAD_LIST_SYNC or the whole server
 - [x] Evict archived threads and children of deleted channels
 - [x] Track thread membership changes, including removal of the bot
@@ -83,7 +83,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [ ] Resolve mentions in message text without revealing hidden channels
 - [x] Use the highest colored role, preferring the older role on ties
 - [x] Calculate member and message author permissions from one consistent cache snapshot
-- [ ] Distinguish the bot's denied access from unknown permissions for others in hidden channels
+- [x] Distinguish the bot's denied access from unknown permissions for others in hidden channels
 
 ### Interactions and examples
 
@@ -91,7 +91,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Expose typed entitlements on interactions
 - [x] Show how to answer a server message by DM
 - [ ] Show how to handle concurrent messages in a thread
-- [ ] Show autocomplete for the focused command option
+- [x] Show autocomplete for the focused command option
 - [x] Show how to read a context menu's target message
 
 ## Commands
@@ -175,7 +175,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Keep or remove attachments on edits without uploading a file
 - [x] Send and edit webhook messages with files
 - [x] Create forum posts with files or components
-- [ ] Send and read shared client themes
+- [x] Send and read shared client themes
 
 ### Commands and interactions
 
@@ -185,7 +185,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Request a locale and read localized command, option and choice text
 - [x] Return callback data when an interaction uses `with_response=true`
 - [x] Upload files in interaction callbacks
-- [ ] Upload files in original response edits and followups
+- [x] Upload files in original response edits and followups
 - [ ] Add a poll when completing a deferred reply
 
 ### Users and applications
@@ -297,12 +297,12 @@ Keep signaling and routing in discordblood. Leave MLS and frame encryption to an
 - [ ] Stop media before closing DAVE and reject callbacks from a closed session
 - [ ] Hold the current Opus frame during DAVE transitions and expose readiness to callers
 - [ ] Route marked frames from peers that switch to DAVE before the local transition
-- [ ] Require a working transport backend before accepting the negotiated mode or consuming queued audio
+- [x] Require a working transport backend before accepting the negotiated mode or consuming queued audio
 - [x] Keep bounded Opus queues across reconnects and release them on leave
 - [ ] Skip the receive queue and reader when deafened
 - [x] Advance RTP timestamps across pauses and wraparound
 - [x] Parse RTP source lists and header extensions without passing extension data to Opus
-- [ ] Report persistent unknown speakers and decryption failures per SSRC without flooding logs
+- [x] Report persistent unknown speakers and decryption failures per SSRC without flooding logs
 
 ## Before 0.1.0
 

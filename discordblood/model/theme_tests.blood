@@ -1,0 +1,27 @@
+namespace discordblood
+
+test "shared themes preserve future base themes on message events and JSON round trips" {
+    let event = Event { shard: 0, name: "MESSAGE_CREATE", json: r#"{
+        "id":"1","channel_id":"2","shared_client_theme":{
+            "colors":["5865F2","7258F2"],"gradient_angle":45,"base_mix":58,"base_theme":99,"future":true
+        }
+    }"# }
+    let message = event.message_create()?.get()?
+    let decoded = std.json.decode<Message>(std.json.encode(message))?
+    let theme = decoded.shared_client_theme.get()?
+    assert theme.colors == ["5865F2", "7258F2"]
+    assert theme.gradient_angle == 45 && theme.base_mix == 58 && theme.base_theme == .Some(99)
+}
+
+test "shared themes distinguish an unset base from null or missing values" {
+    for json in [r#"{"id":1,"channel_id":2}"#, r#"{"id":1,"channel_id":2,"shared_client_theme":null}"#] {
+        let message = std.json.decode<Message>(json)?
+        assert message.shared_client_theme.is_none() && !std.json.encode(message).contains("shared_client_theme")
+    }
+    let message = std.json.decode<Message>(r#"{"id":1,"channel_id":2,"shared_client_theme":{"colors":[],"gradient_angle":0,"base_mix":0,"base_theme":null}}"#)?
+    let theme = message.shared_client_theme.get()?
+    assert theme.colors.is_empty() && theme.base_theme.is_none()
+    assert std.json.encode(theme) == r#"{"colors":[],"gradient_angle":0,"base_mix":0}"#
+    theme.base_theme = .Some(BASE_THEME_UNSET)
+    assert std.json.encode(theme).contains(r#""base_theme":0"#)
+}

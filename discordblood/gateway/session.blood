@@ -178,13 +178,14 @@ pub fn Session.closed(mut s: Session, code: u64) -> bool {
 }
 
 pub fn Session.identify(s: Session, token: std.Redacted<str>, compress: bool = false) -> str {
-    identify_frame(s, token, compress, "")
+    identify_frame(s, token, compress, .None, "")
 }
 
-priv fn identify_frame(s: Session, token: std.Redacted<str>, compress: bool, json: str) -> str {
+priv fn identify_frame(s: Session, token: std.Redacted<str>, compress: bool, large_threshold: Option<u64>, json: str) -> str {
     let t = std.json.encode(token.expose().to_owned())
+    let threshold = if large_threshold is .Some(n) { ",\"large_threshold\":$n" } else { "" }
     let presence = if json.is_empty() { "" } else { ",\"presence\":$json" }
-    "{\"op\":2,\"d\":{\"token\":$t,\"intents\":${s.intents},\"compress\":$compress,\"shard\":[${s.shard},${s.shards}],\"properties\":{\"os\":\"linux\",\"browser\":\"discordblood\",\"device\":\"discordblood\"}$presence}}"
+    "{\"op\":2,\"d\":{\"token\":$t,\"intents\":${s.intents},\"compress\":$compress,\"shard\":[${s.shard},${s.shards}],\"properties\":{\"os\":\"linux\",\"browser\":\"discordblood\",\"device\":\"discordblood\"}$threshold$presence}}"
 }
 
 /// The token goes to this address, so it must be Discord's, and encrypted.
