@@ -1,0 +1,48 @@
+namespace discordblood
+
+/// Server metadata only. Channel, thread, member and role lists are empty.
+pub fn Bot.cached_guild(b: Bot, id: Id) -> Option<Guild> { cached<Guild>(b, .Guild(id)) }
+pub fn Bot.cached_channel(b: Bot, id: Id) -> Option<Channel> { cached<Channel>(b, .Channel(id)) }
+pub fn Bot.cached_role(b: Bot, id: Id) -> Option<Role> { cached<Role>(b, .Role(id)) }
+
+priv fn cache_role(mut c: Cache, shard: u64, guild: Id, role: Role) {
+    cache_put(mut c, .Role(role.id), Record { shard, guild: .Some(guild), channel: .None, json: std.json.encode(role) })
+}
+
+priv fn cache_channel(mut c: Cache, shard: u64, guild: Option<Id>, channel: Channel) {
+    let ch = channel.clone()
+    ch.guild_id = guild
+    cache_put(mut c, .Channel(ch.id), Record { shard, guild, channel: .Some(ch.id), json: std.json.encode(ch) })
+}
+
+priv fn mark_unavailable(mut c: Cache, id: Id, shard: u64) fails { std.json.Bad } {
+    let .Some(old) = c.entries.get_view(.Guild(id)) else { return }
+    let json = merge_fields(old.json, r#"{"unavailable":true}"#)?
+    cache_put(mut c, .Guild(id), Record { shard, guild: .Some(id), channel: .None, json })
+}
+
+priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
+    let g = std.json.decode<Guild>(e.json)?
+    let guild = g.id
+    if g.unavailable { mark_unavailable(mut c, guild, e.shard)?; return }
+    if e.name == "GUILD_CREATE" && c.guild_sizes.contains(guild) {
+        forget(mut c) { item => item.guild == .Some(guild) }
+    }
+    let roles = std.mem.replace(mut g.roles, [])
+    let json = if e.name == "GUILD_UPDATE" {
+        let patch = std.json.decode<Map<str, std.json.Value>>(e.json)?
+        for field in ["channels", "roles", "threads", "members"] { let _ = patch.remove(field) }
+        let fields = std.json.encode(patch)
+        if c.entries.get_view(.Guild(guild)) is .Some(old) { merge_fields(old.json, fields)? } else { fields }
+    } else {
+        for member in g.members { cache_member(mut c, e.shard, guild, member) }
+        for channel in g.channels { cache_channel(mut c, e.shard, .Some(guild), channel) }
+        for thread in g.threads { cache_channel(mut c, e.shard, .Some(guild), thread) }
+        g.channels = []
+        g.threads = []
+        g.members = []
+        std.json.encode(g)
+    }
+    for role in roles { cache_role(mut c, e.shard, guild, role) }
+    cache_put(mut c, .Guild(guild), Record { shard: e.shard, guild: .Some(guild), channel: .None, json })
+}

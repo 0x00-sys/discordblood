@@ -1,0 +1,137 @@
+namespace discordblood
+
+test "soundboard reads default arrays, guild items and individual sounds" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let path = "/api/v10/guilds/10/soundboard-sounds"
+        http.ClientStubCtrl.on_get("/api/v10/soundboard-default-sounds", 200,
+            r#"[{"name":"quack","sound_id":"1","volume":1.0,"emoji_id":null,"emoji_name":"\ud83e\udd86","available":true}]"#)
+        http.ClientStubCtrl.on_get(path, 200,
+            r#"{"items":[{"name":"Yay","sound_id":"20","volume":1,"emoji_id":"30","emoji_name":null,"guild_id":"10","available":false,"user":{"id":"40"},"extra":1}]}"#)
+        http.ClientStubCtrl.on_get("$path/20", 200, r#"{"name":"Yay","sound_id":"20","volume":0.5,"available":true}"#)
+        http.ClientStubCtrl.on_get("$path/21", 200, r#"{"name":"Pop","sound_id":"21","volume":0,"available":true}"#)
+        let defaults = b.default_soundboard_sounds()?
+        assert defaults.len() == 1 && defaults[0].sound_id.value == 1 && defaults[0].available
+        assert defaults[0].guild_id.is_none() && defaults[0].user.is_none()
+        assert defaults[0].emoji_id.is_none() && defaults[0].emoji_name == .Some("\u{1f986}")
+        let list = b.guild_soundboard_sounds(guild)?
+        assert list.len() == 1 && list[0].guild_id == .Some(guild) && !list[0].available
+        assert list[0].emoji_id == .Some(Id { value: 30 }) && list[0].emoji_name.is_none()
+        assert list[0].user is .Some(user) && user.id.value == 40
+        let sound = b.guild_soundboard_sound(guild, list[0].sound_id)?
+        assert sound.name == "Yay" && sound.volume == 0.5
+        assert b.guild_soundboard_sound(guild, Id { value: 21 })?.volume == 0.0
+        assert b.limits.with { mut l =>
+            l.buckets.len() == 3 && l.buckets.contains("GET /soundboard-default-sounds") &&
+                l.buckets.contains("GET /guilds/10/soundboard-sounds") && l.buckets.contains("GET /guilds/10/soundboard-sounds/:id")
+        }
+        for request in http.ClientStubCtrl.requests() {
+            assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bot test")
+        }
+    }
+}
+
+test "soundboard uploads encode Ogg and MP3 bytes and omit unset fields" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        http.ClientStubCtrl.on_post("/api/v10/guilds/10/soundboard-sounds", 201,
+            r#"{"name":"Pop","sound_id":"20","volume":0.5,"available":true}"#)
+        let data = SoundboardSoundCreate {
+            name: "Pop", format: .Ogg, sound: [79, 103, 103, 83], volume: .Set(0.5), emoji_id: .Set(Id { value: 30 }),
+        }
+        assert b.create_guild_soundboard_sound(guild, data)?.sound_id.value == 20
+        let _ = b.create_guild_soundboard_sound(guild, SoundboardSoundCreate { name: "Hi", format: .Mp3, sound: [251, 255] })?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        assert seen[0].body is .Json { data: body } &&
+            body == r#"{"name":"Pop","sound":"data:audio/ogg;base64,T2dnUw==","volume":0.5,"emoji_id":"30"}"#
+        assert seen[1].body is .Json { data: body } && body == r#"{"name":"Hi","sound":"data:audio/mpeg;base64,+/8="}"#
+    }
+}
+
+test "soundboard edits distinguish zero, null and omitted fields and never resend audio" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let guild = Id { value: 10 }
+        let sound = Id { value: 20 }
+        let path = "/api/v10/guilds/10/soundboard-sounds/20"
+        http.ClientStubCtrl.on_patch(path, 200, r#"{"name":"Pop","sound_id":"20","volume":0,"available":true}"#)
+        http.ClientStubCtrl.on_delete(path, 204, "")
+        let edit = SoundboardSoundEdit { name: .Some("Pop"), volume: .Set(0.0) }
+        assert b.edit_guild_soundboard_sound(guild, sound, edit)?.name == "Pop"
+        let _ = b.edit_guild_soundboard_sound(guild, sound, SoundboardSoundEdit { emoji_id: .Clear, emoji_name: .Set("\u{2605}") })?
+        let _ = b.edit_guild_soundboard_sound(guild, sound, SoundboardSoundEdit { volume: .Clear, emoji_name: .Clear })?
+        b.delete_guild_soundboard_sound(guild, sound)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 4
+        assert seen[0].body is .Json { data } && data == "{\"name\":\"Pop\",\"volume\":${std.json.encode<f64>(0.0)}}"
+        assert seen[1].body is .Json { data } && data == "{\"emoji_id\":null,\"emoji_name\":\"\u{2605}\"}"
+        assert seen[2].body is .Json { data } && data == r#"{"volume":null,"emoji_name":null}"#
+        assert seen[3].body.is_empty()
+        assert b.limits.with { mut l =>
+            l.buckets.len() == 2 && l.buckets.contains("PATCH /guilds/10/soundboard-sounds/:id") &&
+                l.buckets.contains("DELETE /guilds/10/soundboard-sounds/:id")
+        }
+    }
+}
+
+test "soundboard sends include the source guild only when supplied" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 10 }
+        http.ClientStubCtrl.on_post("/api/v10/channels/10/send-soundboard-sound", 204, "")
+        b.send_soundboard_sound(channel, Id { value: 1 })?
+        b.send_soundboard_sound(channel, Id { value: 20 }, .Some(Id { value: 30 }))?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2
+        assert seen[0].body is .Json { data } && data == r#"{"sound_id":"1"}"#
+        assert seen[1].body is .Json { data } && data == r#"{"sound_id":"20","source_guild_id":"30"}"#
+        assert b.limits.with { mut l => l.buckets.len() == 1 && l.buckets.contains("POST /channels/10/send-soundboard-sound") }
+    }
+}
+
+test "soundboard limits apply before upload and invalid fields stay local" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 10 }
+        let data = SoundboardSoundCreate { name: "Hi", format: .Ogg, sound: Vec.filled(512 * 1024, 0), volume: .Set(1.0) }
+        http.ClientStubCtrl.on_post("/api/v10/guilds/10/soundboard-sounds", 201,
+            r#"{"name":"Hi","sound_id":"20","volume":1,"available":true}"#)
+        assert b.create_guild_soundboard_sound(id, data)?.sound_id.value == 20
+        data.sound.push(0)
+        assert (try b.create_guild_soundboard_sound(id, data)).is_err()
+        data.sound.clear()
+        assert (try b.create_guild_soundboard_sound(id, data)).is_err()
+        data.sound.push(0)
+        data.name = "x"
+        assert (try b.create_guild_soundboard_sound(id, data)).is_err()
+        let long = SoundboardSoundEdit { name: .Some("123456789012345678901234567890123") }
+        assert (try b.edit_guild_soundboard_sound(id, id, long)).is_err()
+        for v in [std.f64.NAN, std.f64.INFINITY, -0.1, 1.1] {
+            assert (try b.edit_guild_soundboard_sound(id, id, SoundboardSoundEdit { volume: .Set(v) })).is_err()
+        }
+        let both = SoundboardSoundEdit { emoji_id: .Set(id), emoji_name: .Set("\u{2605}") }
+        assert (try b.edit_guild_soundboard_sound(id, id, both)).is_err()
+        assert (try b.edit_guild_soundboard_sound(id, id, SoundboardSoundEdit { emoji_name: .Set("") })).is_err()
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "soundboard errors keep malformed replies and Discord messages private" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 10 }
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/soundboard-sounds", 200, r#"{"private":"value"}"#)
+        http.ClientStubCtrl.on_post("/api/v10/channels/10/send-soundboard-sound", 403, r#"{"code":50013,"message":"private"}"#)
+        assert (try b.guild_soundboard_sounds(id)) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.send_soundboard_sound(id, id)) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+    }
+}
