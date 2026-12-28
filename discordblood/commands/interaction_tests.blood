@@ -9,12 +9,35 @@ test "interaction creation checks the event name before decoding and hides bad p
     assert other.interaction_create()?.is_none()
     for json in [
         r#"{"type":2,"token":"fake-secret"}"#,
+        r#"{"id":"1","application_id":"2","type":1,"token":"fake-secret","entitlements":[{"id":"bad","sku_id":"3","application_id":"2","type":8,"deleted":false}]}"#,
         r#"{"id":"1","application_id":"2","type":2,"token":"fake-secret"}"#,
         r#"{"id":"1","application_id":"2","type":4,"token":"fake-secret","data":{"id":"3","name":"x","type":1,"options":false}}"#,
         r#"{"id":"1","application_id":"2","type":2,"token":"fake-secret","data":{"id":"3","name":"x","type":1,"resolved":{"users":{"4":{"id":"bad"}}}}}"#,
     ] {
         assert (try interaction_event(json).interaction_create()) is .Err(Error { reason: "unreadable INTERACTION_CREATE" })
     }
+}
+
+test "interaction entitlements keep user and guild ownership and unknown values" {
+    let i = interaction_event(r#"{
+        "id":"1","application_id":"2","type":2,"token":"fake-secret","guild_id":"3",
+        "data":{"id":"4","name":"premium","type":1},
+        "entitlements":[
+            {"id":"5","sku_id":"6","application_id":"2","type":8,"deleted":false,
+             "user_id":"7","ends_at":null,"consumed":false},
+            {"id":"8","sku_id":"9","application_id":"2","type":999,"deleted":false,
+             "guild_id":"3","fulfillment_status":900,"future":true}
+        ]
+    }"#).interaction_create()?.get()?
+    assert i.entitlements.len() == 2
+    let user = i.entitlements[0]
+    assert user.id.value == 5 && user.sku_id.value == 6 && user.application_id == i.application_id
+    assert user.kind == 8 && user.user_id == .Some(Id { value: 7 }) && user.guild_id.is_none()
+    assert user.ends_at.is_none() && user.consumed == .Some(false)
+    let guild = i.entitlements[1]
+    assert guild.guild_id == .Some(Id { value: 3 }) && guild.user_id.is_none() && guild.consumed.is_none()
+    assert guild.kind == 999 && guild.fulfillment_status == .Some(900)
+    assert !std.text.show(i).contains("fake-secret")
 }
 
 test "guild command links users and members and keeps permissions separate" {
@@ -89,6 +112,7 @@ test "component and modal interactions preserve their input and resolved data" {
 test "ping and unknown interactions keep unknown data without assuming a command" {
     let ping = interaction_event(r#"{"id":"1","application_id":"2","type":1,"token":"fake"}"#).interaction_create()?.get()?
     assert ping.command.is_none() && ping.data == "null"
+    assert ping.entitlements.is_empty()
     let future = interaction_event(r#"{"id":"1","application_id":"2","type":900,"token":"fake","data":[{"future":true}]}"#).interaction_create()?.get()?
     assert future.kind == 900 && future.command.is_none() && future.component.is_none() && future.modal.is_none()
     assert future.data == r#"[{"future":true}]"#
