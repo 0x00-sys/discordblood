@@ -76,6 +76,7 @@ priv fn Guild.set_nested_guild_ids(mut guild: Guild) {
     for channel in mut guild.channels { channel.guild_id = .Some(guild.id) }
     for thread in mut guild.threads { thread.guild_id = .Some(guild.id) }
     for member in mut guild.members { member.guild_id = .Some(guild.id) }
+    for state in mut guild.voice_states { set_voice_state_guild(mut state, guild.id) }
 }
 
 priv fn Event.decode_guild(e: Event, name: str) -> Option<Guild> fails { Error } {
