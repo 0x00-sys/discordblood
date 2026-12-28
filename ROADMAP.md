@@ -101,6 +101,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Buttons and select menus
 - [x] Modals
 - [x] Components v2
+- [x] Read media and file details from Components v2 without sending them back
 
 ## REST
 
