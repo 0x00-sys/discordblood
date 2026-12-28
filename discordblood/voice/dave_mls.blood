@@ -1,51 +1,59 @@
 namespace discordblood
 
-priv fn mls_reply(opcode: u8, payload: [u8]) -> Option<std.bytes.Bytes> fails { Error } {
+priv fn mls_reply(opcode: u8, payload: [u8]) -> Option<http.WsMessage> fails { Error } {
     if payload.is_empty() { fail Error { reason: "empty DAVE MLS response" } }
     let frame = std.bytes.Bytes.with_capacity(1 + payload.len())
     frame.push_byte(opcode)
     frame.push_bytes(payload)
-    .Some(move frame)
+    .Some(.Binary(std.bytes.Bytes.into_vec(move frame)))
 }
 
-priv fn mls_version(text: str, mut described: bool) -> Option<u16> fails { Error } {
-    let op = try { std.json.Cursor.new(text).field("op")?.as_u64()? } catch {
-        std.json.Bad { .. } => fail Error { reason: "unreadable voice frame" }
+priv fn mls_key_package<B: ?Discard + VoiceDaveBackend>(mut backend: B, version: u16) -> Option<http.WsMessage> fails { Error } {
+    let .Some(package_bytes) = VoiceDaveBackend.key_package(mut backend, version) else {
+        fail Error { reason: "DAVE key package failed" }
     }
-    if op == 4 {
-        if described { fail Error { reason: "duplicate voice session description" } }
-        let .Ok(frame) = try std.json.decode<VoiceFrame>(text) else { fail Error { reason: "unreadable voice frame" } }
-        let .Ok(d) = try std.json.decode<VoiceDescription>(frame.d) else {
-            fail Error { reason: "unreadable voice session description" }
-        }
-        defer std.crypto.Wipe.wipe_in_place(mut d.secret_key)
-        if d.secret_key.len() != 32 || (d.mode != VOICE_AES && d.mode != VOICE_XCHACHA) {
-            fail Error { reason: "invalid voice session description" }
-        }
-        described = true
-        if d.dave_protocol_version == 0 { return .None }
-        return .Some(d.dave_protocol_version)
-    }
-    if op < 21 || op > 31 { return .None }
-    if VoiceDaveFrame.parse_text(text)? is .Some(control) && control.message is .PrepareEpoch { epoch: 1, protocol_version } {
-        return .Some(protocol_version)
-    }
-    .None
+    mls_reply(26, package_bytes)?
 }
 
-priv fn receive_mls<B: ?Discard + VoiceDaveBackend>(mut backend: B, maximum: u16, mut described: bool,
-    message: http.WsMessage) -> Option<std.bytes.Bytes> fails { Error } {
+priv fn mls_version(text: str) -> u16 fails { Error } {
+    let .Ok(frame) = try std.json.decode<VoiceFrame>(text) else { fail Error { reason: "unreadable voice frame" } }
+    let .Ok(d) = try std.json.decode<VoiceDescription>(frame.d) else {
+        fail Error { reason: "unreadable voice session description" }
+    }
+    defer std.crypto.Wipe.wipe_in_place(mut d.secret_key)
+    if d.secret_key.len() != 32 || (d.mode != VOICE_AES && d.mode != VOICE_XCHACHA) {
+        fail Error { reason: "invalid voice session description" }
+    }
+    d.dave_protocol_version
+}
+
+priv fn receive_mls<B: ?Discard + VoiceDaveBackend>(mut backend: B, maximum: u16, mut t: DaveTransitions,
+    message: http.WsMessage) -> Option<http.WsMessage> fails { Error } {
     match message {
         .Text(text) => {
-            let .Some(version) = mls_version(text, mut described)? else { return .None }
-            if version == 0 || version > maximum { fail Error { reason: "unsupported DAVE version" } }
-            let .Some(package_bytes) = VoiceDaveBackend.key_package(mut backend, version) else {
-                fail Error { reason: "DAVE key package failed" }
+            let op = try { std.json.Cursor.new(text).field("op")?.as_u64()? } catch {
+                std.json.Bad { .. } => fail Error { reason: "unreadable voice frame" }
             }
-            mls_reply(26, package_bytes)?
+            if op == 4 {
+                if t.active.is_some() { fail Error { reason: "duplicate voice session description" } }
+                let version = mls_version(text)?
+                if version == 0 {
+                    t.active = .Some(0)
+                    return .None
+                }
+                check_dave_version(version, maximum)?
+                let reply = mls_key_package(mut backend, version)?
+                t.active = .Some(version)
+                t.prepared = version
+                return reply
+            }
+            if op < 21 || op > 31 { return .None }
+            let .Some(frame) = VoiceDaveFrame.parse_text(text)? else { return .None }
+            dave_control(mut t, mut backend, maximum, frame.message)?
         },
         .Binary(bytes) => {
             let .Some(frame) = VoiceDaveFrame.parse_binary(bytes)? else { return .None }
+            let version = t.prepared
             let accepted = match frame.message {
                 .ExternalSender(sender) => VoiceDaveBackend.external_sender(mut backend, sender),
                 .Proposals(data) => match VoiceDaveBackend.proposals(mut backend, data) {
@@ -53,8 +61,20 @@ priv fn receive_mls<B: ?Discard + VoiceDaveBackend>(mut backend: B, maximum: u16
                     .Nothing => true,
                     .Failed => false,
                 },
-                .AnnounceCommit { transition_id, commit } => VoiceDaveBackend.announce_commit(mut backend, transition_id, commit),
-                .Welcome { transition_id, welcome } => VoiceDaveBackend.welcome(mut backend, transition_id, welcome),
+                .AnnounceCommit { transition_id, commit } => {
+                    check_dave_version(version, maximum)?
+                    if VoiceDaveBackend.announce_commit(mut backend, transition_id, commit) {
+                        return prepare_dave_transition(mut t, mut backend, transition_id, version)?
+                    }
+                    false
+                },
+                .Welcome { transition_id, welcome } => {
+                    check_dave_version(version, maximum)?
+                    if VoiceDaveBackend.welcome(mut backend, transition_id, welcome) {
+                        return prepare_dave_transition(mut t, mut backend, transition_id, version)?
+                    }
+                    false
+                },
                 _ => false,
             }
             if !accepted { fail Error { reason: "DAVE backend rejected MLS message" } }

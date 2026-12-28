@@ -14,6 +14,8 @@ pub struct Guild {
     pub preferred_locale: str = "",
     pub features: Vec<str> = [],
     pub roles: Vec<Role> = [],
+    pub emojis: Vec<Emoji> = [],
+    pub stickers: Vec<Sticker> = [],
     pub members: Vec<Member> = [],
     pub channels: Vec<Channel> = [],
     pub threads: Vec<Channel> = [],

@@ -1,0 +1,110 @@
+namespace discordblood
+
+priv fn remember_expressions(b: Bot) {
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"3","name":"Server",
+        "emojis":[{"id":"5","name":"wave","roles":["2"]}],
+        "stickers":[{"id":"6","name":"hello","tags":"wave","type":2,"format_type":1,"guild_id":"3"}]}"# })
+}
+
+test "expression events replace one full list and preserve earlier snapshots" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 3 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    remember_expressions(b)
+    let .Some(emojis) = b.cached_emojis(guild) else { assert false; return }
+    let .Some(stickers) = b.cached_stickers(guild) else { assert false; return }
+    cache_event(b, Event { shard: 0, name: "GUILD_EMOJIS_UPDATE", json: r#"{"guild_id":"3",
+        "emojis":[{"id":"8","name":"two","animated":true},{"id":"7","name":"one"}],"stickers":[]}"# })
+    let .Some(updated) = b.cached_emojis(guild) else { assert false; return }
+    assert updated.len() == 2 && updated[0].id.value == 8 && updated[0].animated && updated[1].id.value == 7
+    assert b.cached_stickers(guild) is .Some(s) && s[0].id.value == 6
+    cache_event(b, Event { shard: 0, name: "GUILD_STICKERS_UPDATE", json: r#"{"guild_id":"3",
+        "stickers":[{"id":"9","name":"new","tags":"hi","type":2,"format_type":4}],"emojis":[]}"# })
+    assert b.cached_stickers(guild) is .Some(s) && s.len() == 1 && s[0].id.value == 9 && s[0].format_type == 4
+    assert b.cached_emojis(guild) is .Some(e) && e.len() == 2
+    assert emojis.len() == 1 && emojis[0].name == "wave" && emojis[0].roles[0].value == 2
+    assert stickers.len() == 1 && stickers[0].name == "hello" && stickers[0].guild_id == .Some(guild)
+    assert b.cached_guild(guild) is .Some(g) && g.name == "Server" && g.emojis.is_empty() && g.stickers.is_empty()
+    assert b.cache.with({ mut c => c.entries.len() }) == 3
+    remember(b, 10)
+    assert b.cached_emojis(guild).is_none() && b.cached_stickers(guild).is_some()
+}
+
+test "guild updates preserve omitted lists and distinguish empty lists from cache misses" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 3 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"3","emojis":[]}"# })
+    assert b.cached_emojis(guild) is .Some(e) && e.is_empty()
+    assert b.cached_stickers(guild).is_none()
+    cache_event(b, Event { shard: 0, name: "GUILD_UPDATE", json: r#"{"id":"3","emojis":[{"id":"5","name":"hi"}],
+        "stickers":[{"id":"8","name":"hello","tags":"hi","type":2,"format_type":1}]}"# })
+    cache_event(b, Event { shard: 0, name: "GUILD_UPDATE", json: r#"{"id":"3","name":"New"}"# })
+    assert b.cached_emojis(guild) is .Some(e) && e[0].name == "hi"
+    assert b.cached_stickers(guild) is .Some(s) && s[0].id.value == 8
+    assert b.cached_guild(guild) is .Some(g) && g.name == "New" && g.emojis.is_empty() && g.stickers.is_empty()
+    cache_event(b, Event { shard: 0, name: "GUILD_UPDATE", json: r#"{"id":"3","stickers":[]}"# })
+    assert b.cached_stickers(guild) is .Some(s) && s.is_empty()
+    assert b.cached_emojis(guild) is .Some(e) && e.len() == 1
+}
+
+test "missing, invalid and out of scope expression updates leave a full cache intact" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 3 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    remember_expressions(b)
+    for json in [
+        r#"{"guild_id":"3"}"#,
+        r#"{"emojis":[],"stickers":[]}"#,
+        r#"{"guild_id":"3","emojis":null,"stickers":null}"#,
+        r#"{"guild_id":"3","emojis":[{"id":"7","name":"ok"},{}],"stickers":[{}]}"#,
+        r#"{"guild_id":"4","emojis":[],"stickers":[]}"#,
+    ] {
+        cache_event(b, Event { shard: 0, name: "GUILD_EMOJIS_UPDATE", json: json.clone() })
+        cache_event(b, Event { shard: 0, name: "GUILD_STICKERS_UPDATE", json: json.clone() })
+    }
+    cache_event(b, Event { shard: 1, name: "GUILD_EMOJIS_UPDATE", json: r#"{"guild_id":"3","emojis":[]}"# })
+    cache_event(b, Event { shard: 1, name: "GUILD_STICKERS_UPDATE", json: r#"{"guild_id":"3","stickers":[]}"# })
+    cache_event(b, Event { shard: 1, name: "GUILD_UPDATE", json: r#"{"id":"3","emojis":[],"stickers":[]}"# })
+    cache_event(b, Event { shard: 0, name: "GUILD_STICKERS_UPDATE", json: r#"{"guild_id":"3",
+        "stickers":[{"id":"9","name":"other","tags":"hi","type":2,"format_type":1,"guild_id":"4"}]}"# })
+    assert b.cached_emojis(guild) is .Some(e) && e.len() == 1 && e[0].id.value == 5
+    assert b.cached_stickers(guild) is .Some(s) && s.len() == 1 && s[0].id.value == 6
+    assert b.cached_guild(guild).is_some()
+    cache_event(b, Event { shard: 0, name: "GUILD_EMOJIS_UPDATE", json: r#"{"guild_id":"3","emojis":[]}"# })
+    cache_event(b, Event { shard: 0, name: "GUILD_STICKERS_UPDATE", json: r#"{"guild_id":"3","stickers":[]}"# })
+    assert b.cached_emojis(guild) is .Some(e) && e.is_empty()
+    assert b.cached_stickers(guild) is .Some(s) && s.is_empty()
+}
+
+test "a surviving expression list refreshes after guild eviction and leaves with the guild" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"3"}"# })
+    cache_event(b, Event { shard: 0, name: "GUILD_EMOJIS_UPDATE", json: r#"{"guild_id":"3","emojis":[{"id":"5","name":"hi"}]}"# })
+    cache_event(b, Event { shard: 1, name: "GUILD_UPDATE", json: r#"{"id":"3","emojis":[]}"# })
+    assert b.cached_guild(guild).is_none()
+    assert b.cached_emojis(guild) is .Some(e) && e.len() == 1
+    cache_event(b, Event { shard: 0, name: "GUILD_EMOJIS_UPDATE", json: r#"{"guild_id":"3","emojis":[]}"# })
+    assert b.cached_emojis(guild) is .Some(e) && e.is_empty()
+    cache_event(b, Event { shard: 0, name: "GUILD_STICKERS_UPDATE", json: r#"{"guild_id":"3","stickers":[]}"# })
+    cache_event(b, Event { shard: 1, name: "GUILD_UPDATE", json: r#"{"id":"3","stickers":[]}"# })
+    assert b.cached_stickers(guild) is .Some(s) && s.is_empty()
+    assert b.cached_emojis(guild).is_none()
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"3"}"# })
+    cache_event(b, Event { shard: 0, name: "GUILD_EMOJIS_UPDATE", json: r#"{"guild_id":"3","emojis":[]}"# })
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+}
+
+test "a replacement server and a fresh shard session discard old expression lists" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 4 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    remember_expressions(b)
+    cache_event(b, Event { shard: 1, name: "GUILD_CREATE", json: r#"{"id":"3","stickers":[]}"# })
+    cache_event(b, Event { shard: 0, name: "READY", json: r#"{"user":{"id":"1"}}"# })
+    assert b.cached_emojis(guild).is_none() && b.cached_stickers(guild) is .Some(s) && s.is_empty()
+    cache_event(b, Event { shard: 1, name: "READY", json: r#"{"user":{"id":"1"}}"# })
+    assert b.cached_stickers(guild).is_none()
+}

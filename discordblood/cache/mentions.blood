@@ -1,0 +1,123 @@
+namespace discordblood
+
+/// Uses the bot's cached view of the server. Unresolved mentions can still ping if sent.
+pub fn Bot.resolve_mentions(b: Bot, message: Message) -> str {
+    let tokens: Vec<Mention> = []
+    let channels = Set.new<Id>()
+    let at: u64 = 0
+    while at < message.content.len() {
+        let start = message.content.find_from("<", at) ?? break
+        at = start + 1
+        let .Some(token) = parse_mention(message.content, start) else { continue }
+        if token.key is .Channel(id) { let _ = channels.insert(id) }
+        tokens.push(token)
+        at = token.end
+    }
+    if tokens.is_empty() { return message.content.clone() }
+
+    let names = Map.new<CacheKey, str>()
+    for user in message.mentions {
+        if !user.username.is_empty() { names.insert(.User(user.id), user.username.clone()) }
+    }
+    let snapshot = b.cache.with { mut c => mention_snapshot(c, message, channels) }
+    if snapshot is .Some(data) { data.resolve(message, channels, mut names) }
+    let text = ""
+    let from: u64 = 0
+    for token in tokens {
+        let .Some(name) = names.get_view(token.key) else { continue }
+        text.push(message.content[from..token.start])
+        text.push(if token.key is .Channel(_) { "#" } else { "@" })
+        text.push(name)
+        from = token.end
+    }
+    text.push(message.content[from..message.content.len()])
+    text
+}
+
+@derive(Copy)
+priv struct Mention { start: u64, end: u64, key: CacheKey }
+
+priv fn parse_mention(text: str, start: u64) -> Option<Mention> {
+    if text.len() - start < 4 { return .None }
+    let channel = text.byte(start + 1) == '#'
+    if !channel && text.byte(start + 1) != '@' { return .None }
+    let first = start + 2
+    let role = !channel && text.byte(first) == '&'
+    if !channel && (role || text.byte(first) == '!') { first += 1 }
+    let end = first
+    while end < text.len() && std.text.is_ascii_digit(text.byte(end)) { end += 1 }
+    if end == first || end == text.len() || text.byte(end) != '>' { return .None }
+    let id = Id.parse(text[first..end]) ?? return .None
+    if id.value == 0 { return .None }
+    let key: CacheKey = if channel { .Channel(id) } else if role { .Role(id) } else { .User(id) }
+    .Some(Mention { start, end: end + 1, key })
+}
+
+priv struct MentionSnapshot {
+    guild: Id,
+    records: Map<CacheKey, str> = Map.new(),
+}
+
+priv fn MentionSnapshot.capture(mut data: MentionSnapshot, c: Cache, key: CacheKey) {
+    if data.records.contains(key) { return }
+    let .Some(record) = c.entries.get_view(key) else { return }
+    if record.guild != .Some(data.guild) { return }
+    data.records.insert(key, record.json.clone())
+    if record.thread_parent is .Known(parent) && !data.records.contains(.Channel(parent)) {
+        let json = permission_record(c, .Channel(parent), data.guild) ?? return
+        data.records.insert(.Channel(parent), move json)
+    }
+}
+
+priv fn mention_snapshot(c: Cache, message: Message, channels: Set<Id>) -> Option<MentionSnapshot> {
+    let .Some(source) = c.entries.get_view(.Channel(message.channel_id)) else { return .None }
+    let .Some(guild) = source.guild else { return .None }
+    if guild.value == 0 || (message.guild_id ?? guild) != guild { return .None }
+    let data = MentionSnapshot { guild }
+    data.capture(c, .Guild(guild))
+    data.capture(c, .Channel(message.channel_id))
+    for id in channels.items_view() { data.capture(c, .Channel(id)) }
+    for user in message.mentions { data.capture(c, .Member { guild, user: user.id }) }
+    for id in message.mention_roles { data.capture(c, .Role(id)) }
+    .Some(move data)
+}
+
+priv fn MentionSnapshot.channel(data: MentionSnapshot, id: Id) -> Option<Channel> {
+    let .Some(json) = data.records.get_view(.Channel(id)) else { return .None }
+    let ch = std.json.decode<Channel>(json) ?? return .None
+    if id.value == 0 || (ch.flags & CHANNEL_OBFUSCATED) != 0 { return .None }
+    match ch.kind {
+        0 | 4 | 5 | 13 | 14 | 15 | 16 => (),
+        // A visible parent does not establish access to a private thread.
+        10 | 11 => {
+            let parent = ch.parent_id ?? return .None
+            let .Some(raw) = data.records.get_view(.Channel(parent)) else { return .None }
+            let channel = std.json.decode<Channel>(raw) ?? return .None
+            let guild = Guild { id: data.guild, channels: [move channel] }
+            let source = thread_parent(guild, ch) ?? return .None
+            if (source.flags & CHANNEL_OBFUSCATED) != 0 { return .None }
+        },
+        _ => return .None,
+    }
+    .Some(move ch)
+}
+
+priv fn MentionSnapshot.resolve(data: MentionSnapshot, message: Message, channels: Set<Id>, mut names: Map<CacheKey, str>) {
+    let .Some(json) = data.records.get_view(.Guild(data.guild)) else { return }
+    let guild = std.json.decode<Guild>(json) ?? return
+    if guild.unavailable || data.channel(message.channel_id).is_none() { return }
+    for user in message.mentions {
+        let .Some(raw) = data.records.get_view(.Member { guild: data.guild, user: user.id }) else { continue }
+        let member = std.json.decode<Member>(raw) ?? continue
+        if member.nick is .Some(nick) && !nick.is_empty() { names.insert(.User(user.id), nick.clone()) }
+    }
+    for id in message.mention_roles {
+        let .Some(raw) = data.records.get_view(.Role(id)) else { continue }
+        let role = std.json.decode<Role>(raw) ?? continue
+        if role.mentionable && !role.name.is_empty() { names.insert(.Role(id), move role.name) }
+    }
+    for id in channels.items_view() {
+        let .Some(ch) = data.channel(id) else { continue }
+        if ch.name is .Some(name) && !name.is_empty() { names.insert(.Channel(id), name.clone()) }
+    }
+}

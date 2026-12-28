@@ -3,6 +3,7 @@ namespace discordblood
 @derive(Copy, Eq, Hash)
 priv enum CacheKey {
     Message(Id), Guild(Id), Channel(Id), Role(Id), User(Id),
+    Emojis(Id), Stickers(Id),
     Member { guild: Id, user: Id },
     Presence { guild: Id, user: Id },
     ThreadMember { thread: Id, user: Id },
@@ -98,6 +99,7 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
         },
         "PRESENCE_UPDATE" => cache_presence(mut c, e.shard, .None, std.json.Cursor.new(e.json)),
         "GUILD_CREATE" | "GUILD_UPDATE" => cache_guild(mut c, e)?,
+        "GUILD_EMOJIS_UPDATE" | "GUILD_STICKERS_UPDATE" => cache_expression_event(mut c, e)?,
         "THREAD_LIST_SYNC" => sync_threads(mut c, e)?,
         "THREAD_MEMBER_UPDATE" => cache_current_thread_member(mut c, e)?,
         "THREAD_MEMBERS_UPDATE" => cache_thread_members(mut c, e)?,
@@ -139,6 +141,7 @@ priv fn update_cache(mut c: Cache, e: Event) fails { std.json.Bad } {
             let m = std.json.decode<MessageDeleteBulk>(e.json)?
             for id in m.ids { cache_remove(mut c, .Message(id)) }
         },
+        "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_REMOVE" => cache_vote(mut c, e)?,
         _ => (),
     }
 }

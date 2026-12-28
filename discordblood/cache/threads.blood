@@ -18,6 +18,7 @@ priv struct ChannelChange {
     parent_id: Option<Id> = .None,
     @std.Json(rename: "type")
     kind: Option<u64> = .None,
+    newly_created: bool = false,
     thread_metadata: Option<ArchiveState> = .None,
     @std.Json(rename: "member", raw: true)
     raw_member: str = "",
@@ -58,6 +59,10 @@ priv fn cache_thread_event(mut c: Cache, e: Event) fails { std.json.Bad } {
         cache_channel(mut c, e.shard, guild, thread)
         if guild is .Some(server) {
             cache_embedded_member(mut c, e.shard, server, thread, change.raw_member)
+        }
+        if e.name == "THREAD_CREATE" && change.newly_created && change.kind == .Some(11) && change.guild_id.is_some() {
+            let parent = change.parent_id ?? return
+            cache_last_message(mut c, e, change.guild_id, parent, id)?
         }
         return
     }
