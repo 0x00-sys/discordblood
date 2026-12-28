@@ -1,0 +1,127 @@
+namespace discordblood
+
+pub const INVITE_TARGET_STREAM: u64 = 1
+pub const INVITE_TARGET_EMBEDDED_APPLICATION: u64 = 2
+
+@derive(std.Json)
+pub struct Invite {
+    pub code: str,
+    @std.Json(rename: "type") pub kind: u64,
+    pub guild_id: Option<Id> = .None,
+    pub guild: Option<Guild> = .None,
+    pub channel: Option<Channel> = .None,
+    pub inviter: Option<User> = .None,
+    pub target_type: Option<u64> = .None,
+    pub target_user: Option<User> = .None,
+    pub target_application: Option<InviteApplication> = .None,
+    pub approximate_presence_count: Option<u64> = .None,
+    pub approximate_member_count: Option<u64> = .None,
+    pub expires_at: Option<str> = .None,
+    pub guild_scheduled_event: Option<InviteScheduledEvent> = .None,
+    pub flags: u64 = 0,
+    pub roles: Option<Vec<Role>> = .None,
+    pub uses: Option<u64> = .None,
+    pub max_uses: Option<u64> = .None,
+    pub max_age: Option<u64> = .None,
+    pub temporary: Option<bool> = .None,
+    pub created_at: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct InviteApplication {
+    pub id: Id,
+    pub name: str = "",
+    pub icon: Option<str> = .None,
+    pub description: str = "",
+    pub flags: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct InviteScheduledEvent {
+    pub id: Id,
+    pub guild_id: Option<Id> = .None,
+    pub channel_id: Option<Id> = .None,
+    pub name: str = "",
+    pub description: Option<str> = .None,
+    pub scheduled_start_time: Option<str> = .None,
+    pub scheduled_end_time: Option<str> = .None,
+    pub status: Option<u64> = .None,
+}
+
+@derive(std.Json)
+pub struct VanityUrl { pub code: Option<str>, pub uses: u64 }
+
+@derive(Copy)
+pub struct InviteQuery {
+    pub with_counts: bool = false,
+    pub guild_scheduled_event_id: Option<Id> = .None,
+}
+
+@derive(std.Json)
+pub struct InviteCreate {
+    /// Seconds until expiry. Omit for one day or pass zero for no expiry.
+    @std.Json(omit_empty) pub max_age: Option<u64> = .None,
+    @std.Json(omit_empty) pub max_uses: Option<u64> = .None,
+    @std.Json(omit_empty) pub temporary: Option<bool> = .None,
+    @std.Json(omit_empty) pub unique: Option<bool> = .None,
+    @std.Json(omit_empty) pub target_type: Option<u64> = .None,
+    @std.Json(omit_empty) pub target_user_id: Option<Id> = .None,
+    @std.Json(omit_empty) pub target_application_id: Option<Id> = .None,
+    @std.Json(omit_empty) pub target_user_ids: Option<Vec<Id>> = .None,
+    @std.Json(omit_empty) pub role_ids: Option<Vec<Id>> = .None,
+}
+
+pub fn Bot.guild_invites(b: Bot, guild: Id) -> Vec<Invite> needs { Io } fails { Error } {
+    let path = "/guilds/$guild/invites"
+    b.request(.Get, path, "GET $path", "")?.decode<Vec<Invite>>()?
+}
+
+pub fn Bot.guild_vanity_url(b: Bot, guild: Id) -> VanityUrl needs { Io } fails { Error } {
+    let path = "/guilds/$guild/vanity-url"
+    b.request(.Get, path, "GET $path", "")?.decode<VanityUrl>()?
+}
+
+pub fn Bot.channel_invites(b: Bot, channel: Id) -> Vec<Invite> needs { Io } fails { Error } {
+    let path = "/channels/$channel/invites"
+    b.request(.Get, path, "GET $path", "")?.decode<Vec<Invite>>()?
+}
+
+pub fn Bot.create_invite(b: Bot, channel: Id, data: InviteCreate) -> Invite needs { Io } fails { Error } {
+    if data.max_age is .Some(age) && age > 604800 { fail Error { reason: "invite duration exceeds 7 days" } }
+    if data.max_uses is .Some(uses) && uses > 100 { fail Error { reason: "invite limit exceeds 100 uses" } }
+    if data.target_user_ids is .Some(ids) && ids.len() > 1000 { fail Error { reason: "invite exceeds 1000 target users" } }
+    let user = data.target_user_id.is_some()
+    let app = data.target_application_id.is_some()
+    let valid = match data.target_type {
+        .None => !user && !app,
+        .Some(kind) if kind == INVITE_TARGET_STREAM => user && !app,
+        .Some(kind) if kind == INVITE_TARGET_EMBEDDED_APPLICATION => app && !user,
+        .Some(_) => false,
+    }
+    if !valid { fail Error { reason: "invalid invite target" } }
+    let path = "/channels/$channel/invites"
+    b.request(.Post, path, "POST $path", std.json.encode(data))?.decode<Invite>()?
+}
+
+pub fn Bot.invite(b: Bot, code: str, query: InviteQuery) -> Invite needs { Io } fails { Error } {
+    let path = invite_path(code)?
+    if query.with_counts { path.push("?with_counts=true") }
+    if query.guild_scheduled_event_id is .Some(event) {
+        path.push(if query.with_counts { "&" } else { "?" })
+        path.push("guild_scheduled_event_id=$event")
+    }
+    b.request(.Get, path, "GET /invites/:code", "")?.decode<Invite>()?
+}
+
+pub fn Bot.delete_invite(b: Bot, code: str) -> Invite needs { Io } fails { Error } {
+    b.request(.Delete, invite_path(code)?, "DELETE /invites/:code", "")?.decode<Invite>()?
+}
+
+priv fn invite_path(code: str) -> str fails { Error } {
+    if code.is_empty() || code.contains(" ") || !valid_rest_segment(code, false) {
+        fail Error { reason: "invalid invite code" }
+    }
+    let path = "/invites/"
+    std.url.encode_component(mut path, code)
+    path
+}
