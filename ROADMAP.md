@@ -163,7 +163,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Follow announcement channels
 - [ ] Crosspost announcement messages
 - [x] List voice regions
-- [ ] Set and clear voice channel status
+- [x] Set and clear voice channel status
 - [x] Fetch voice states and edit stage suppression and requests to speak
 - [x] Read back channel video quality, forum defaults and thread message totals
 - [x] Add and remove invite target users individually and in bulk
