@@ -9,8 +9,11 @@ pub fn Bot.respond(b: Bot, i: Interaction, data: MessageSend) needs { Io } fails
 
 /// Finish a deferred reply with edit_original_response. Its visibility cannot change.
 pub fn Bot.defer_reply(b: Bot, i: Interaction, ephemeral: bool) needs { Io } fails { Error } {
-    let data = if ephemeral { "{\"flags\":$MESSAGE_EPHEMERAL}" } else { "" }
-    let _ = interaction_callback(b, i.id, i.token.expose(), 5, data)?
+    let _ = interaction_callback(b, i.id, i.token.expose(), 5, deferred_reply_data(ephemeral))?
+}
+
+priv fn deferred_reply_data(ephemeral: bool) -> str {
+    if ephemeral { "{\"flags\":$MESSAGE_EPHEMERAL}" } else { "" }
 }
 
 /// Acknowledge a component without showing a loading message.
@@ -20,13 +23,16 @@ pub fn Bot.defer_update(b: Bot, i: Interaction) needs { Io } fails { Error } {
 }
 
 pub fn Bot.update_component_message(b: Bot, i: Interaction, edit: MessageEdit) needs { Io } fails { Error } {
+    let _ = interaction_callback(b, i.id, i.token.expose(), 7, component_update_data(i, edit)?)?
+}
+
+priv fn component_update_data(i: Interaction, edit: MessageEdit) -> str fails { Error } {
     check_update(i)?
-    let data = if i.message is .Some(message) && (message.flags & MESSAGE_IS_COMPONENTS_V2) != 0 {
+    if i.message is .Some(message) && (message.flags & MESSAGE_IS_COMPONENTS_V2) != 0 {
         let update = edit.clone()
         update.flags = .Some((edit.flags ?? (message.flags & MESSAGE_EDIT_FLAGS)) | MESSAGE_IS_COMPONENTS_V2)
         response_edit(update)?
     } else { response_edit(edit)? }
-    let _ = interaction_callback(b, i.id, i.token.expose(), 7, data)?
 }
 
 priv fn check_update(i: Interaction) fails { Error } {
@@ -35,9 +41,12 @@ priv fn check_update(i: Interaction) fails { Error } {
     }
 }
 
-priv fn interaction_callback(b: Bot, id: Id, token: str, kind: u64, data: str) -> Reply needs { Io } fails { Error } {
+priv fn interaction_callback(
+    b: Bot, id: Id, token: str, kind: u64, data: str, with_response: bool = false,
+) -> Reply needs { Io } fails { Error } {
     let body = if data.is_empty() { "{\"type\":$kind}" } else { "{\"type\":$kind,\"data\":$data}" }
-    b.request(.Post, "/interactions/$id/${interaction_token(token)}/callback", "", body)?
+    let query = if with_response { "?with_response=true" } else { "" }
+    b.request(.Post, "/interactions/$id/${interaction_token(token)}/callback$query", "", body)?
 }
 
 priv fn interaction_token(token: str) -> str {

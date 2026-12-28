@@ -1,0 +1,61 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct InteractionCallbackResponse {
+    pub interaction: InteractionCallback,
+    pub resource: Option<InteractionCallbackResource> = .None,
+}
+
+@derive(std.Json)
+pub struct InteractionCallback {
+    pub id: Id,
+    @std.Json(rename: "type") pub kind: u64,
+    pub activity_instance_id: Option<str> = .None,
+    pub response_message_id: Option<Id> = .None,
+    pub response_message_loading: Option<bool> = .None,
+    pub response_message_ephemeral: Option<bool> = .None,
+}
+
+@derive(std.Json)
+pub struct InteractionCallbackResource {
+    @std.Json(rename: "type") pub kind: u64,
+    pub activity_instance: Option<CallbackActivityInstance> = .None,
+    pub message: Option<Message> = .None,
+}
+
+@derive(std.Json)
+pub struct CallbackActivityInstance { pub id: str }
+
+pub fn Bot.respond_with_callback(b: Bot, i: Interaction, data: MessageSend) -> InteractionCallbackResponse needs { Io } fails { Error } {
+    callback_data(b, i, 4, response_message(data)?)?
+}
+
+pub fn Bot.defer_reply_with_callback(b: Bot, i: Interaction, ephemeral: bool) -> InteractionCallbackResponse needs { Io } fails { Error } {
+    callback_data(b, i, 5, deferred_reply_data(ephemeral))?
+}
+
+pub fn Bot.defer_update_with_callback(b: Bot, i: Interaction) -> InteractionCallbackResponse needs { Io } fails { Error } {
+    check_update(i)?
+    callback_data(b, i, 6, "")?
+}
+
+pub fn Bot.update_component_message_with_callback(
+    b: Bot, i: Interaction, edit: MessageEdit,
+) -> InteractionCallbackResponse needs { Io } fails { Error } {
+    callback_data(b, i, 7, component_update_data(i, edit)?)?
+}
+
+pub fn Bot.autocomplete_with_callback(
+    b: Bot, i: Interaction, choices: Vec<CommandChoice>,
+) -> InteractionCallbackResponse needs { Io } fails { Error } {
+    callback_data(b, i, 8, autocomplete_data(i, choices)?)?
+}
+
+pub fn Bot.open_modal_with_callback(b: Bot, i: Interaction, modal: Modal) -> InteractionCallbackResponse needs { Io } fails { Error } {
+    if i.kind != 2 && i.kind != 3 { fail Error { reason: "only commands and components can open a modal" } }
+    callback_data(b, i, 9, modal_data(modal)?)?
+}
+
+priv fn callback_data(b: Bot, i: Interaction, kind: u64, data: str) -> InteractionCallbackResponse needs { Io } fails { Error } {
+    interaction_callback(b, i.id, i.token.expose(), kind, data, true)?.decode<InteractionCallbackResponse>()?
+}

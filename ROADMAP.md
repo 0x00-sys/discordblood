@@ -182,7 +182,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Edit one command's permissions with an OAuth2 bearer token
 - [ ] Register Activity entry point handlers and respond with an Activity launch
 - [ ] Request a locale and read localized command, option and choice text
-- [ ] Return callback data when an interaction uses `with_response=true`
+- [x] Return callback data when an interaction uses `with_response=true`
 - [ ] Upload files in interaction callbacks
 - [ ] Upload files in original response edits and followups
 - [ ] Add a poll when completing a deferred reply
