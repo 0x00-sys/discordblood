@@ -106,6 +106,8 @@ Use `event.interaction_create()?` to read a command or component interaction. Se
 
 Set `Options.allowed_mentions` to change the default for messages, forum posts, webhooks and interaction responses. It applies to edits and uploads too. For example, `discordblood.AllowedMentions { parse: ["users"] }` allows user mentions. A message's own `allowed_mentions` replaces the default. Pass `discordblood.AllowedMentions {}` to suppress all mentions for that message.
 
+On component updates, pass `true` for the final `clear_mentions` argument to send `allowed_mentions: null` in place of the bot's policy. An explicit `AllowedMentions` on the edit still takes precedence.
+
 Use `reply.decode<T>()?` for a JSON response from `bot.request`. The type must implement `std.Json`. For example, `bot.gateway()?` returns a `Gateway` with the recommended shard count and session limits.
 
 REST requests use `https://discord.com/api` with an optional version such as `/v10`. Start each path with `/`. Use `allow_any_server` only with a fake server and fake tokens.
