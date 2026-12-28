@@ -13,6 +13,85 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Drain events held by busy shards on shutdown
 - [x] An option to handle events of one channel in order
 
+## Gateway and model parity with discordgo
+
+Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23b69dcb2c584cfbe3f88e5b90c9d18dfb9a040) with discordblood at `1c57b9c`.
+
+### Shards and dispatch
+
+- [ ] Run selected shards while keeping the full shard count
+- [ ] Cancel gateway connection setup when the bot stops
+- [ ] Set the initial presence in Identify
+- [ ] Set the large server threshold in Identify
+- [ ] Pace Identify writes per token and bucket from the end of each write
+- [ ] Time out silent connections waiting for READY or RESUMED, allowing long replays
+- [ ] Reject dispatches before READY on a fresh login but allow replay on resume
+- [ ] Reconnect when dispatches continue without heartbeat ACKs while reads are active
+- [ ] Count presence updates from completed writes
+- [ ] Share one send limit across gateway commands and reserve room for heartbeats
+- [ ] Report shard connections and disconnects to handlers, including terminal close codes
+- [ ] Expose the sequence number of each dispatch
+- [ ] Register and remove handlers during dispatch
+- [ ] Keep one-shot handlers safe under concurrent dispatch
+- [ ] Decode RATE_LIMITED with the opcode, retry delay and request metadata
+- [ ] Request channel info and decode CHANNEL_INFO
+- [ ] Request soundboard sounds and decode SOUNDBOARD_SOUNDS
+
+### Events and cache
+
+- [ ] Choose which record types use the shared cache
+- [ ] Give handlers the previous cached message on edit or deletion
+- [ ] Update last message IDs for messages and new forum or media posts
+- [ ] Update or clear the last pin time on CHANNEL_PINS_UPDATE
+- [ ] Sync active threads for the parents named in THREAD_LIST_SYNC or the whole server
+- [ ] Evict archived threads and children of deleted channels
+- [ ] Track thread membership changes, including removal of the bot
+- [ ] Cache presences from server events and member chunks without clearing omitted user fields
+- [ ] Track normal and burst reactions, including removals by emoji and duplicate bot events
+- [ ] Apply poll votes to known answers when results are cached
+- [ ] Refresh cached emoji and sticker lists from server events
+- [ ] Track soundboard changes and full list replacements
+- [ ] Track stage instances from server creation through deletion
+- [ ] Track scheduled events and preserve attendance counts across partial updates
+- [ ] Decode typing events with the channel and user
+- [ ] Decode ban and unban events
+- [ ] Decode invite creation and deletion
+- [ ] Decode integration changes
+- [ ] Decode webhook update notifications
+- [ ] Decode AutoMod rule changes and action executions
+- [ ] Decode new audit log entries
+- [ ] Decode application command permission changes
+- [ ] Decode entitlement changes
+- [ ] Decode subscription changes
+
+### Models and permissions
+
+- [ ] Fill in server IDs on nested channels, threads and members in server events
+- [ ] Link message members to their authors and server
+- [ ] Recover missing server IDs on message events from cached channels
+- [ ] Read reply targets and forwarded message snapshots
+- [ ] Read message interaction metadata and resolved command targets
+- [ ] Preserve string and integer nonces on incoming messages
+- [ ] Read embed media details, including audio, video and dimensions
+- [ ] Read server incident timestamps for raids, DM spam and restrictions
+- [ ] Read unusual DM activity expiry without rejecting members on malformed dates
+- [ ] Read forum tags, layout and default reactions from channels
+- [ ] Decode rich presence activities with timestamps, assets and application IDs
+- [ ] Build avatar URLs with server, user and default avatar fallbacks
+- [ ] Resolve mentions in message text without revealing hidden channels
+- [ ] Use the highest colored role, preferring the older role on ties
+- [ ] Calculate member and message author permissions from one consistent cache snapshot
+- [ ] Distinguish the bot's denied access from unknown permissions for others in hidden channels
+
+### Interactions and examples
+
+- [ ] Verify incoming HTTP interaction signatures before decoding the body
+- [ ] Expose typed entitlements on interactions
+- [ ] Show how to answer a server message by DM
+- [ ] Show how to handle concurrent messages in a thread
+- [ ] Show autocomplete for the focused command option
+- [ ] Show how to read a context menu's target message
+
 ## Commands
 
 - [x] Register slash commands, user commands and message commands
