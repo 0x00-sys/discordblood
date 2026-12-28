@@ -66,7 +66,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 ### Models and permissions
 
-- [ ] Fill in server IDs on nested channels, threads and members in server events
+- [x] Fill in server IDs on nested channels, threads and members in server events
 - [ ] Link message members to their authors and server
 - [ ] Recover missing server IDs on message events from cached channels
 - [ ] Read reply targets and forwarded message snapshots

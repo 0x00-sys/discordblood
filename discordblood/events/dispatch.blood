@@ -43,7 +43,9 @@ pub fn Event.decode<T: std.Json>(event: Event, name: str) -> Option<T> fails { E
 }
 
 pub fn Event.ready(e: Event) -> Option<ReadyEvent> fails { Error } {
-    e.decode<ReadyEvent>("READY")?
+    let .Some(ready) = e.decode<ReadyEvent>("READY")? else { return .None }
+    for guild in mut ready.guilds { guild.set_nested_guild_ids() }
+    .Some(ready)
 }
 
 pub fn Event.user_update(e: Event) -> Option<User> fails { Error } {
@@ -70,12 +72,24 @@ pub fn Event.typing_start(e: Event) -> Option<TypingStart> fails { Error } {
     e.decode<TypingStart>("TYPING_START")?
 }
 
+priv fn Guild.set_nested_guild_ids(mut guild: Guild) {
+    for channel in mut guild.channels { channel.guild_id = .Some(guild.id) }
+    for thread in mut guild.threads { thread.guild_id = .Some(guild.id) }
+    for member in mut guild.members { member.guild_id = .Some(guild.id) }
+}
+
+priv fn Event.decode_guild(e: Event, name: str) -> Option<Guild> fails { Error } {
+    let .Some(guild) = e.decode<Guild>(name)? else { return .None }
+    guild.set_nested_guild_ids()
+    .Some(guild)
+}
+
 pub fn Event.guild_create(e: Event) -> Option<Guild> fails { Error } {
-    e.decode<Guild>("GUILD_CREATE")?
+    e.decode_guild("GUILD_CREATE")?
 }
 
 pub fn Event.guild_update(e: Event) -> Option<Guild> fails { Error } {
-    e.decode<Guild>("GUILD_UPDATE")?
+    e.decode_guild("GUILD_UPDATE")?
 }
 
 pub fn Event.guild_delete(e: Event) -> Option<Guild> fails { Error } {
