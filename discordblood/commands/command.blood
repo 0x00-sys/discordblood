@@ -1,0 +1,113 @@
+namespace discordblood
+
+pub const COMMAND_SLASH: u64 = 1
+pub const COMMAND_USER: u64 = 2
+pub const COMMAND_MESSAGE: u64 = 3
+
+pub const OPTION_SUBCOMMAND: u64 = 1
+pub const OPTION_SUBCOMMAND_GROUP: u64 = 2
+pub const OPTION_STRING: u64 = 3
+pub const OPTION_INTEGER: u64 = 4
+pub const OPTION_BOOLEAN: u64 = 5
+pub const OPTION_USER: u64 = 6
+pub const OPTION_CHANNEL: u64 = 7
+pub const OPTION_ROLE: u64 = 8
+pub const OPTION_MENTIONABLE: u64 = 9
+pub const OPTION_NUMBER: u64 = 10
+pub const OPTION_ATTACHMENT: u64 = 11
+
+@derive(std.Json)
+pub struct Command {
+    @std.Json(rename: "type") pub kind: u64 = COMMAND_SLASH,
+    pub name: str,
+    @std.Json(omit_empty) pub description: str = "",
+    @std.Json(omit_empty) pub options: Vec<CommandOption> = [],
+    @std.Json(omit_empty) pub name_localizations: Option<Map<str, str>> = .None,
+    @std.Json(omit_empty) pub description_localizations: Option<Map<str, str>> = .None,
+    @std.Json(omit_empty) pub default_member_permissions: Option<str> = .None,
+    @std.Json(omit_empty) pub nsfw: Option<bool> = .None,
+    @std.Json(omit_empty) pub integration_types: Option<Vec<u64>> = .None,
+    @std.Json(omit_empty) pub contexts: Option<Vec<u64>> = .None,
+}
+
+@derive(std.Json)
+pub struct RegisteredCommand {
+    pub id: Id,
+    pub application_id: Id,
+    pub guild_id: Option<Id> = .None,
+    pub version: Id,
+    @std.Json(flatten) pub command: Command,
+}
+
+@derive(std.Json)
+pub struct CommandEdit {
+    @std.Json(omit_empty) pub name: Option<str> = .None,
+    @std.Json(omit_empty) pub description: Option<str> = .None,
+    @std.Json(omit_empty) pub options: Option<Vec<CommandOption>> = .None,
+    @std.Json(omit_empty) pub name_localizations: std.FieldPatch<Map<str, str>> = .Unchanged,
+    @std.Json(omit_empty) pub description_localizations: std.FieldPatch<Map<str, str>> = .Unchanged,
+    @std.Json(omit_empty) pub default_member_permissions: std.FieldPatch<str> = .Unchanged,
+    @std.Json(omit_empty) pub nsfw: Option<bool> = .None,
+    @std.Json(omit_empty) pub integration_types: Option<Vec<u64>> = .None,
+    @std.Json(omit_empty) pub contexts: Option<Vec<u64>> = .None,
+}
+
+@derive(std.Json)
+pub struct CommandOption {
+    @std.Json(rename: "type") pub kind: u64,
+    pub name: str,
+    pub description: str,
+    @std.Json(omit_empty) pub name_localizations: Option<Map<str, str>> = .None,
+    @std.Json(omit_empty) pub description_localizations: Option<Map<str, str>> = .None,
+    @std.Json(omit_empty) pub required: Option<bool> = .None,
+    @std.Json(omit_empty) pub choices: Vec<CommandChoice> = [],
+    @std.Json(omit_empty) pub options: Vec<CommandOption> = [],
+    @std.Json(omit_empty) pub channel_types: Vec<u64> = [],
+    @std.Json(omit_empty) pub min_value: Option<f64> = .None,
+    @std.Json(omit_empty) pub max_value: Option<f64> = .None,
+    @std.Json(omit_empty) pub min_length: Option<u64> = .None,
+    @std.Json(omit_empty) pub max_length: Option<u64> = .None,
+    @std.Json(omit_empty) pub autocomplete: Option<bool> = .None,
+    @std.Json(omit_empty) pub file_types: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct CommandChoice {
+    pub name: str,
+    @std.Json(omit_empty) pub name_localizations: Option<Map<str, str>> = .None,
+    pub value: ChoiceValue,
+}
+
+pub enum ChoiceValue { Text(str), Integer(i64), Number(f64), Unknown(std.json.Value) }
+
+impl std.Json for ChoiceValue {
+    fn to_json(choice: Self, mut out: [u8], mut at: u64) {
+        match choice {
+            .Text(v) => std.Json.to_json(v, mut out, mut at),
+            .Integer(v) => std.Json.to_json(v, mut out, mut at),
+            .Number(v) => std.Json.to_json(v, mut out, mut at),
+            .Unknown(v) => std.Json.to_json(v, mut out, mut at),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let raw: std.json.Value = std.Json.from_json_at(bytes, mut at, depth)?
+        match move raw {
+            .Str { value } => .Text(move value),
+            .Number { value } => {
+                if (try std.json.decode<i64>(value.text)) is .Ok(n) { return .Integer(n) }
+                if (try std.json.decode<f64>(value.text)) is .Ok(n) { return .Number(n) }
+                .Unknown(.Number { value })
+            },
+            other => .Unknown(move other),
+        }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "command choice value", found: .Missing }
+    }
+}

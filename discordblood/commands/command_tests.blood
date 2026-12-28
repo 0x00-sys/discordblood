@@ -1,0 +1,61 @@
+namespace discordblood
+
+test "slash command groups nest subcommands, options and typed choices" {
+    let command = Command {
+        name: "settings", description: "Server settings",
+        options: [CommandOption {
+            kind: OPTION_SUBCOMMAND_GROUP, name: "alerts", description: "Alert settings",
+            options: [CommandOption {
+                kind: OPTION_SUBCOMMAND, name: "set", description: "Set an alert",
+                options: [
+                    CommandOption {
+                        kind: OPTION_STRING, name: "mode", description: "Alert mode",
+                        required: .Some(true), min_length: .Some(0),
+                        choices: [CommandChoice { name: "Quiet", value: .Text("quiet") }],
+                    },
+                    CommandOption {
+                        kind: OPTION_INTEGER, name: "offset", description: "Offset in seconds",
+                        max_value: .Some(0.0), choices: [CommandChoice { name: "Early", value: .Integer(-5) }],
+                    },
+                    CommandOption {
+                        kind: OPTION_NUMBER, name: "volume", description: "Volume",
+                        choices: [CommandChoice { name: "Half", value: .Number(0.5) }],
+                    },
+                    CommandOption {
+                        kind: OPTION_ATTACHMENT, name: "clip", description: "Sound", file_types: ["audio", ".wav"],
+                    },
+                ],
+            }],
+        }],
+    }
+    let wire = std.json.encode(command)
+    assert wire.contains(r#""value":"quiet""#)
+    assert wire.contains(r#""value":-5"#)
+    assert wire.contains(r#""value":0.5"#)
+    assert wire.contains(r#""max_value":0"#)
+    assert wire.contains(r#""min_length":0"#)
+    assert !wire.contains("min_value")
+    let decoded = std.json.decode<Command>(wire)?
+    assert decoded.kind == 1 && decoded.options[0].kind == 2
+    let sub = decoded.options[0].options[0]
+    assert sub.kind == 1 && sub.options[0].required == .Some(true)
+    assert sub.options[0].choices[0].value is .Text("quiet")
+    assert sub.options[1].choices[0].value is .Integer(-5)
+    assert sub.options[2].choices[0].value is .Number(v) && v == 0.5
+    assert sub.options[3].file_types == ["audio", ".wav"]
+}
+
+test "command edits distinguish absent, empty, false and null" {
+    assert std.json.encode(CommandEdit {}) == "{}"
+    let edit = CommandEdit { options: .Some([]), default_member_permissions: .Clear, nsfw: .Some(false) }
+    assert std.json.encode(edit) == r#"{"options":[],"default_member_permissions":null,"nsfw":false}"#
+}
+
+test "unknown command, option and choice values survive decoding" {
+    let json = r#"{"type":91,"name":"new","contexts":[0,66],"options":[{"type":92,"name":"flag","description":"Flag","choices":[{"name":"On","value":true}]}]}"#
+    let command = std.json.decode<Command>(json)?
+    assert command.kind == 91 && command.contexts == .Some([0, 66])
+    assert command.options[0].kind == 92
+    assert command.options[0].choices[0].value is .Unknown(.Bool { value: true })
+    assert std.json.encode(command).contains(r#""value":true"#)
+}

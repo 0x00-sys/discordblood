@@ -14,7 +14,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 
 ## Commands
 
-- [ ] Register slash commands, user commands and message commands
+- [x] Register slash commands, user commands and message commands
 - [ ] Read interactions and their options
 - [ ] Reply, defer, edit and follow up
 - [ ] Autocomplete

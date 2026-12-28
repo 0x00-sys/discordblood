@@ -71,6 +71,17 @@ Dep {
 }
 ```
 
+## Register commands
+
+Use your application and server IDs to register a slash command in one server. Pass `.None` in place of `.Some(guild)` to register it globally.
+
+```rust
+let ping = discordblood.Command { name: "ping", description: "Check latency" }
+let saved = bot.register_command(app, .Some(guild), ping)?
+```
+
+For a context menu command, set `kind` to `discordblood.COMMAND_USER` or `discordblood.COMMAND_MESSAGE` and omit the description. Use [the command methods](discordblood/commands/register.blood) to list, fetch, edit or delete commands. `overwrite_commands` replaces all command types in the chosen scope.
+
 ## What works
 
 - IDs: `discordblood.Id.parse("155361364909621248")?` reads a snowflake. `id.created_at_ms()` gives its Unix creation time in milliseconds.
