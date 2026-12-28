@@ -26,10 +26,13 @@ pub fn Bot.welcome_screen(b: Bot, guild: Id) -> WelcomeScreen needs { Io } fails
     b.request(.Get, path, "GET $path", "")?.decode<WelcomeScreen>()?
 }
 
-pub fn Bot.edit_welcome_screen(b: Bot, guild: Id, data: WelcomeScreenEdit) -> WelcomeScreen needs { Io } fails { Error } {
+pub fn Bot.edit_welcome_screen(
+    b: Bot, guild: Id, data: WelcomeScreenEdit, audit_reason: str = "",
+) -> WelcomeScreen needs { Io } fails { Error } {
     if data.welcome_channels is .Set(channels) && channels.len() > 5 {
         fail Error { reason: "a welcome screen can have at most 5 channels" }
     }
     let path = "/guilds/$guild/welcome-screen"
-    b.request(.Patch, path, "PATCH $path", std.json.encode(data))?.decode<WelcomeScreen>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, path, "PATCH $path", std.json.encode(data), options)?.decode<WelcomeScreen>()?
 }

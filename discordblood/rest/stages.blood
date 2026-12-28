@@ -35,9 +35,12 @@ priv fn check_stage_topic(topic: str) fails { Error } {
     if topic.is_empty() || topic.char_count() > 120 { fail Error { reason: "a stage topic needs 1 to 120 characters" } }
 }
 
-pub fn Bot.create_stage_instance(b: Bot, data: StageInstanceCreate) -> StageInstance needs { Io } fails { Error } {
+pub fn Bot.create_stage_instance(
+    b: Bot, data: StageInstanceCreate, audit_reason: str = "",
+) -> StageInstance needs { Io } fails { Error } {
     check_stage_topic(data.topic)?
-    b.request(.Post, "/stage-instances", "POST /stage-instances", std.json.encode(data))?.decode<StageInstance>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Post, "/stage-instances", "POST /stage-instances", std.json.encode(data), options)?.decode<StageInstance>()?
 }
 
 pub fn Bot.stage_instance(b: Bot, channel: Id) -> StageInstance needs { Io } fails { Error } {
@@ -45,13 +48,17 @@ pub fn Bot.stage_instance(b: Bot, channel: Id) -> StageInstance needs { Io } fai
     b.request(.Get, path, "GET $path", "")?.decode<StageInstance>()?
 }
 
-pub fn Bot.edit_stage_instance(b: Bot, channel: Id, edit: StageInstanceEdit) -> StageInstance needs { Io } fails { Error } {
+pub fn Bot.edit_stage_instance(
+    b: Bot, channel: Id, edit: StageInstanceEdit, audit_reason: str = "",
+) -> StageInstance needs { Io } fails { Error } {
     if edit.topic is .Some(topic) { check_stage_topic(topic)? }
     let path = "/stage-instances/$channel"
-    b.request(.Patch, path, "PATCH $path", std.json.encode(edit))?.decode<StageInstance>()?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request(.Patch, path, "PATCH $path", std.json.encode(edit), options)?.decode<StageInstance>()?
 }
 
-pub fn Bot.delete_stage_instance(b: Bot, channel: Id) needs { Io } fails { Error } {
+pub fn Bot.delete_stage_instance(b: Bot, channel: Id, audit_reason: str = "") needs { Io } fails { Error } {
     let path = "/stage-instances/$channel"
-    let _ = b.request(.Delete, path, "DELETE $path", "")?
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    let _ = b.request(.Delete, path, "DELETE $path", "", options)?
 }
