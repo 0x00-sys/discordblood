@@ -162,7 +162,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Search channel threads by name, tags and archive state
 - [x] Return index progress and retry delay for HTTP 202 from either search
 - [x] Follow announcement channels
-- [ ] Crosspost announcement messages
+- [x] Crosspost announcement messages
 - [x] List voice regions
 - [x] Set and clear voice channel status
 - [x] Fetch voice states and edit stage suppression and requests to speak
