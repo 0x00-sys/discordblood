@@ -1,0 +1,157 @@
+namespace discordblood
+
+test "a file alone makes a webhook message and Discord waits without a wait query" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/webhooks/20/fake.token", 200,
+            r#"{"id":"40","channel_id":"30","attachments":[{"id":"50","filename":"a.bin","size":2}]}"#)
+        let files: Vec<Upload> = [Upload { filename: "a.bin", data: [0, 255], description: "binary", is_spoiler: true }]
+        let message = b.execute_webhook_with_files(Id { value: 20 }, std.Redacted.new("fake.token"), MessageSend {}, files)?
+        assert message.id.value == 40 && message.attachments[0].id.value == 50
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].headers.get("authorization").is_none()
+        let mime = sent[0].headers.get("content-type") ?? ""
+        let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
+        assert !boundary.is_empty()
+        let json = r#"{"tts":false,"allowed_mentions":{"parse":[],"replied_user":false},"attachments":[{"id":"0","filename":"a.bin","description":"binary","is_spoiler":true}]}"#
+        assert sent[0].body is .Bytes { data } && std.bytes.eq(data, multipart(json, files, boundary)?)
+        assert b.limits.with { mut l => l.buckets.is_empty() }
+    }
+}
+
+test "webhook uploads keep thread, wait, components and webhook overrides" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let path = "/api/v10/webhooks/20/fake.token?thread_id=30&wait=true&with_components=true"
+        http.ClientStubCtrl.on(.Post, .Target { target: path }, 200, r#"{"id":"40","channel_id":"30"}"#)
+        let options = WebhookExecuteOptions { wait: true, thread_id: .Some(Id { value: 30 }), username: .Some("Reporter") }
+        let row = ActionRow { components: .Buttons([Button { label: "Go", custom_id: "go" }]) }
+        let data = MessageSend { components: [row], content: "<@6>", allowed_mentions: AllowedMentions { users: [Id { value: 6 }] } }
+        let files: Vec<Upload> = [Upload { filename: "note.txt", data: [97], content_type: "text/plain" }]
+        let message = b.execute_webhook_with_files(Id { value: 20 }, std.Redacted.new("fake.token"), data, files, options)?
+        assert message.channel_id.value == 30
+        let sent = http.ClientStubCtrl.requests()
+        let .Bytes { data: bytes } = sent[0].body else { assert false; return }
+        let body = std.text.from_utf8(bytes)?
+        assert body.contains(r#""custom_id":"go""#) && body.contains(r#""username":"Reporter""#)
+        assert body.contains(r#""users":["6"]"#) && body.contains(r#""content":"<@6>""#)
+        assert body.contains("name=\"files[0]\"; filename=\"note.txt\"\r\nContent-Type: text/plain\r\n\r\na\r\n")
+    }
+}
+
+test "webhook upload edits list retained IDs before new files and allow replacing all attachments" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 20 }
+        let token = std.Redacted.new("fake.token")
+        let path = "/api/v10/webhooks/20/fake.token/messages/40"
+        let reply = r#"{"id":"40","channel_id":"30","content":"edited"}"#
+        http.ClientStubCtrl.on(.Patch, .Target { target: "$path?thread_id=30&with_components=true" }, 200, reply)
+        http.ClientStubCtrl.on_patch(path, 200, reply)
+        let files: Vec<Upload> = [Upload { filename: "a.txt", data: [97] }, Upload { filename: "b.txt", data: [98] }]
+        let edit = MessageEdit { content: .Some("edited"), components: .Some([]), flags: .Some(0) }
+        let message = b.edit_webhook_message_with_files(id, token, Id { value: 40 }, edit, [Id { value: 55 }], files, .Some(Id { value: 30 }))?
+        assert message.content == "edited"
+        let _ = b.edit_webhook_message_with_files(id, token, message.id, MessageEdit {}, [], files)?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+        for request in sent { assert request.headers.get("authorization").is_none() }
+        let json = r#"{"content":"edited","components":[],"flags":0,"allowed_mentions":{"parse":[],"replied_user":false},"attachments":[{"id":"55"},{"id":"0","filename":"a.txt"},{"id":"1","filename":"b.txt"}]}"#
+        let mime = sent[0].headers.get("content-type") ?? ""
+        let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
+        assert sent[0].body is .Bytes { data } && std.bytes.eq(data, multipart(json, files, boundary)?)
+        let replaced = r#""attachments":[{"id":"0","filename":"a.txt"},{"id":"1","filename":"b.txt"}]"#
+        assert sent[1].body is .Bytes { data } && std.text.from_utf8(data)?.contains(replaced)
+        assert b.limits.with { mut l => l.buckets.is_empty() }
+    }
+}
+
+test "webhook upload edits bind file components to the replacement files" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 20 }
+        let token = std.Redacted.new("fake.token")
+        let media = UnfurledMediaItem { url: "attachment://note.txt" }
+        let edit = MessageEdit { components_v2: .Some([.File(FileComponent { file: media })]) }
+        let wrong = Upload { filename: "other.txt", data: [97] }
+        assert (try b.edit_webhook_message_with_files(id, token, id, edit, [], [wrong])).is_err()
+        assert http.ClientStubCtrl.request_count() == 0
+        let path = "/api/v10/webhooks/20/fake.token/messages/20?with_components=true"
+        http.ClientStubCtrl.on(.Patch, .Target { target: path }, 200, r#"{"id":"20","channel_id":"30"}"#)
+        let _ = b.edit_webhook_message_with_files(id, token, id, edit, [], [Upload { filename: "note.txt", data: [97] }])?
+        let sent = http.ClientStubCtrl.requests()
+        let .Bytes { data } = sent[0].body else { assert false; return }
+        let body = std.text.from_utf8(data)?
+        assert body.contains(r#""content":null,"embeds":null,"components":[{"type":13,"file":{"url":"attachment://note.txt"},"spoiler":false}],"flags":32768"#)
+        assert !body.contains("sticker_ids")
+    }
+}
+
+test "webhook uploads reject invalid attachments and webhook fields before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 20 }
+        let token = std.Redacted.new("fake.token")
+        let file = Upload { filename: "a.txt", data: [97] }
+        let files: Vec<Upload> = [file.clone()]
+        let data = MessageSend { content: "note" }
+        let edit = MessageEdit {}
+        assert (try b.execute_webhook_with_files(id, token, data, [])).is_err()
+        assert (try b.edit_webhook_message_with_files(id, token, id, edit, [id], [])).is_err()
+        let conflict = MessageEdit { attachments: .Some([]) }
+        assert (try b.edit_webhook_message_with_files(id, token, id, conflict, [], files)) is .Err(Error { reason: "use keep instead of attachments when uploading files" })
+        assert (try b.execute_webhook_with_files(id, token, data, Vec.filled(11, file.clone()))).is_err()
+        assert (try b.edit_webhook_message_with_files(id, token, id, edit, [id], Vec.filled(10, file))).is_err()
+        assert (try b.edit_webhook_message_with_files(id, token, id, edit, [id, id], files)).is_err()
+        assert (try b.edit_webhook_message_with_files(id, token, id, edit, [Id { value: 0 }], files)).is_err()
+        assert (try b.execute_webhook_with_files(id, token, data, [Upload { filename: "a\r\nb", data: [] }])).is_err()
+        let options = WebhookExecuteOptions { thread_id: .Some(id), thread_name: .Some("new") }
+        assert (try b.execute_webhook_with_files(id, token, data, files, options)).is_err()
+        let row = ActionRow { components: .Buttons([Button { label: "Go", custom_id: "go" }]) }
+        for bad in [
+            MessageSend { nonce: .Some("a") }, MessageSend { content: std.text.repeat("x", 2001) },
+            MessageSend { flags: .Some(MESSAGE_EPHEMERAL) }, MessageSend { components_v2: [v2_text("note")] },
+            MessageSend { components: [row], flags: .Some(MESSAGE_IS_COMPONENTS_V2) },
+        ] {
+            assert (try b.execute_webhook_with_files(id, token, bad, files)).is_err()
+        }
+        for bad in [
+            MessageEdit { flags: .Some(4096) }, MessageEdit { content: .Some(std.text.repeat("x", 2001)) },
+            MessageEdit { embeds: .Some(Vec.filled(11, Embed {})) },
+        ] {
+            assert (try b.edit_webhook_message_with_files(id, token, id, bad, [], files)).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "webhook uploads protect credentials and never replay server errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("secret", Options { intents: 0 })
+        defer b.close()
+        let other = Bot.new("secret", Options { intents: 0, allow_any_server: true, api: "https://discord.com.example/api/v10" })
+        defer other.close()
+        let id = Id { value: 20 }
+        let token = std.Redacted.new("fake.token")
+        let bad = std.Redacted.new("fake/token")
+        let files: Vec<Upload> = [Upload { filename: "a.bin", data: [1] }]
+        let data = MessageSend {}
+        let edit = MessageEdit {}
+        assert (try other.execute_webhook_with_files(id, token, data, files)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try other.edit_webhook_message_with_files(id, token, id, edit, [], files)) is .Err(Error { reason: "invalid Discord API base" })
+        assert (try b.execute_webhook_with_files(id, bad, data, files)) is .Err(Error { reason: "invalid webhook token" })
+        assert (try b.edit_webhook_message_with_files(id, bad, id, edit, [], files)) is .Err(Error { reason: "invalid webhook token" })
+        assert http.ClientStubCtrl.request_count() == 0
+        let path = "/api/v10/webhooks/20/fake.token"
+        http.ClientStubCtrl.on_post(path, 502, r#"{"code":123,"message":"fake.token"}"#)
+        http.ClientStubCtrl.on_patch("$path/messages/20", 503, "fake.token")
+        assert (try b.execute_webhook_with_files(id, token, data, files)) is .Err(Error { reason: "Discord returned HTTP 502 (code 123)" })
+        assert (try b.edit_webhook_message_with_files(id, token, id, edit, [], files)) is .Err(Error { reason: "Discord returned HTTP 503" })
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
