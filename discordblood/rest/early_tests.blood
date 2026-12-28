@@ -10,16 +10,16 @@ test "global 429 headers apply while the body is still open" {
             headers.set(header, if header == "x-ratelimit-global" { "TRUE" } else { "Global" }) ?? ()
             http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Exact { path: "/a" }, 429, move headers, [65]))
             assert b.limits.with({ mut l => l.take("a", 0) }) == .Go
-            let received = std.cell.Cell.new(ResponseHead {})
-            provide { RateLimitCall(b.limits, "a", "", received) } {
-                let head = http.Call.open(http.ClientRequest.new(.Get, "https://discord.com/a"))?
-                let (_, _, handle) = http.OpenedResponse.into_parts(move head)
-                defer http.Call.close_body_quiet(move handle)
-                assert http.ClientStubCtrl.open_body_count() == 1
-                let now = std.sys.Clock.now()
-                assert b.limits.with({ mut l => l.take("b", now) }) is .Wait(_)
-                assert b.limits.with({ mut l => l.take("a", now) }) == .Busy
-            }
+            let received = ResponseHead {}
+            let req = http.ClientRequest.new(.Get, "https://discord.com/a")
+            let head = open_request(req, b.limits, "a", "", mut received)?
+            let (_, _, handle) = http.OpenedResponse.into_parts(move head)
+            defer http.Client.close_body_quiet(move handle)
+            assert http.ClientStubCtrl.open_body_count() == 1
+            let now = std.sys.Clock.now()
+            assert b.limits.with({ mut l => l.take("b", now) }) is .Wait(_)
+            assert b.limits.with({ mut l => l.take("a", now) }) == .Busy
+            assert received.status == .Some(429)
             b.limits.with { mut l => l = Limits.new() }
             http.ClientStubCtrl.clear_routes()
         }
@@ -35,15 +35,27 @@ test "a shared 429 pauses other credentials before the body is read" {
         headers.set("x-ratelimit-scope", "shared") ?? ()
         http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Exact { path: "/a" }, 429, move headers, []))
         assert b.limits.with({ mut l => take_scoped(mut l, "a", 0, "x") }) == .Go
-        let received = std.cell.Cell.new(ResponseHead {})
-        provide { RateLimitCall(b.limits, "a", "x", received) } {
-            let head = http.Call.open(http.ClientRequest.new(.Get, "https://discord.com/a"))?
-            let (_, _, handle) = http.OpenedResponse.into_parts(move head)
-            defer http.Call.close_body_quiet(move handle)
-            let now = std.sys.Clock.now()
-            assert b.limits.with({ mut l => take_scoped(mut l, "a", now, "y") }) is .Wait(_)
-            assert b.limits.with({ mut l => take_scoped(mut l, "a", now, "x") }) == .Busy
-            assert b.limits.with({ mut l => take_scoped(mut l, "b", now, "x") }) == .Go
+        let received = ResponseHead {}
+        let req = http.ClientRequest.new(.Get, "https://discord.com/a")
+        let head = open_request(req, b.limits, "a", "x", mut received)?
+        let (_, _, handle) = http.OpenedResponse.into_parts(move head)
+        defer http.Client.close_body_quiet(move handle)
+        let now = std.sys.Clock.now()
+        assert b.limits.with({ mut l => take_scoped(mut l, "a", now, "y") }) is .Wait(_)
+        assert b.limits.with({ mut l => take_scoped(mut l, "a", now, "x") }) == .Busy
+        assert b.limits.with({ mut l => take_scoped(mut l, "b", now, "x") }) == .Go
+        assert received.retry_after == .Some(30 * SECOND)
+    }
+}
+
+test "a worker can call the live HTTP client and stop before sending" {
+    provide { http.Client.Host } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        b.stop()
+        scope {
+            let task = fork { try b.gateway() }
+            assert task.join_ok() is .Err(Error { reason: "the bot is stopping" })
         }
     }
 }
