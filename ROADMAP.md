@@ -51,7 +51,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [ ] Audit log
 - [ ] Application
 - [ ] Entitlements
-- [ ] Subscriptions
+- [x] Subscriptions
 
 ## Gateway
 
