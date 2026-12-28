@@ -102,6 +102,8 @@ test "callback uploads validate files, attachment limits, message fields and tok
         assert (try b.update_component_message_with_files(i, MessageEdit {}, [], files)).is_err()
         i.kind = 3
         assert (try b.update_component_message_with_files(i, MessageEdit {}, [], [])).is_err()
+        let conflict = MessageEdit { attachments: .Some([]) }
+        assert (try b.update_component_message_with_files(i, conflict, [], files)) is .Err(Error { reason: "use keep instead of attachments when uploading files" })
         assert (try b.update_component_message_with_files(i, MessageEdit {}, [i.id, i.id], files)).is_err()
         assert (try b.update_component_message_with_files(i, MessageEdit {}, [i.id], Vec.filled(10, file.clone()))).is_err()
         assert (try b.update_component_message_with_files(i, MessageEdit { components_v2: .Some([missing]) }, [], files)).is_err()

@@ -88,7 +88,9 @@ priv fn response_edit(edit: MessageEdit, keep: Vec<Id> = [], files: Vec<Upload> 
     }
     let message = edit_payload(edit, true)
     if files.is_empty() { return std.json.encode(message) }
-    std.json.encode(UploadEdit { message, attachments: upload_attachments(keep, files)? })
+    if edit.attachments.is_some() { fail Error { reason: "use keep instead of attachments when uploading files" } }
+    message.attachments = .Some(upload_attachments(keep, files)?)
+    std.json.encode(message)
 }
 
 pub fn Bot.original_response(b: Bot, i: Interaction) -> Message needs { Io } fails { Error } {
