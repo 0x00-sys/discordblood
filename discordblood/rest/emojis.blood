@@ -1,0 +1,116 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct Emoji {
+    pub id: Id,
+    pub name: str,
+    pub roles: Vec<Id> = [],
+    pub user: Option<User> = .None,
+    pub require_colons: bool = false,
+    pub managed: bool = false,
+    pub animated: bool = false,
+    pub available: Option<bool> = .None,
+}
+
+@derive(Copy)
+pub enum EmojiFormat { Png, Jpeg, Gif, Webp, Avif }
+
+pub struct EmojiCreate {
+    pub name: str,
+    pub format: EmojiFormat,
+    /// File bytes before base64 encoding, up to 256 KiB.
+    pub image: Vec<u8>,
+}
+
+@derive(std.Json)
+priv struct EmojiUpload {
+    name: str,
+    image: str,
+    @std.Json(omit_empty) roles: Option<Vec<Id>>,
+}
+
+@derive(std.Json)
+pub struct GuildEmojiEdit {
+    @std.Json(omit_empty) pub name: Option<str> = .None,
+    @std.Json(omit_empty) pub roles: std.FieldPatch<Vec<Id>> = .Unchanged,
+}
+
+@derive(std.Json)
+priv struct ApplicationEmojis { items: Vec<Emoji> }
+
+pub fn Bot.guild_emojis(b: Bot, guild: Id) -> Vec<Emoji> needs { Io } fails { Error } {
+    b.guild_emoji_request(.Get, guild, .None, "")?.decode<Vec<Emoji>>()?
+}
+
+pub fn Bot.guild_emoji(b: Bot, guild: Id, emoji: Id) -> Emoji needs { Io } fails { Error } {
+    b.guild_emoji_request(.Get, guild, .Some(emoji), "")?.decode<Emoji>()?
+}
+
+pub fn Bot.create_guild_emoji(b: Bot, guild: Id, data: EmojiCreate, roles: Vec<Id>) -> Emoji needs { Io } fails { Error } {
+    let body = data.upload(.Some(roles.clone()))?
+    b.guild_emoji_request(.Post, guild, .None, body)?.decode<Emoji>()?
+}
+
+pub fn Bot.edit_guild_emoji(b: Bot, guild: Id, emoji: Id, edit: GuildEmojiEdit) -> Emoji needs { Io } fails { Error } {
+    if edit.name is .Some(name) { check_emoji_name(name)? }
+    b.guild_emoji_request(.Patch, guild, .Some(emoji), std.json.encode(edit))?.decode<Emoji>()?
+}
+
+pub fn Bot.delete_guild_emoji(b: Bot, guild: Id, emoji: Id) needs { Io } fails { Error } {
+    let _ = b.guild_emoji_request(.Delete, guild, .Some(emoji), "")?
+}
+
+priv fn Bot.guild_emoji_request(b: Bot, method: http.Method, guild: Id, emoji: Option<Id>, body: str) -> Reply needs { Io } fails { Error } {
+    // Discord limits emoji operations together per guild.
+    let route = "/guilds/$guild/emojis"
+    let path = if emoji is .Some(id) { "$route/$id" } else { route.clone() }
+    b.request(method, path, route, body)?
+}
+
+pub fn Bot.application_emojis(b: Bot, app: Id) -> Vec<Emoji> needs { Io } fails { Error } {
+    let reply = b.request(.Get, "/applications/$app/emojis", "GET /applications/:app/emojis", "")?
+    reply.decode<ApplicationEmojis>()?.items
+}
+
+pub fn Bot.application_emoji(b: Bot, app: Id, emoji: Id) -> Emoji needs { Io } fails { Error } {
+    let path = "/applications/$app/emojis/$emoji"
+    b.request(.Get, path, "GET /applications/:app/emojis/:emoji", "")?.decode<Emoji>()?
+}
+
+pub fn Bot.create_application_emoji(b: Bot, app: Id, data: EmojiCreate) -> Emoji needs { Io } fails { Error } {
+    b.request(.Post, "/applications/$app/emojis", "POST /applications/:app/emojis", data.upload(.None)?)?.decode<Emoji>()?
+}
+
+pub fn Bot.edit_application_emoji(b: Bot, app: Id, emoji: Id, name: str) -> Emoji needs { Io } fails { Error } {
+    check_emoji_name(name)?
+    let path = "/applications/$app/emojis/$emoji"
+    let body = "{\"name\":${std.json.encode(name)}}"
+    b.request(.Patch, path, "PATCH /applications/:app/emojis/:emoji", body)?.decode<Emoji>()?
+}
+
+pub fn Bot.delete_application_emoji(b: Bot, app: Id, emoji: Id) needs { Io } fails { Error } {
+    let path = "/applications/$app/emojis/$emoji"
+    let _ = b.request(.Delete, path, "DELETE /applications/:app/emojis/:emoji", "")?
+}
+
+priv fn check_emoji_name(name: str) fails { Error } {
+    let count = name.char_count()
+    if count < 2 || count > 32 { fail Error { reason: "emoji name must be 2 to 32 characters" } }
+}
+
+priv fn EmojiCreate.upload(data: EmojiCreate, move roles: Option<Vec<Id>>) -> str fails { Error } {
+    check_emoji_name(data.name)?
+    if data.image.is_empty() || data.image.len() > 256 * 1024 {
+        fail Error { reason: "emoji image must be 1 byte to 256 KiB" }
+    }
+    let format = match data.format {
+        .Png => "png",
+        .Jpeg => "jpeg",
+        .Gif => "gif",
+        .Webp => "webp",
+        .Avif => "avif",
+    }
+    let image = "data:image/$format;base64,"
+    std.enc.push_base64(mut image, data.image, data.image.len(), .Standard)
+    std.json.encode(EmojiUpload { name: data.name.clone(), image, roles })
+}
