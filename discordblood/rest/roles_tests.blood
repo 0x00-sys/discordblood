@@ -18,6 +18,37 @@ test "role reads return typed roles and share a route across role IDs" {
     }
 }
 
+test "role member counts use role IDs and keep zero distinct from a missing role" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/roles/member-counts", 200, r#"{"613425648685547541":1337,"20":0}"#)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/11/roles/member-counts", 200, "{}")
+        let guild = Id { value: 10 }
+        let counts = b.role_member_counts(guild)?
+        assert counts.get(Id { value: 613425648685547541 })? == 1337
+        assert counts.get(Id { value: 20 })? == 0
+        assert !counts.contains(guild)
+        assert b.role_member_counts(Id { value: 11 })?.len() == 0
+        assert b.limits.with { mut l =>
+            l.buckets.contains("GET /guilds/10/roles/member-counts") && l.buckets.contains("GET /guilds/11/roles/member-counts")
+        }
+    }
+}
+
+test "role member counts reject invalid IDs and counts and propagate HTTP errors" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/roles/member-counts", 200, r#"{"20":1,"bad":2}"#)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/11/roles/member-counts", 200, r#"{"20":-1}"#)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/12/roles/member-counts", 403, r#"{"code":50013}"#)
+        assert (try b.role_member_counts(Id { value: 10 })) is .Err(Error { reason: "invalid Discord ID" })
+        assert (try b.role_member_counts(Id { value: 11 })) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert (try b.role_member_counts(Id { value: 12 })) is .Err(Error { reason: "Discord returned HTTP 403 (code 50013)" })
+    }
+}
+
 test "role creation preserves Discord defaults and decimal permissions" {
     assert std.json.encode(RoleCreate {}) == "{}"
     provide { RestTestHost, http.Client.Stub(.empty()) } {
