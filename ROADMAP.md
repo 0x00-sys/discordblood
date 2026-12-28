@@ -211,7 +211,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Add, update and remove lobby members, including bulk changes
 - [x] Create or join a lobby and leave it with user authorization
 - [x] Link and unlink lobby channels
-- [ ] Create linked channel invites for yourself or another member
+- [x] Create linked channel invites for yourself or another member
 - [x] Send and list lobby messages
 - [ ] Update moderation metadata on lobby messages and game direct messages
 
