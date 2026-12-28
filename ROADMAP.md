@@ -10,6 +10,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Typed events, with unknown events and values kept instead of failing
 - [x] Intents by name
 - [x] Handle events in batches
+- [x] Drain events held by busy shards on shutdown
 - [ ] An option to handle events of one channel in order
 
 ## Commands
