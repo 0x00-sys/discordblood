@@ -61,11 +61,15 @@ priv fn LobbyParams.check(data: LobbyParams) fails { Error } {
     if data.members is .Some(members) {
         if members.len() > 25 { fail Error { reason: "a lobby request allows at most 25 members" } }
         for member in members {
-            check_lobby_metadata(member.metadata)?
-            if member.additional_name is .Set(name) && (name.is_empty() || name.char_count() > 80) {
-                fail Error { reason: "a lobby member's additional name needs 1 to 80 characters" }
-            }
+            check_lobby_member(member.metadata, member.additional_name)?
         }
+    }
+}
+
+priv fn check_lobby_member(metadata: std.FieldPatch<Map<str, str>>, additional_name: std.FieldPatch<str>) fails { Error } {
+    check_lobby_metadata(metadata)?
+    if additional_name is .Set(name) && (name.is_empty() || name.char_count() > 80) {
+        fail Error { reason: "a lobby member's additional name needs 1 to 80 characters" }
     }
 }
 

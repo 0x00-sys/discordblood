@@ -1,0 +1,74 @@
+namespace discordblood
+
+test "OpenID sends the bearer token only for user info" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/oauth2/userinfo", 200,
+            r#"{"sub":"user","preferred_username":"sam","nickname":"Sam","picture":"https://cdn.discordapp.com/avatar.png","locale":"en-US","email":"sam@example.org","email_verified":true}"#)
+        let info = b.oauth2_current_user_info(std.Redacted.new("fake-access"))?
+        assert info.subject == "user" && info.preferred_username == "sam" && info.nickname == .Some("Sam")
+        assert info.picture == "https://cdn.discordapp.com/avatar.png" && info.locale == "en-US"
+        assert info.email == .Some("sam@example.org") && info.email_verified
+
+        http.ClientStubCtrl.on_get("/api/v10/oauth2/keys", 200,
+            r#"{"keys":[{"kty":"RSA","use":"sig","kid":"first","n":"modulus","e":"AQAB","alg":"RS256"}]}"#)
+        let set = b.oauth2_public_keys()?
+        assert set.keys.len() == 1
+        let key = set.keys[0]
+        assert key.key_type == "RSA" && key.usage == "sig" && key.key_id == "first"
+        assert key.modulus == "modulus" && key.exponent == "AQAB" && key.algorithm == "RS256"
+
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 2 && seen[0].body == .Empty && seen[1].body == .Empty
+        assert seen[0].headers.get("authorization") == .Some("Bearer fake-access")
+        assert seen[1].headers.get("authorization").is_none()
+        assert b.limits.with { mut l => l.buckets.len() == 1 && l.buckets.contains("Bearer GET /oauth2/userinfo") }
+    }
+}
+
+test "OpenID accepts absent claims, nullable claims and an empty key set" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/oauth2/userinfo", 200, r#"{"sub":"user","nickname":null,"email":null}"#)
+        let info = b.oauth2_current_user_info(std.Redacted.new("fake"))?
+        assert info.subject == "user" && info.nickname.is_none() && info.email.is_none() && !info.email_verified
+        http.ClientStubCtrl.on_get("/api/v10/oauth2/keys", 200, r#"{"keys":[]}"#)
+        assert b.oauth2_public_keys()?.keys.is_empty()
+    }
+}
+
+test "OpenID rejects invalid user info and empty subjects" {
+    for body in ["{", "null", "{}", r#"{"sub":""}"#, r#"{"sub":123}"#, r#"{"sub":"user","email_verified":"true"}"#] {
+        provide { RestTestHost, http.Client.Stub(.empty()) } {
+            let b = Bot.new("test", Options { intents: 0 })
+            defer b.close()
+            http.ClientStubCtrl.on_get("/api/v10/oauth2/userinfo", 200, body)
+            assert (try b.oauth2_current_user_info(std.Redacted.new("fake"))).is_err()
+        }
+    }
+}
+
+test "OpenID rejects malformed key sets and incomplete keys" {
+    for body in ["{", "null", "{}", r#"{"keys":null}"#, r#"{"keys":[null]}"#, r#"{"keys":[{"kid":"only"}]}"#] {
+        provide { RestTestHost, http.Client.Stub(.empty()) } {
+            let b = Bot.new("test", Options { intents: 0 })
+            defer b.close()
+            http.ClientStubCtrl.on_get("/api/v10/oauth2/keys", 200, body)
+            assert (try b.oauth2_public_keys()).is_err()
+        }
+    }
+}
+
+test "OpenID reports HTTP errors without response bodies" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_get("/api/v10/oauth2/userinfo", 401, r#"{"code":0,"message":"fake-access"}"#)
+        let access = std.Redacted.new("fake-access")
+        assert (try b.oauth2_current_user_info(access)) is .Err(Error { reason: "Discord returned HTTP 401 (code 0)" })
+        http.ClientStubCtrl.on_get("/api/v10/oauth2/keys", 400, r#"{"code":50035,"message":"private"}"#)
+        assert (try b.oauth2_public_keys()) is .Err(Error { reason: "Discord returned HTTP 400 (code 50035)" })
+    }
+}
