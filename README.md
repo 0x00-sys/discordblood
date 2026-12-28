@@ -96,12 +96,11 @@ let saved = bot.register_command(app, .Some(guild), ping)?
 
 For a context menu command, set `kind` to `discordblood.COMMAND_USER` or `discordblood.COMMAND_MESSAGE` and omit the description. Use [the command methods](discordblood/commands/register.blood) to list, fetch, edit or delete commands. `overwrite_commands` replaces all command types in the chosen scope.
 
-## What works
+Use `event.interaction_create()?` to read a command or component interaction. Send one initial response with `bot.respond`. If work will take more than three seconds, call `bot.defer_reply(interaction, true)?` right away for a private reply. Finish it with `bot.edit_original_response`. Use `bot.create_followup` for additional messages. See [responses](discordblood/commands/responses.blood), [components](discordblood/commands/components.blood) and [modals](discordblood/commands/modals.blood).
 
-- IDs: `discordblood.Id.parse("155361364909621248")?` reads a snowflake. `id.created_at_ms()` gives its Unix creation time in milliseconds.
-- Gateway: login, heartbeats, resume, reconnect, sharding and optional zlib payload compression (`Options.compress`)
-- Events: a bounded queue and a fixed number of workers
-- REST: sending and editing messages with embeds, interaction replies, requests by path, rate limits
+## Messages and REST
+
+`discordblood.Id.parse("155361364909621248")?` reads a snowflake. `id.created_at_ms()` gives its Unix creation time in milliseconds. The [REST methods](discordblood/rest) take typed IDs for resources such as [channels](discordblood/rest/channels.blood), [members](discordblood/rest/members.blood), [threads](discordblood/rest/threads.blood) and [webhooks](discordblood/rest/webhooks.blood).
 
 `bot.create_message(channel, discordblood.MessageSend { content: "Hello" })?` returns a typed message. Use `bot.edit_message` with `MessageEdit` to change it. Omit a field to leave it alone. Set `embeds: .Some([])` to clear embeds. Both methods suppress mentions by default.
 
@@ -111,13 +110,25 @@ Use `reply.decode<T>()?` for a JSON response from `bot.request`. The type must i
 
 REST requests use `https://discord.com/api` with an optional version such as `/v10`. Start each path with `/`. Use `allow_any_server` only with a fake server and fake tokens.
 
+For a custom request, pass a stable route such as `GET /channels/123/messages/:id`. An empty route skips bot authorization. Keep tokens out of route names. The [request options](discordblood/rest/request.blood) control retries, response size and audit reasons.
+
+When several bots share an IP address or token, create one `discordblood.IdentifyLimiter.new()` and use `limiter.bot(token, options)` for each bot. Close each bot and the limiter. This shares Identify timing per token and unauthenticated REST limits across those bots. Interaction followups separate limits by application and token digest. Message reads, edits and deletes share a separate route.
+
+## Gateway events
+
+The [gateway](discordblood/gateway) handles heartbeats, reconnects and session resume. Set `Options.compress` for zlib payloads. To run a subset of shards, set `shards` to the total count and `shard_ids` to the zero-based IDs for this process.
+
 Each [typed event](discordblood/events/dispatch.blood) checks the name before decoding. For example, `event.message_create()?` returns `None` for every other event. Use `event.decode<T>("EVENT_NAME")?` with your own JSON type. The original name and JSON stay available, even on a decode error.
 
 The [models](discordblood/model) include `User`, `Member`, `Role`, `Guild` (server), `Channel` and `Message`. Numeric kinds keep unknown values.
 
 Use `bot.request_members(discordblood.MemberRequest { guild_id: guild, filter: .All, nonce: "list" })?` to request every member. Enable the Guild Members intent first. Use `.Users(ids)` or `.Prefix { query: "sam", limit: 10 }` for smaller requests. Match `event.guild_members_chunk()?` by nonce and collect all chunk indexes. Discord limits full lists to one per server every 30 seconds. The bot queues up to `Options.queue` requests and returns an error when full.
 
+## Cache
+
 Caching is off by default. Set `Options.cache_limit` to a positive record count to share a bounded cache across shards. The oldest entry leaves first. `bot.cached_message(id)` returns a snapshot or `None`. The cache updates before dispatch, so a handler may see a later edit.
+
+Use `event.previous_message()` for the value just before an edit or deletion. For bulk deletions, iterate `event.previous_messages` in event order. Each cache hit has an `id` and a `decode()` method. On member updates and removals, `event.previous_member()` includes the old user details, nickname and roles. These methods return `None` on a cache miss.
 
 The cache includes all [record types](discordblood/cache/types.blood) by default. Set `cache_types: .Some([.Channel, .Thread, .Message])` in `Options` to keep only channels, threads and messages. An empty list keeps nothing. Selecting `.Member` alone keeps each member's user details without a separate user record. Include `.Message` for previous messages on edits and deletes.
 
@@ -125,9 +136,21 @@ Use `bot.cached_guild(id)` for server metadata, `bot.cached_channel(id)` for a c
 
 Use `bot.cached_user(id)` for a user from Ready, a user update or a member record. Use `bot.cached_member(guild, user)` for a server membership. Each takes one slot. Enable the Guild Members intent for membership updates. A cache miss tells you nothing about whether a user belongs to a server.
 
-For a voice bot that only sends audio, enable the Guild Voice States intent. Set `self_deaf: true` in the `VoiceJoinRequest` you pass to `bot.request_voice_join`. Use `discordblood.VoiceOpusQueues.new(true)` to create only the send queue. With these queues, `VoiceOpusReceiver.read` returns `.Closed` without reading a UDP packet.
+Use `bot.cached_voice_state(guild, user)` for a user's voice state. Enable the Guild Voice States intent for updates. Each connected user takes one `.VoiceState` slot per server. The lookup returns `None` after a disconnect or eviction.
+
+## Voice
+
+Voice signaling and recovery have been tested with local peers and test backends. Encrypted audio has not been verified on Discord.
+
+Enable the Guild Voice States intent. After `bot.request_voice_join`, call [`bot.complete_voice_join`](discordblood/voice/secure_join.blood) on both voice updates. It returns `None` until the matching state and server are available.
+
+Keep the `issuance` field on credentials from the bot. `VoiceSetup.connect` and DAVE setup use it to reject stale connections even when Discord reuses credentials. A standalone `VoiceGateway.connect` starts with raw credentials and cannot distinguish identical joins.
+
+For a send-only bot, omit the receive queue. Set `self_deaf: true` in the `VoiceJoinRequest` you pass to `bot.request_voice_join`. Use `discordblood.VoiceOpusQueues.new(true)` to create only the send queue. With these queues, `VoiceOpusReceiver.read` returns `.Closed` without reading a UDP packet.
 
 Your app must supply a DAVE implementation for key exchange and frame encryption. It must also supply a verified AEAD backend that supports XChaCha20-Poly1305 for RTP packets. `VoiceTransportSession` prefers `aead_aes256_gcm_rtpsize` when both the voice server and your backend support it. Otherwise it selects `aead_xchacha20_poly1305_rtpsize` if offered.
+
+Capture [`bot.voice_reconnect(guild)`](discordblood/voice/reconnect.blood) when the connection opens. Use that handle for retries so leaving or replacing the join cancels them. Check `recovery()` after a close. For `WaitForRetry`, check again at the monotonic deadline. Resume keeps the UDP transport. A fresh join needs new credentials and backends. Close the connection after leaving.
 
 See the [roadmap](ROADMAP.md) for what is still missing.
 
@@ -161,7 +184,7 @@ In plain words:
 
 Keep in mind:
 
-- This was a bare version of discordblood with only the basics. It has no cache and doesn't decode events into types. The Go library does both, so "cache off" is the fairer comparison.
+- These measurements predate typed events and the cache. They describe the original raw event path.
 - These numbers will change as features are added.
 - A real bot in 90,000 servers gets a few hundred events per second. Both libraries handle that with a few percent of one core.
 - Each number is the median of 3 runs on one Windows PC with Docker, on 28 December 2026. Run it yourself with [bench/run.sh](bench/run.sh).

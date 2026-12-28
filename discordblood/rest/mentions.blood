@@ -5,7 +5,8 @@ pub struct AllowedMentions {
     pub roles: Vec<Id> = [],
     pub users: Vec<Id> = [],
     pub replied_user: bool = false,
-    priv inherit: bool = false,
+    /// Use the bot's defaults only when all other fields are empty or false.
+    pub inherit: bool = false,
 }
 
 priv fn suppresses_mentions(m: AllowedMentions) -> bool {

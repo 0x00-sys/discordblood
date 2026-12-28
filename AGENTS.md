@@ -10,7 +10,12 @@ A Discord library for Blood. It should be small, fast, and hard to use wrong.
 | `discordblood/rest/limits.blood` | REST rate limits. No I/O. |
 | `discordblood/gateway/shard.blood` | Connections of one shard |
 | `discordblood/bot.blood` | The bot: options, event queue, workers |
-| `discordblood/rest/request.blood` | Requests |
+| `discordblood/rest/` | Resource methods, request transport and uploads |
+| `discordblood/model/` | IDs, Discord objects and permission calculations |
+| `discordblood/events/` | Lazy typed dispatch and handlers |
+| `discordblood/commands/` | Commands, interaction responses, components and modals |
+| `discordblood/cache/` | Shared record limit, type selection and event snapshots |
+| `discordblood/voice/` | Joins, recovery, UDP, Opus queues and encryption interfaces |
 | `examples/` | Small bots |
 | `stress/` | A bot and a fake Discord that breaks connections |
 | `bench/` | Comparison with the discordgo fork |
@@ -20,7 +25,7 @@ A Discord library for Blood. It should be small, fast, and hard to use wrong.
 
 Keep the repository easy to walk into.
 
-- Each area has its folder in `discordblood/`: `gateway/`, `rest/`, and later `model/`, `commands/`, `cache/`, `voice/`.
+- Keep each area in its folder under `discordblood/`.
 - One topic per file, named after it: `rest/channels.blood`, `model/message.blood`. Its tests sit next to it in `channels_tests.blood`.
 - Split a file when it covers two topics or passes about 400 lines. Generated files are the exception, and go in a `generated/` folder.
 - Everything stays in `namespace discordblood`, so users never see the folders.
@@ -42,7 +47,7 @@ Blood changes fast, so don't trust memory for its syntax. Blood's own instructio
 `sh blood.sh` runs Blood in Docker. With Blood 0.0.25 installed, `blood` does the same.
 
 ```sh
-docker build -t blood-toolchain:0.0.25 docker   # once
+docker build --platform linux/amd64 -t blood-toolchain:0.0.25 docker
 sh blood.sh pkg fetch                            # once
 sh blood.sh check                                # types, takes seconds
 sh blood.sh test discordblood/rest/limits.blood  # tests of one file
@@ -59,6 +64,12 @@ Test what you changed, once it is worth testing. Don't run everything after each
 - Changes to `gateway/`, `bot.blood` or `rest/limits.blood`: also one stress run, at the end.
 - Claims about speed or memory: `bench/run.sh`, three runs, nothing else running. Otherwise don't touch it.
 - Don't rerun a test that passed if nothing it covers has changed.
+
+Check public struct literals from an example package. A private field blocks construction outside the namespace, even with a default.
+
+For cache changes, test disabled caching, selected types and eviction. Queue a later change before reading a previous value.
+
+For `cache/voice_states.blood`, test the same user in two servers. A null `channel_id` disconnects the user in one server. An omitted `channel_id` keeps the cached channel.
 
 New logic needs a test that would fail without it. Keep protocol logic free of I/O so its tests are instant.
 
@@ -86,7 +97,8 @@ This applies to docs, comments, issues, pull requests and commits.
 
 - One feature or fix each. Branch from `main`, named like `feat/typed-messages`.
 - The title is a conventional commit: `feat(rest): add channel endpoints`.
-- Fill in the template. Update `ROADMAP.md` and the README in the same pull request if they change.
+- Fill in the template and mark completed work in `ROADMAP.md`.
+- Review `README.md` and `AGENTS.md` with each feature. Update examples, defaults, file locations and testing guidance affected by the change in the same pull request.
 - Squash merge after review and local checks pass.
 - CI runs the full test suite and stress test only on pushes to `main`, including docs changes.
 - The lead checks CI on `main` every ten merges and at completion. If CI fails, pause merges until the fix is verified.

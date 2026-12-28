@@ -1,0 +1,138 @@
+namespace discordblood
+
+priv fn remember_voice_states(b: Bot) {
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"3","name":"Server","voice_states":[
+        {"user_id":"7","channel_id":"4","session_id":"first","self_mute":true,"request_to_speak_timestamp":"now",
+         "member":{"user":{"id":"7","username":"Pat"}}},{"user_id":"8","channel_id":"4"}]}"# })
+}
+
+priv fn update_cached_voice(b: Bot, json: str, shard: u64 = 0) {
+    let e = Event { shard, name: "VOICE_STATE_UPDATE", json: json.clone() }
+    cache_dispatch(b, mut e)
+}
+
+test "voice states inherit the server and keep omitted fields across moves and partial updates" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 3 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    remember_voice_states(b)
+    let before = b.cached_voice_state(guild, user).get()?
+    assert before.guild_id == .Some(guild) && before.member is .Some(m) && m.guild_id == .Some(guild)
+    assert before.member is .Some(m) && m.user is .Some(u) && u.username == "Pat"
+    update_cached_voice(b, r#"{"guild_id":3,"user_id":7,"channel_id":5,"self_mute":false,"request_to_speak_timestamp":null}"#)
+    update_cached_voice(b, r#"{"guild_id":3,"user_id":7,"suppress":true}"#)
+    cache_event(b, Event { shard: 0, name: "GUILD_UPDATE", json: r#"{"id":3,"name":"New","voice_states":[]}"# })
+    let after = b.cached_voice_state(guild, user).get()?
+    assert after.channel_id == .Some(Id { value: 5 }) && after.session_id == "first"
+    assert after.suppress && !after.self_mute && after.request_to_speak_timestamp.is_none()
+    assert after.member is .Some(m) && m.user is .Some(u) && u.username == "Pat"
+    assert before.channel_id == .Some(Id { value: 4 }) && before.self_mute
+    assert b.cached_guild(guild).get()?.name == "New"
+    assert b.cache.with({ mut c => c.entries.get_view(.Guild(guild)) is .Some(g) && !g.json.contains("voice_states") })
+}
+
+test "voice states alone accept joins and disconnect only the matching server and user" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 3, cache_types: .Some([.VoiceState]) })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    remember_voice_states(b)
+    assert b.cached_voice_state(guild, user).get()?.member.get()?.guild_id == .Some(guild)
+    assert b.cached_guild(guild).is_none() && b.cached_member(guild, user).is_none() && b.cached_user(user).is_none()
+    update_cached_voice(b, r#"{"guild_id":6,"user_id":7,"channel_id":9,"member":{"nick":"Pat"}}"#, 1)
+    let leave = r#"{"guild_id":3,"user_id":7,"channel_id":null}"#
+    update_cached_voice(b, leave)
+    update_cached_voice(b, leave)
+    assert b.cached_voice_state(guild, user).is_none()
+    assert b.cached_voice_state(guild, Id { value: 8 }).is_some()
+    let other = b.cached_voice_state(Id { value: 6 }, user).get()?
+    assert other.channel_id == .Some(Id { value: 9 }) && other.member.get()?.guild_id == .Some(Id { value: 6 })
+    assert b.cache.with({ mut c => c.entries.len() == 2 && c.member_users.is_empty() })
+}
+
+test "disabled caching skips voice states from server creation and updates" {
+    let b = Bot.new("test", Options { intents: 0, cache_types: .Some([.VoiceState]) })
+    defer b.close()
+    remember_voice_states(b)
+    update_cached_voice(b, r#"{"guild_id":3,"user_id":7,"channel_id":4}"#)
+    assert b.cached_voice_state(Id { value: 3 }, Id { value: 7 }).is_none()
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+}
+
+test "excluding voice states skips both malformed and valid voice data" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1, cache_types: .Some([.Guild]) })
+    defer b.close()
+    remember_voice_states(b)
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":3,"name":"New","voice_states":[{}]}"# })
+    update_cached_voice(b, r#"{"guild_id":3,"user_id":7,"channel_id":4}"#)
+    assert b.cached_guild(Id { value: 3 }).get()?.name == "New"
+    assert b.cached_voice_state(Id { value: 3 }, Id { value: 7 }).is_none()
+    let c = Cache { limit: 1, types: .Some([.Guild]) }
+    let e = Event { shard: 0, name: "VOICE_STATE_UPDATE", json: "null" }
+    apply_dispatch(mut c, mut e)?
+}
+
+test "invalid voice snapshots and updates leave a full cache intact" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 4 })
+    defer b.close()
+    remember_voice_states(b)
+    cache_event(b, Event { shard: 1, name: "CHANNEL_CREATE", json: r#"{"id":9,"guild_id":6,"type":2}"# })
+    for list in [
+        "null", r#"[{"user_id":7,"channel_id":5},{}]"#, r#"[{"user_id":7,"channel_id":null}]"#,
+        r#"[{"user_id":7,"channel_id":5},{"user_id":7,"channel_id":4}]"#,
+        r#"[{"user_id":7,"channel_id":5,"guild_id":6}]"#, r#"[{"user_id":7,"channel_id":9}]"#,
+        r#"[{"user_id":7,"channel_id":5,"member":{"user":{"id":8}}}]"#,
+    ] {
+        cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: "{\"id\":3,\"voice_states\":$list}" })
+    }
+    for json in [
+        "null", r#"{"user_id":7,"channel_id":null}"#, r#"{"guild_id":3,"channel_id":4}"#,
+        r#"{"guild_id":3,"user_id":0,"channel_id":5}"#, r#"{"guild_id":3,"user_id":7,"channel_id":0}"#,
+        r#"{"guild_id":3,"user_id":7,"channel_id":9}"#, r#"{"guild_id":3,"user_id":7,"channel_id":"bad"}"#,
+        r#"{"guild_id":3,"user_id":7,"channel_id":null,"member":{"guild_id":6}}"#,
+        r#"{"guild_id":3,"user_id":7,"channel_id":null,"member":{"user":{"id":8}}}"#,
+    ] { update_cached_voice(b, json) }
+    let guild = Id { value: 3 }
+    assert b.cached_voice_state(guild, Id { value: 7 }).get()?.channel_id == .Some(Id { value: 4 })
+    assert b.cached_voice_state(guild, Id { value: 8 }).is_some()
+    assert b.cached_guild(guild).get()?.name == "Server" && b.cached_channel(Id { value: 9 }).is_some()
+}
+
+test "a voice state keeps shard ownership after guild eviction until disconnect or server deletion" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    remember_voice_states(b)
+    assert b.cached_voice_state(guild, user).is_none() && b.cached_guild(guild).is_some()
+    update_cached_voice(b, r#"{"guild_id":3,"user_id":7,"self_mute":true}"#)
+    assert b.cached_guild(guild).is_some()
+    update_cached_voice(b, r#"{"guild_id":3,"user_id":7,"channel_id":4}"#)
+    assert b.cached_guild(guild).is_none()
+    update_cached_voice(b, r#"{"guild_id":3,"user_id":8,"channel_id":5}"#, 1)
+    update_cached_voice(b, r#"{"guild_id":3,"user_id":7,"channel_id":null}"#, 1)
+    cache_event(b, Event { shard: 1, name: "GUILD_DELETE", json: r#"{"id":3}"# })
+    assert b.cached_voice_state(guild, user).get()?.channel_id == .Some(Id { value: 4 })
+    update_cached_voice(b, r#"{"guild_id":3,"user_id":8,"channel_id":5}"#)
+    assert b.cached_voice_state(guild, Id { value: 8 }).is_some()
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":3}"# })
+    update_cached_voice(b, r#"{"guild_id":3,"user_id":7,"channel_id":4}"#)
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+}
+
+test "voice states survive outages and clear on guild replacement or a fresh session on their shard" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 3, cache_types: .Some([.VoiceState]) })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    remember_voice_states(b)
+    cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":3,"unavailable":true}"# })
+    assert b.cached_voice_state(guild, user).is_some()
+    cache_event(b, Event { shard: 1, name: "GUILD_CREATE", json: r#"{"id":3,"voice_states":[{"user_id":7,"channel_id":5}]}"# })
+    assert b.cached_voice_state(guild, Id { value: 8 }).is_none()
+    cache_event(b, Event { shard: 0, name: "READY", json: r#"{"user":{"id":1}}"# })
+    assert b.cached_voice_state(guild, user).get()?.channel_id == .Some(Id { value: 5 })
+    cache_event(b, Event { shard: 1, name: "READY", json: r#"{"user":{"id":1}}"# })
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+}

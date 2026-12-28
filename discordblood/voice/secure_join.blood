@@ -18,23 +18,24 @@ pub fn VoiceConnection.close<D: ?Discard + VoiceDaveBackend, B: ?Discard + Voice
     gateway.close()
 }
 
-priv fn take_voice_attempt(b: Bot, r: VoiceJoinRequest) -> Option<(u64, VoiceCredentials)> {
+priv fn take_voice_attempt(b: Bot, r: VoiceJoinRequest) -> Option<VoiceCredentials> {
     b.requests.with { mut q =>
-        let attempt: Option<(u64, VoiceCredentials)> = .None
+        let attempt: Option<VoiceCredentials> = .None
         let _ = q.joins.modify(r.guild_id) { mut join =>
             if !join.sent || !join.pending || join.request.channel_id != r.channel_id || join.change is .Closing { return }
-            if voice_credentials(mut join) is .Some(c) { attempt = .Some((join.generation, move c)) }
+            attempt = voice_credentials(mut join)
         }
         attempt
     }
 }
 
-priv fn current_voice_attempt(b: Bot, generation: u64, c: VoiceCredentials) -> bool {
+priv fn current_voice_attempt(b: Bot, c: VoiceCredentials) -> bool {
+    let .Some(id) = c.issuance else { return false }
     b.requests.with { mut q =>
         let .Some(join) = q.joins.get_view(c.guild_id) else { return false }
         let .Some(state) = join.state else { return false }
         let .Some(server) = join.issued else { return false }
-        !b.quit.is_set() && join.generation == generation && join.sent && !join.pending && !join.moving &&
+        !b.quit.is_set() && join.generation == id.generation && join.sent && !join.pending && !join.moving &&
             join.change is .Idle && join.request.channel_id == c.channel_id && state.channel_id == .Some(c.channel_id) &&
             state.guild_id == c.guild_id && state.user_id == c.user_id && state.session_id == c.session_id &&
             server.endpoint == c.endpoint && server.token.expose() == c.token.expose()
@@ -55,15 +56,16 @@ priv fn open_voice_join<D: ?Discard + VoiceDaveBackend + VoiceDaveParticipants +
     sinks: VoiceSinks, dial: str -> Result<http.WsConn, Error>) -> Option<VoiceConnection<D, B>> needs { Io } fails { Error } {
     if std.tasks.scope_cancelled() || b.quit.is_set() { fail Error { reason: "voice join cancelled" } }
     if std.sys.Clock.now() >= deadline { fail Error { reason: "voice join timed out" } }
-    let .Some((generation, c)) = take_voice_attempt(b, r) else { return .None }
+    let .Some(c) = take_voice_attempt(b, r) else { return .None }
+    let .Some(id) = c.issuance else { return .None }
     let g = open_dave_gateway(c, create_dave, sinks, dial)?
     errdefer g.close()
     let transport = VoiceTransportSession.new(create_transport(), g.max_dave_version())
     errdefer transport.close()
     let speakers = VoiceSpeakers.new()
     let (server, ssrc) = loop {
-        check_voice_attempt(b, generation, c, deadline)?
-        if voice_join_step(mut g, mut transport, mut speakers, deadline, on_speaking, b, generation, c)? is .Discover { server, ssrc } {
+        check_voice_attempt(b, c, deadline)?
+        if voice_join_step(mut g, mut transport, mut speakers, deadline, on_speaking, b, c)? is .Discover { server, ssrc } {
             break (server, ssrc)
         }
     }
@@ -72,33 +74,33 @@ priv fn open_voice_join<D: ?Discard + VoiceDaveBackend + VoiceDaveParticipants +
     let address = discover_voice_address(socket, ssrc, deadline.saturating_sub(std.sys.Clock.now())) catch {
         _ => fail Error { reason: "voice UDP discovery failed" }
     }
-    check_voice_attempt(b, generation, c, deadline)?
+    check_voice_attempt(b, c, deadline)?
     let .Send(frame) = transport.discovered(address) else { fail Error { reason: "voice protocol selection failed" } }
     if !say_voice(mut g.gateway, frame) { fail Error { reason: "could not select voice protocol" } }
     loop {
         let ready = transport.ready() && g.dave_ready()
         let .Some(conn) = g.gateway.conn else { fail Error { reason: "voice gateway closed" } }
         if !(conn.phase() is .Open) { fail Error { reason: "voice gateway closed" } }
-        check_voice_attempt(b, generation, c, deadline)?
+        check_voice_attempt(b, c, deadline)?
         if ready {
-            return .Some(VoiceConnection { generation, gateway: move g, transport, socket, speakers, ssrc, endpoint: move c.endpoint })
+            return .Some(VoiceConnection { generation: id.generation, gateway: move g, transport, socket, speakers, ssrc, endpoint: move c.endpoint })
         }
-        let _ = voice_join_step(mut g, mut transport, mut speakers, deadline, on_speaking, b, generation, c)?
+        let _ = voice_join_step(mut g, mut transport, mut speakers, deadline, on_speaking, b, c)?
     }
 }
 
-priv fn check_voice_attempt(b: Bot, generation: u64, c: VoiceCredentials, deadline: u64) needs { std.sys.Clock } fails { Error } {
-    if std.tasks.scope_cancelled() || !current_voice_attempt(b, generation, c) { fail Error { reason: "voice join cancelled" } }
+priv fn check_voice_attempt(b: Bot, c: VoiceCredentials, deadline: u64) needs { std.sys.Clock } fails { Error } {
+    if std.tasks.scope_cancelled() || !current_voice_attempt(b, c) { fail Error { reason: "voice join cancelled" } }
     if std.sys.Clock.now() >= deadline { fail Error { reason: "voice join timed out" } }
 }
 
 priv fn voice_join_step<D: ?Discard + VoiceDaveBackend + VoiceDaveParticipants, B: ?Discard + VoiceTransportBackend>(
     mut g: VoiceDaveGateway<D>, mut transport: VoiceTransportSession<B>, mut speakers: VoiceSpeakers, deadline: u64,
-    on_speaking: VoiceSpeakingUpdate -> (), b: Bot, generation: u64, c: VoiceCredentials) -> VoiceTransportStep needs { Io } fails { Error } {
+    on_speaking: VoiceSpeakingUpdate -> (), b: Bot, c: VoiceCredentials) -> VoiceTransportStep needs { Io } fails { Error } {
     // A backend can become ready or a join can be cancelled without a gateway message.
     let wake = std.num.min(deadline, std.sys.Clock.now().saturating_add(SECOND))
     let .Some((message, update)) = g.next_with_participants(mut speakers, wake)? else { return .Nothing }
-    check_voice_attempt(b, generation, c, deadline)?
+    check_voice_attempt(b, c, deadline)?
     if update is .Some(event) { on_speaking(event) }
     let .Text(text) = message else { return .Nothing }
     let step = transport.receive(text)
