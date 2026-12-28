@@ -19,7 +19,7 @@ pub struct Interaction {
     pub context: Option<u64>,
     pub attachment_size_limit: u64,
     pub authorizing_integration_owners: Map<str, Id>,
-    pub entitlements: str,
+    pub entitlements: Vec<Entitlement>,
     pub data: str,
     pub command: Option<InteractionCommand>,
     pub component: Option<InteractionComponent>,
@@ -51,8 +51,7 @@ priv struct IncomingInteraction {
     context: Option<u64> = .None,
     attachment_size_limit: u64 = 0,
     authorizing_integration_owners: Map<str, Id> = Map.new(),
-    @std.Json(raw: true)
-    entitlements: str = "[]",
+    entitlements: Vec<Entitlement> = [],
     @std.Json(raw: true)
     data: str = "null",
 }
