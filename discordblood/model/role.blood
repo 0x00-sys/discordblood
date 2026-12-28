@@ -16,7 +16,7 @@ pub struct Role {
     pub flags: u64 = 0,
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct RoleColors {
     pub primary_color: u64,
     pub secondary_color: Option<u64> = .None,

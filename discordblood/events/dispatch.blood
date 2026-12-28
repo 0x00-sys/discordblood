@@ -7,10 +7,10 @@ pub struct ReadyEvent {
     pub application: ReadyApplication,
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct ReadyApplication { pub id: Id, pub flags: u64 = 0 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct MessageDelete { pub id: Id, pub channel_id: Id, pub guild_id: Option<Id> = .None }
 
 @derive(std.Json)
@@ -32,7 +32,7 @@ pub struct MemberRemove { pub guild_id: Id, pub user: User }
 @derive(std.Json)
 pub struct RoleChange { pub guild_id: Id, pub role: Role }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct RoleDelete { pub guild_id: Id, pub role_id: Id }
 
 /// Returns None without parsing other events. The original JSON stays available even on failure.

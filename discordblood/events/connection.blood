@@ -4,7 +4,7 @@ pub const EVENT_CONNECT: str = "__CONNECT__"
 pub const EVENT_DISCONNECT: str = "__DISCONNECT__"
 pub const EVENT_TERMINAL_DISCONNECT: str = "__TERMINAL_DISCONNECT__"
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct Connect {}
 
 @derive(std.Json)
@@ -18,10 +18,10 @@ pub fn Resumed.trace(r: Resumed) -> Option<Vec<str>> {
     (try std.json.decode<Vec<str>>(r.raw_trace)).ok()
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct Disconnect { pub close_code: Option<u64> = .None }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct TerminalDisconnect { pub close_code: u64 }
 
 /// Queued once after the first READY or RESUMED on each connection.

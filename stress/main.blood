@@ -21,7 +21,6 @@ fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
     let work = number("WORK_US", 0)
     let b = discordblood.Bot.new("test-token", discordblood.Options { intents: 1, shards, workers, api: "http://127.0.0.1:18090/api", allow_any_server: true })
     defer b.close()
-    // How often each event came, by shard and number.
     let seen: std.sync.Mutex<Vec<u8>> = std.sync.Mutex.new(Vec.filled(shards * each, 0u8))
     let (total, running, most, posts, bad): (std.sync.Atomic<u64>, std.sync.Atomic<u64>, std.sync.Atomic<u64>, std.sync.Atomic<u64>, std.sync.Atomic<u64>) =
         (std.sync.Atomic.new(0), std.sync.Atomic.new(0), std.sync.Atomic.new(0), std.sync.Atomic.new(0), std.sync.Atomic.new(0))
@@ -35,7 +34,7 @@ fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
                 if done { break }
                 top = was
             }
-            let n = std.json.decode<Numbered>(e.json) catch { _ => Numbered { n: std.u64.MAX } }
+            let n = std.json.decode<Numbered>(e.json) catch { std.json.Bad { .. } => Numbered { n: std.u64.MAX } }
             if n.n >= each { let _ = bad.fetch_add(1, .Relaxed) } else {
                 seen.with { mut v => v[e.shard * each + n.n] = v[e.shard * each + n.n].saturating_add(1) }
             }
@@ -53,9 +52,14 @@ fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
     let stopped = result.is_ok()
     let why = match result { .Ok(_) => "stopped", .Err(e) => e.reason }
     let line = "end=$why events=${total.load(.Relaxed)} lost=$lost twice=$twice unreadable=${bad.load(.Relaxed)} most_at_once=${most.load(.Relaxed)} posts=${posts.load(.Relaxed)} ms=$ms\n"
-    let _ = try std.sys.Stdio.write_out(line)
-    if stopped && lost == 0 && twice == 0 && bad.load(.Relaxed) == 0 &&
-        all_posts_sent(shards, each, interval, posts.load(.Relaxed)) { 0 } else { 1 }
+    let passed = stopped && lost == 0 && twice == 0 && bad.load(.Relaxed) == 0 &&
+        all_posts_sent(shards, each, interval, posts.load(.Relaxed))
+    report(line, passed)
+}
+
+priv fn report(line: str, passed: bool) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(line) catch { std.sys.IoError { .. } => return 1 }
+    if passed { 0 } else { 1 }
 }
 
 fn all_posts_sent(shards: u64, each: u64, interval: u64, sent: u64) -> bool {

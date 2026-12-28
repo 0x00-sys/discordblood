@@ -4,6 +4,6 @@ priv const MAX_PAYLOAD: u64 = 64 << 20
 
 priv fn inflate_payload(bytes: [u8], limit: u64) -> Option<str> {
     let options = std.compress.deflate.Options { max_out: limit }
-    let decoded = std.compress.deflate.inflate_zlib(bytes, options) catch { _ => return .None }
+    let .Ok(decoded) = try std.compress.deflate.inflate_zlib(bytes, options) else { return .None }
     try std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move decoded))
 }

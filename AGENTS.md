@@ -51,6 +51,7 @@ Blood changes fast, so don't trust memory for its syntax. Blood's own instructio
 docker build --platform linux/amd64 -t blood-toolchain:0.0.25 docker
 sh blood.sh pkg fetch                            # once
 sh blood.sh check                                # types, takes seconds
+sh blood.sh lint                                 # workspace warnings and advice
 sh blood.sh test discordblood/rest/limits.blood  # tests of one file
 sh blood.sh test -k "global limit"               # tests by name
 ```

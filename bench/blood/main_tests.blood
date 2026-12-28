@@ -1,0 +1,19 @@
+namespace bench
+
+test "raw benchmarks reject malformed messages before counting them and accept partial edits" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(.empty()) } {
+        let b = discordblood.Bot.new("test", discordblood.Options { intents: 0 })
+        defer b.close()
+        let counts = std.sync.Mutex.new(Counts {})
+        let characters = std.sync.Atomic.new(0u64)
+        for name in ["MESSAGE_CREATE", "MESSAGE_UPDATE"] {
+            let e = discordblood.Event { shard: 0, name: name.clone(), json: "{" }
+            assert (try handle(b, e, false, false, counts, characters)).is_err()
+        }
+        let edit = discordblood.Event { shard: 0, name: "MESSAGE_UPDATE", json: r#"{"id":"7"}"# }
+        assert (try handle(b, edit, false, false, counts, characters)).is_ok()
+        let result = std.sync.Mutex.into_inner(move counts)
+        assert result.events[0] == 0 && result.events[1] == 1
+        assert characters.load(.Relaxed) == 0
+    }
+}

@@ -117,7 +117,7 @@ priv fn send_payload(data: MessageSend, defaults: AllowedMentions = AllowedMenti
         content: data.content.clone(), embeds: data.embeds.clone(), components: message_components(data.components, data.components_v2),
         tts: data.tts, nonce: data.nonce.clone(), enforce_nonce: data.enforce_nonce,
         flags: v2_flags(data.flags, !data.components_v2.is_empty()), sticker_ids: data.sticker_ids.clone(),
-        message_reference: data.message_reference.clone(), poll: data.poll.clone(),
+        message_reference: data.message_reference, poll: data.poll.clone(),
         shared_client_theme: data.shared_client_theme.clone(), allowed_mentions: resolve_mentions(data.allowed_mentions, defaults),
     }
 }

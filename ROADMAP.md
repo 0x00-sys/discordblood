@@ -344,6 +344,7 @@ Signaling and routing stay in discordblood. Use the optional native package or s
 - [x] Exercise typed user, channel, thread, member and role changes through fake dispatches
 - [x] Run a bot against a local gateway and HTTP server through ordered updates, permissions, interaction replies, uploads, rate limits and deletion
 - [x] Fail the stress run on missing sends, early logins, invalid resumes or broken rate limits
+- [x] Clear the workspace lint findings and reject unreadable benchmark messages and unwritten stress results
 - [x] Check the README from a fresh clone and run all tests, isolated stress and three benchmark passes per mode and workload
 - [x] Build the ping bot in a separate workspace using the README's Git dependency and grants
 - [x] Verify the final build against fake Discord, including REST stubs, gateway faults, concurrent handlers and voice peers

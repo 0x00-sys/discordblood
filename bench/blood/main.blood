@@ -35,8 +35,8 @@ fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
     1
 }
 
-fn handle(b: discordblood.Bot, e: discordblood.Event, typed: bool, cache: bool, counts: std.sync.Mutex<Counts>,
-          characters: std.sync.Atomic<u64>) needs { discordblood.Io } fails { discordblood.Error } {
+priv fn handle(b: discordblood.Bot, e: discordblood.Event, typed: bool, cache: bool, counts: std.sync.Mutex<Counts>,
+    characters: std.sync.Atomic<u64>) needs { discordblood.Io } fails { discordblood.Error } {
     let which: u64 = match e.name {
         "MESSAGE_CREATE" => 0,
         "MESSAGE_UPDATE" => 1,
@@ -68,7 +68,9 @@ fn handle(b: discordblood.Bot, e: discordblood.Event, typed: bool, cache: bool, 
             if which == 0 { created = .Some(m.id) }
         }
     } else if which < 2 {
-        let m = std.json.decode<Message>(e.json) catch { _ => Message {} }
+        let m = std.json.decode<Message>(e.json) catch {
+            std.json.Bad { .. } => fail discordblood.Error { reason: "unreadable benchmark message" }
+        }
         if !m.author.bot { let _ = characters.fetch_add(m.content.len(), .Relaxed) }
     }
     counts.with { mut c =>
