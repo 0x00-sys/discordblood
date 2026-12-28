@@ -11,6 +11,7 @@ priv struct TestDave {
     epochs: Vec<(u64, u16)> = [],
     prepared: Vec<(u16, u16)> = [],
     executed: Vec<u16> = [],
+    reject_group: bool = false,
     reject_execute: bool = false,
     reject: bool = false,
     empty: bool = false,
@@ -22,7 +23,7 @@ impl VoiceDaveBackend for TestDave {
         backend.versions.push(protocol_version)
         if backend.reject { return .None }
         if backend.empty { return .Some([]) }
-        .Some([0, 255, 1])
+        .Some([0, 255, backend.versions.len().to_u8()])
     }
 
     fn external_sender(mut backend: Self, sender: [u8]) -> bool {
@@ -40,12 +41,12 @@ impl VoiceDaveBackend for TestDave {
 
     fn announce_commit(mut backend: Self, transition_id: u16, commit: [u8]) -> bool {
         backend.commits.push((transition_id, commit.to_vec()))
-        !backend.reject
+        !backend.reject && !backend.reject_group
     }
 
     fn welcome(mut backend: Self, transition_id: u16, welcome: [u8]) -> bool {
         backend.welcomes.push((transition_id, welcome.to_vec()))
-        !backend.reject
+        !backend.reject && !backend.reject_group
     }
 
     fn prepare_epoch(mut backend: Self, epoch: u64, protocol_version: u16) -> bool {

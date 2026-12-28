@@ -7,8 +7,21 @@ priv struct DaveTransitions {
     pending: Option<u16> = .None,
 }
 
+priv fn dave_described(t: DaveTransitions) -> bool { t.active.is_some() || t.prepared != 0 }
+
+priv fn mls_transition<B: ?Discard + VoiceDaveBackend>(mut t: DaveTransitions, mut backend: B,
+    id: u16, valid: bool) -> Option<DaveReply> fails { Error } {
+    if !valid {
+        t.active = .None
+        t.pending = .None
+        return .Some(.Rejoin(id))
+    }
+    let version = t.prepared
+    prepare_dave_transition(mut t, mut backend, id, version)?
+}
+
 priv fn prepare_dave_transition<B: ?Discard + VoiceDaveBackend>(mut t: DaveTransitions, mut backend: B,
-    id: u16, version: u16) -> Option<http.WsMessage> fails { Error } {
+    id: u16, version: u16) -> Option<DaveReply> fails { Error } {
     if !VoiceDaveBackend.prepare_transition(mut backend, id, version) {
         fail Error { reason: "DAVE transition preparation failed" }
     }
@@ -18,7 +31,7 @@ priv fn prepare_dave_transition<B: ?Discard + VoiceDaveBackend>(mut t: DaveTrans
         execute_dave_transition(mut t, mut backend, id)?
         return .None
     }
-    .Some(.Text("{\"op\":23,\"d\":{\"transition_id\":$id}}"))
+    .Some(.Ready(id))
 }
 
 priv fn execute_dave_transition<B: ?Discard + VoiceDaveBackend>(mut t: DaveTransitions, mut backend: B,
@@ -32,12 +45,12 @@ priv fn execute_dave_transition<B: ?Discard + VoiceDaveBackend>(mut t: DaveTrans
 }
 
 priv fn dave_control<B: ?Discard + VoiceDaveBackend>(mut t: DaveTransitions, mut backend: B,
-    maximum: u16, message: VoiceDaveMessage) -> Option<http.WsMessage> fails { Error } {
+    maximum: u16, message: VoiceDaveMessage) -> Option<DaveReply> fails { Error } {
     if message is .ExecuteTransition { transition_id } {
         execute_dave_transition(mut t, mut backend, transition_id)?
         return .None
     }
-    if t.active.is_none() { fail Error { reason: "missing voice session description" } }
+    if !dave_described(t) { fail Error { reason: "missing voice session description" } }
     match message {
         .PrepareTransition { transition_id, protocol_version } => {
             check_dave_version(protocol_version, maximum)?
@@ -45,8 +58,8 @@ priv fn dave_control<B: ?Discard + VoiceDaveBackend>(mut t: DaveTransitions, mut
         },
         .PrepareEpoch { epoch, protocol_version } => {
             check_dave_version(protocol_version, maximum)?
-            let response = if epoch == 1 {
-                mls_key_package(mut backend, protocol_version)?
+            let response: Option<DaveReply> = if epoch == 1 {
+                .Some(.Binary(mls_key_package(mut backend, protocol_version)?))
             } else {
                 if !VoiceDaveBackend.prepare_epoch(mut backend, epoch, protocol_version) {
                     fail Error { reason: "DAVE epoch preparation failed" }

@@ -9,7 +9,7 @@ test "voice DAVE changes the selected version only on a matching execute" {
     assert (try receive_mls(mut backend, 2, mut t, prepare)).is_err()
     assert backend.prepared.is_empty()
     assert receive_mls(mut backend, 2, mut t, .Text(voice_description(VOICE_AES)))?.is_some()
-    assert receive_mls(mut backend, 2, mut t, prepare)? == .Some(.Text(r#"{"op":23,"d":{"transition_id":65535}}"#))
+    assert receive_mls(mut backend, 2, mut t, prepare)? == .Some(.Ready(65535))
     assert t.active == .Some(1) && backend.prepared == [(65535, 2)]
     let unknown: Vec<u16> = [0, 7]
     for id in unknown {
@@ -30,10 +30,10 @@ test "voice DAVE uses the prepared epoch for a commit and ignores superseded tra
     assert receive_mls(mut backend, 2, mut t, epoch)?.is_none()
     assert backend.epochs == [(4294967297, 2)] && backend.versions.is_empty()
     let commit = http.WsMessage.Binary([0, 1, 29, 0, 8, 9])
-    assert receive_mls(mut backend, 2, mut t, commit)? == .Some(.Text(r#"{"op":23,"d":{"transition_id":8}}"#))
+    assert receive_mls(mut backend, 2, mut t, commit)? == .Some(.Ready(8))
     assert backend.prepared == [(8, 2)] && t.active == .Some(1)
     let newer = http.WsMessage.Binary([0, 2, 29, 0, 1, 7])
-    assert receive_mls(mut backend, 2, mut t, newer)? == .Some(.Text(r#"{"op":23,"d":{"transition_id":1}}"#))
+    assert receive_mls(mut backend, 2, mut t, newer)? == .Some(.Ready(1))
     let stale = http.WsMessage.Text(r#"{"op":22,"d":{"transition_id":8}}"#)
     assert receive_mls(mut backend, 2, mut t, stale)?.is_none()
     assert backend.executed.is_empty() && t.active == .Some(1)
@@ -67,7 +67,7 @@ test "voice DAVE upgrades an initial version zero only after the welcome transit
     let epoch = http.WsMessage.Text(r#"{"op":24,"d":{"epoch":1,"protocol_version":1}}"#)
     assert receive_mls(mut backend, 1, mut t, epoch)? == .Some(.Binary([26, 0, 255, 1]))
     let welcome = http.WsMessage.Binary([0, 1, 30, 0, 4, 8])
-    assert receive_mls(mut backend, 1, mut t, welcome)? == .Some(.Text(r#"{"op":23,"d":{"transition_id":4}}"#))
+    assert receive_mls(mut backend, 1, mut t, welcome)? == .Some(.Ready(4))
     assert t.active == .Some(0) && backend.executed.is_empty()
     let execute = http.WsMessage.Text(r#"{"op":22,"d":{"transition_id":4}}"#)
     assert receive_mls(mut backend, 1, mut t, execute)?.is_none()

@@ -1,6 +1,7 @@
 namespace discordblood
 
 pub linear struct VoiceConnection<D, B: VoiceTransportBackend> {
+    priv generation: u64,
     pub gateway: VoiceDaveGateway<D>,
     pub transport: VoiceTransportSession<B>,
     pub socket: std.os.Fd,
@@ -62,7 +63,7 @@ priv fn open_voice_join<D: ?Discard + VoiceDaveBackend + VoiceDaveParticipants +
     let speakers = VoiceSpeakers.new()
     let (server, ssrc) = loop {
         check_voice_attempt(b, generation, c, deadline)?
-        if voice_join_step(mut g, mut transport, mut speakers, deadline, on_speaking)? is .Discover { server, ssrc } {
+        if voice_join_step(mut g, mut transport, mut speakers, deadline, on_speaking, b, generation, c)? is .Discover { server, ssrc } {
             break (server, ssrc)
         }
     }
@@ -80,9 +81,9 @@ priv fn open_voice_join<D: ?Discard + VoiceDaveBackend + VoiceDaveParticipants +
         if !(conn.phase() is .Open) { fail Error { reason: "voice gateway closed" } }
         check_voice_attempt(b, generation, c, deadline)?
         if ready {
-            return .Some(VoiceConnection { gateway: move g, transport, socket, speakers, ssrc, endpoint: move c.endpoint })
+            return .Some(VoiceConnection { generation, gateway: move g, transport, socket, speakers, ssrc, endpoint: move c.endpoint })
         }
-        let _ = voice_join_step(mut g, mut transport, mut speakers, deadline, on_speaking)?
+        let _ = voice_join_step(mut g, mut transport, mut speakers, deadline, on_speaking, b, generation, c)?
     }
 }
 
@@ -93,10 +94,11 @@ priv fn check_voice_attempt(b: Bot, generation: u64, c: VoiceCredentials, deadli
 
 priv fn voice_join_step<D: ?Discard + VoiceDaveBackend + VoiceDaveParticipants, B: ?Discard + VoiceTransportBackend>(
     mut g: VoiceDaveGateway<D>, mut transport: VoiceTransportSession<B>, mut speakers: VoiceSpeakers, deadline: u64,
-    on_speaking: VoiceSpeakingUpdate -> ()) -> VoiceTransportStep needs { Io } fails { Error } {
+    on_speaking: VoiceSpeakingUpdate -> (), b: Bot, generation: u64, c: VoiceCredentials) -> VoiceTransportStep needs { Io } fails { Error } {
     // A backend can become ready or a join can be cancelled without a gateway message.
     let wake = std.num.min(deadline, std.sys.Clock.now().saturating_add(SECOND))
     let .Some((message, update)) = g.next_with_participants(mut speakers, wake)? else { return .Nothing }
+    check_voice_attempt(b, generation, c, deadline)?
     if update is .Some(event) { on_speaking(event) }
     let .Text(text) = message else { return .Nothing }
     let step = transport.receive(text)

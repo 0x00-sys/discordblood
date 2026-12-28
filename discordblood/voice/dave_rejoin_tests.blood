@@ -1,0 +1,92 @@
+namespace discordblood
+
+test "voice DAVE rejoins after an invalid commit and welcome across resume" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let frames = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut frames, true, 2, b"\xff\xff\x1d\xab\xcd\x07", .None)
+        http.ws_encode_frame_into(mut frames, true, 1, r#"{"op":22,"d":{"transition_id":9}}"#, .None)
+        http.ws_encode_frame_into(mut frames, true, 1, VOICE_RESUMED, .None)
+        http.ws_encode_frame_into(mut frames, true, 2, b"\x00\x01\x1e\x00\x00\x08", .None)
+        http.ws_encode_frame_into(mut frames, true, 2, b"\x00\x02\x1e\x00\x03\x09", .None)
+        http.ws_encode_frame_into(mut frames, true, 1, r#"{"op":22,"d":{"transition_id":3}}"#, .None)
+        let (conn, peer) = fake_voice_gateway(deadline, frames)?
+        defer peer.close_before(deadline)
+        let pending: Option<http.WsConn> = .Some(move conn)
+        defer { if move pending is .Some(unused) { unused.abort() } }
+        let backend = TestDave { version: 3, closed: std.sync.Shared.new_mutex<Vec<u16>>([]), executed: [8], reject_group: true }
+        let transitions = DaveTransitions { active: .Some(1), prepared: 2, pending: .Some(9) }
+        let g = VoiceDaveGateway { gateway: disconnected_voice(), backend, version: 3, transitions }
+        defer g.close()
+        let seen: Vec<http.WsMessage> = []
+        resume_dave_voice(mut g, "voice.discord.media", { message => seen.push(message.clone()) },
+            { url => resume_socket(mut pending, url) })?
+        assert seen == [.Binary([255, 255, 29, 171, 205, 7]), .Text(r#"{"op":22,"d":{"transition_id":9}}"#), .Text(VOICE_RESUMED)]
+        assert g.backend.commits == [(0xabcd, [7])] && g.backend.versions == [2]
+        assert g.transitions.pending.is_none() && g.dave_version().is_none() && !g.dave_ready()
+        assert g.next_message(deadline)? == .Some(.Binary([0, 1, 30, 0, 0, 8]))
+        assert g.backend.welcomes == [(0, [8])] && g.backend.versions == [2, 2]
+        assert g.backend.prepared.is_empty() && g.backend.executed == [8]
+        g.backend.reject_group = false
+        assert g.next_message(deadline)? == .Some(.Binary([0, 2, 30, 0, 3, 9]))
+        assert g.backend.prepared == [(3, 2)] && g.dave_version().is_none() && !g.dave_ready()
+        assert g.next_message(deadline)?.is_some()
+        assert g.backend.executed == [8, 3] && g.dave_version() == .Some(2) && g.dave_ready()
+        check_resume_frames(mut peer, deadline, [
+            .Text(r#"{"op":7,"d":{"server_id":"123","session_id":"session","token":"old","seq_ack":-1}}"#),
+            .Text(r#"{"op":31,"d":{"transition_id":43981}}"#),
+            .Binary([26, 0, 255, 1]),
+            .Text(r#"{"op":31,"d":{"transition_id":0}}"#),
+            .Binary([26, 0, 255, 2]),
+            .Text(r#"{"op":23,"d":{"transition_id":3}}"#),
+        ])?
+        frames.clear()
+        http.ws_encode_frame_into(mut frames, true, 8, b"\x03\xe8", .None)
+        peer.write_all(frames, deadline)?
+    }
+}
+
+test "voice DAVE fails closed if a rejoin key package is missing or empty" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for empty in [false, true] {
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let frames = std.bytes.Bytes.new()
+            http.ws_encode_frame_into(mut frames, true, 2, b"\x00\x01\x1e\x00\x07private", .None)
+            http.ws_encode_frame_into(mut frames, true, 1, VOICE_RESUMED, .None)
+            let (conn, peer) = fake_voice_gateway(deadline, frames)?
+            defer peer.close_before(deadline)
+            let pending: Option<http.WsConn> = .Some(move conn)
+            defer { if move pending is .Some(unused) { unused.abort() } }
+            let backend = TestDave { version: 1, closed: std.sync.Shared.new_mutex<Vec<u16>>([]),
+                reject_group: true, reject: !empty, empty }
+            let transitions = DaveTransitions { active: .Some(1), prepared: 1, pending: .Some(7) }
+            let g = VoiceDaveGateway { gateway: disconnected_voice(), backend, version: 1, transitions }
+            defer g.close()
+            let delivered = false
+            let .Err(err) = try resume_dave_voice(mut g, "voice.discord.media", { _ => delivered = true },
+                { url => resume_socket(mut pending, url) }) else { assert false; return }
+            let reason = if empty { "empty DAVE MLS response" } else { "DAVE key package failed" }
+            assert err.reason == reason && !delivered && g.failed && g.gateway.conn.is_none()
+            assert g.backend.versions == [1] && g.transitions.pending.is_none() && g.dave_version().is_none()
+            assert (try g.next_message(0)).is_err()
+            check_resume_frames(mut peer, deadline, [
+                .Text(r#"{"op":7,"d":{"server_id":"123","session_id":"session","token":"old","seq_ack":-1}}"#),
+                .Text(r#"{"op":31,"d":{"transition_id":7}}"#),
+            ])?
+        }
+    }
+}
+
+test "voice DAVE keeps the session description while waiting for a replacement group" {
+    let backend = TestDave { version: 2, closed: std.sync.Shared.new_mutex<Vec<u16>>([]), reject_group: true }
+    defer VoiceDaveBackend.close(move backend)
+    let t = DaveTransitions { active: .Some(1), prepared: 1 }
+    assert receive_mls(mut backend, 2, mut t, .Binary([0, 1, 29, 0, 4, 9]))? == .Some(.Rejoin(4))
+    assert (try receive_mls(mut backend, 2, mut t, .Text(voice_description(VOICE_AES)))).is_err()
+    let epoch = http.WsMessage.Text(r#"{"op":24,"d":{"epoch":1,"protocol_version":2}}"#)
+    assert receive_mls(mut backend, 2, mut t, epoch)? == .Some(.Binary([26, 0, 255, 1]))
+    assert backend.versions == [2] && t.active.is_none()
+    backend.reject_group = false
+    assert receive_mls(mut backend, 2, mut t, .Binary([0, 2, 29, 0, 0, 8]))?.is_none()
+    assert t.active == .Some(2) && backend.executed == [0]
+}
