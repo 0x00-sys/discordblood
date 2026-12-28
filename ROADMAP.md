@@ -127,7 +127,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Scheduled events
 - [x] Stages
 - [x] Auto moderation
-- [ ] Audit log
+- [x] Audit log
 - [x] Application
 - [x] Entitlements
 - [x] Subscriptions
