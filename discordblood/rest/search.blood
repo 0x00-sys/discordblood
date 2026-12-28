@@ -1,0 +1,29 @@
+namespace discordblood
+
+@derive(Copy)
+pub enum SearchTarget { GuildMessages(Id), ChannelThreads(Id) }
+
+@derive(std.Json)
+pub struct SearchProgress {
+    pub message: str,
+    pub code: u32,
+    pub documents_indexed: u64,
+    /// Seconds to wait before retrying. If zero, wait briefly.
+    pub retry_after: u64,
+}
+
+pub enum SearchResult<T> { Ready(T), Indexing(SearchProgress) }
+
+/// Pass an encoded query without the leading question mark. The caller decides when to retry an indexing search.
+pub fn Bot.search<T: std.Json>(b: Bot, target: SearchTarget, query: str = "") -> SearchResult<T> needs { Io } fails { Error } {
+    let path = match target {
+        .GuildMessages(guild) => "/guilds/$guild/messages/search",
+        .ChannelThreads(channel) => "/channels/$channel/threads/search",
+    }
+    let route = "GET $path"
+    if !query.is_empty() { path.push("?$query") }
+    let reply = b.request(.Get, path, route, "")?
+    if reply.status == 202 { return .Indexing(reply.decode<SearchProgress>()?) }
+    if reply.status != 200 { fail Error { reason: "Discord returned HTTP ${reply.status}" } }
+    .Ready(reply.decode<T>()?)
+}
