@@ -1,0 +1,63 @@
+namespace components
+
+pub fn main() -> u8 { provide { http.Client.Host } { run() } }
+
+fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
+    let token = std.sys.Env.var("DISCORD_TOKEN") ?? ""
+    if token.is_empty() { std.sys.Stdio.eprintln("Set DISCORD_TOKEN."); return 1 }
+    let bot = discordblood.Bot.new(token, discordblood.Options { intents: 0 })
+    defer bot.close()
+    try {
+        let guild = discordblood.Id.parse(std.sys.Env.var("DISCORD_GUILD_ID") ?? "")?
+        let app = bot.current_application()?
+        let saved = bot.register_command(app.id, .Some(guild), discordblood.Command { name: "drink", description: "Pick a drink" })?
+        bot.run { event => answer(bot, event, guild, saved.id) }?
+        0
+    } catch { e => { std.sys.Stdio.eprintln(e.reason); 1 } }
+}
+
+fn answer(bot: discordblood.Bot, event: discordblood.Event, guild: discordblood.Id, id: discordblood.Id)
+    needs { discordblood.Io, std.sys.Stdio } {
+    try {
+        let .Some(i) = event.interaction_create()? else { return }
+        if i.guild_id != .Some(guild) { return }
+        if i.kind == 2 && i.command is .Some(command) && command.id == id {
+            bot.respond(i, menu())?
+        } else if i.component is .Some(component) && choice(component) is .Some(text) {
+            bot.update_component_message(i, discordblood.MessageEdit {
+                content: .Some(text), components: .Some([]),
+            })?
+        }
+    } catch { e => std.sys.Stdio.eprintln(e.reason) }
+}
+
+fn menu() -> discordblood.MessageSend {
+    let drinks = discordblood.SelectMenu {
+        custom_id: "drink:pick", placeholder: "Pick a drink",
+        options: [
+            discordblood.SelectOption { label: "Tea", value: "tea" },
+            discordblood.SelectOption { label: "Coffee", value: "coffee" },
+        ],
+    }
+    let cancel = discordblood.Button {
+        custom_id: "drink:cancel", label: "Cancel", style: discordblood.BUTTON_SECONDARY,
+    }
+    discordblood.MessageSend {
+        flags: .Some(discordblood.MESSAGE_EPHEMERAL),
+        components: [
+            discordblood.ActionRow { components: .Select(drinks) },
+            discordblood.ActionRow { components: .Buttons([cancel]) },
+        ],
+    }
+}
+
+fn choice(component: discordblood.InteractionComponent) -> Option<str> {
+    if component.component_type == 2 && component.custom_id == "drink:cancel" { return .Some("Cancelled.") }
+    if component.component_type != discordblood.SELECT_STRING || component.custom_id != "drink:pick" { return .None }
+    if component.values.len() != 1 { return .None }
+    match component.values[0] {
+        "tea" => .Some("You picked tea."),
+        "coffee" => .Some("You picked coffee."),
+        _ => .None,
+    }
+}

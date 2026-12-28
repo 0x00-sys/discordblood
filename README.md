@@ -48,6 +48,12 @@ Once the bot is online, send `!ping` in a server text channel it can see and wri
 
 The whole bot is in [examples/ping](examples/ping/main.blood).
 
+These bots use interactions and need no Message Content intent. In the Docker command above, add `-e DISCORD_GUILD_ID=123` before the image name, replacing `123` with your test server ID. Replace `ping.main` with one entry below. Each bot registers or updates its own command in that server and leaves it there on exit.
+
+- [commands.main](examples/commands/main.blood) shows an account's creation date with `/created user`.
+- [components.main](examples/components/main.blood) opens a private menu with `/drink`. Pick a drink or press Cancel.
+- [moderation.main](examples/moderation/main.blood) adds **Apps > Preview deletion** to the message menu. It checks Manage Messages for you and the bot. It never deletes anything.
+
 Use `bot.run_batches` to handle up to 32 events per call. Each worker waits for one event and takes any others already available. A batch can include events from different shards. Use one worker if you need queue order.
 
 ```rust
