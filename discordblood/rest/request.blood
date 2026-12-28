@@ -43,12 +43,12 @@ pub fn Bot.gateway(b: Bot) -> Gateway needs { Io } fails { Error } {
 
 pub fn Bot.send_message(b: Bot, channel: u64, text: str) -> Reply needs { Io } fails { Error } {
     let path = "/channels/$channel/messages"
-    b.request(.Post, path, "POST $path", "{\"content\":${std.json.encode(text)},\"allowed_mentions\":{\"parse\":[]}}")?
+    b.request(.Post, path, "POST $path", text_payload(b, text))?
 }
 
 /// Answers a command or a button. Discord waits three seconds for it.
 pub fn Bot.reply(b: Bot, interaction: u64, token: str, text: str) -> Reply needs { Io } fails { Error } {
-    let data = "{\"content\":${std.json.encode(text)},\"allowed_mentions\":{\"parse\":[]}}"
+    let data = text_payload(b, text)
     interaction_callback(b, Id { value: interaction }, token, 4, data)?
 }
 

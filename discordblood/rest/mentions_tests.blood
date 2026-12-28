@@ -1,0 +1,72 @@
+namespace discordblood
+
+test "channel messages use the bot's mentions without changing the caller's payload" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let defaults = AllowedMentions { users: [Id { value: 7 }], replied_user: true }
+        let b = Bot.new("test", Options { intents: 0, allowed_mentions: defaults.clone() })
+        defer b.close()
+        let channel = Id { value: 3 }
+        let id = Id { value: 4 }
+        let reply = r#"{"channel_id":"3","id":"4"}"#
+        http.ClientStubCtrl.on_post("/api/v10/channels/3/messages", 200, reply)
+        http.ClientStubCtrl.on_patch("/api/v10/channels/3/messages/4", 200, reply)
+        http.ClientStubCtrl.on_post("/api/v10/interactions/2/fake.token/callback", 204, "")
+        let data = MessageSend { content: "<@7>" }
+        let before = std.json.encode(data)
+        let _ = b.send_message(3, data.content)?
+        let _ = b.reply(2, "fake.token", data.content)?
+        let _ = b.create_message(channel, data)?
+        let _ = b.edit_message(channel, id, MessageEdit { content: .Some("<@7>") })?
+        let _ = b.create_message(channel, MessageSend { allowed_mentions: AllowedMentions {}, ..data.clone() })?
+        let edit = MessageEdit { content: .Some("<@7>"), allowed_mentions: AllowedMentions { parse: ["roles"] } }
+        let _ = b.edit_message(channel, id, edit)?
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 6 && std.json.encode(data) == before
+        let expected = r#"{"parse":[],"users":["7"],"replied_user":true}"#
+        for i in 0..4 {
+            let .Json { data: body } = seen[i].body else { assert false; return }
+            assert body.contains("\"allowed_mentions\":$expected")
+        }
+        assert seen[4].body == .Json { data: before.clone() }
+        assert seen[5].body == .Json { data: std.json.encode(edit) }
+        assert std.json.encode(b.options.allowed_mentions) == expected
+    }
+}
+
+test "mention overrides survive JSON decoding and field edits" {
+    let defaults = AllowedMentions { parse: ["everyone"] }
+    let missing = std.json.decode<MessageSend>("{}")?
+    assert send_payload(missing, defaults).allowed_mentions.parse == ["everyone"]
+    let explicit = std.json.decode<MessageEdit>(r#"{"allowed_mentions":{"parse":[],"inherit":true}}"#)?
+    assert edit_payload(explicit, false, defaults).allowed_mentions.parse.is_empty()
+    let message = MessageSend {}
+    message.allowed_mentions.users.push(Id { value: 9 })
+    let resolved = send_payload(message, defaults).allowed_mentions
+    assert resolved.parse.is_empty() && resolved.users == [Id { value: 9 }]
+    assert std.json.encode(message.allowed_mentions) == r#"{"parse":[],"users":["9"],"replied_user":false}"#
+}
+
+test "channel file sends inherit mentions and edits can explicitly suppress them" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0, allowed_mentions: AllowedMentions { parse: ["users"] } })
+        defer b.close()
+        let reply = r#"{"channel_id":"3","id":"4"}"#
+        http.ClientStubCtrl.on_post("/api/v10/channels/3/messages", 200, reply)
+        http.ClientStubCtrl.on_patch("/api/v10/channels/3/messages/4", 200, reply)
+        let files: Vec<Upload> = [Upload { filename: "a.txt", data: [65] }]
+        let channel = Id { value: 3 }
+        let _ = b.create_message_with_files(channel, MessageSend { content: "a" }, files)?
+        let edit = MessageEdit { content: .Some("b"), allowed_mentions: AllowedMentions {} }
+        let _ = b.edit_message_with_files(channel, Id { value: 4 }, edit, [], files)?
+        let requests = http.ClientStubCtrl.requests()
+        let expected = [
+            r#"{"content":"a","tts":false,"enforce_nonce":false,"allowed_mentions":{"parse":["users"],"replied_user":false},"attachments":[{"id":"0","filename":"a.txt"}]}"#,
+            r#"{"content":"b","allowed_mentions":{"parse":[],"replied_user":false},"attachments":[{"id":"0","filename":"a.txt"}]}"#,
+        ]
+        for i in 0..2 {
+            let mime = requests[i].headers.get("content-type") ?? ""
+            let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
+            assert requests[i].body is .Bytes { data } && std.bytes.eq(data, multipart(expected[i], files, boundary)?)
+        }
+    }
+}

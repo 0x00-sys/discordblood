@@ -29,7 +29,7 @@ priv struct UploadSend {
 pub fn Bot.create_message_with_files(b: Bot, channel: Id, data: MessageSend, files: Vec<Upload>) -> Message needs { Io } fails { Error } {
     check_message_send(data, files)?
     if data.sticker_ids.len() > 3 { fail Error { reason: "a message can have at most 3 stickers" } }
-    let payload = UploadSend { message: send_payload(data), attachments: upload_attachments([], files)? }
+    let payload = UploadSend { message: send_payload(data, b.options.allowed_mentions), attachments: upload_attachments([], files)? }
     let path = "/channels/$channel/messages"
     b.upload_message(.Post, path, "POST $path", std.json.encode(payload), files)?
 }
@@ -40,7 +40,7 @@ pub fn Bot.edit_message_with_files(
 ) -> Message needs { Io } fails { Error } {
     if data.attachments.is_some() { fail Error { reason: "use keep instead of attachments when uploading files" } }
     check_message_edit(data, files, !keep.is_empty())?
-    let payload = edit_payload(data)
+    let payload = edit_payload(data, false, b.options.allowed_mentions)
     payload.attachments = .Some(upload_attachments(keep, files)?)
     let path = "/channels/$channel/messages"
     b.upload_message(.Patch, "$path/$message", "PATCH $path/:id", std.json.encode(payload), files)?
