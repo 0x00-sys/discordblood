@@ -1,0 +1,41 @@
+namespace discordblood
+
+test "Opus duration uses every SILK, hybrid and CELT configuration at 48 kHz" {
+    let samples: [u64; 32] = [
+        480, 960, 1920, 2880, 480, 960, 1920, 2880, 480, 960, 1920, 2880,
+        480, 960, 480, 960, 120, 240, 480, 960, 120, 240, 480, 960,
+        120, 240, 480, 960, 120, 240, 480, 960,
+    ]
+    for i in 0..32 {
+        let toc = (i * 8).to_u8()
+        assert opus_samples([toc]) == .Some(samples[i])
+        assert opus_samples([toc | 4, 1]) == .Some(samples[i])
+    }
+    assert opus_samples(b"\xf8\xff\xfe") == .Some(960)
+}
+
+test "Opus duration counts equal and variable frames with padding up to 120 ms" {
+    assert opus_samples(b"\x19ab") == .Some(5760)
+    assert opus_samples(b"\x82\x01abc") == .Some(240)
+    assert opus_samples(b"\x83\x30") == .Some(5760)
+    assert opus_samples(b"\xfb\x06abcdef") == .Some(5760)
+    assert opus_samples(b"\x83\xc3\x01\x01\x02abcdef!") == .Some(360)
+    let large = std.bytes.Bytes.new()
+    large.push_bytes(b"\x83\xc2\xff\x01\xff\xff")
+    large.resize(6 + 1275 + 255, 0)
+    assert opus_samples(large) == .Some(240)
+}
+
+test "Opus duration refuses missing headers, oversized frames, bad counts, lengths and padding" {
+    let packets: Vec<Vec<u8>> = [[], b"\x81a".to_vec(), b"\x82".to_vec(), b"\x82\xfc".to_vec(),
+        b"\x82\x02a".to_vec(), b"\x83".to_vec(), b"\x83\x00".to_vec(), b"\x83\x31".to_vec(),
+        b"\xfb\x07".to_vec(), b"\x83\x02a".to_vec(), b"\x83\x41".to_vec(), b"\x83\x41\x02a".to_vec(),
+        b"\x83\x41\xff".to_vec(), b"\x83\x83\x01a".to_vec(), b"\x83\xc2\x01\x01a".to_vec()]
+    for packet in packets {
+        assert opus_samples(packet).is_none()
+    }
+    assert opus_samples(std.bytes.Bytes.zeroed(1277)).is_none()
+    let large = std.bytes.Bytes.zeroed(1278)
+    large.put_u16_be(0, 0x8200)
+    assert opus_samples(large).is_none()
+}

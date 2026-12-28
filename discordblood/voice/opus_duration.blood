@@ -1,0 +1,57 @@
+namespace discordblood
+
+// RFC 6716 section 3.1 gives samples per frame by configuration, independent of stereo.
+priv fn opus_frame_samples(config: u8) -> u64 {
+    if config < 12 {
+        let silk: [u64; 4] = [480, 960, 1920, 2880]
+        return silk[(config & 3).to_u64()]
+    }
+    if config < 16 { return if (config & 1) == 0 { 480 } else { 960 } }
+    120 << (config & 3).to_u64()
+}
+
+priv fn opus_samples(packet: [u8]) -> Option<u64> {
+    if packet.is_empty() { return .None }
+    let per_frame = opus_frame_samples(packet[0] >> 3)
+    let code = packet[0] & 3
+    let count: u64 = if code == 0 { 1 } else { 2 }
+    let vbr = code == 2
+    let at: u64 = 1
+    let end = packet.len()
+    if code == 3 {
+        if end < 2 { return .None }
+        count = (packet[1] & 63).to_u64()
+        if count == 0 || count * per_frame > 5760 { return .None }
+        vbr = (packet[1] & 128) != 0
+        at = 2
+        if (packet[1] & 64) != 0 {
+            loop {
+                if at >= end { return .None }
+                let byte = packet[at].to_u64()
+                at += 1
+                let padding = std.num.min(byte, 254)
+                if padding > end - at { return .None }
+                end -= padding
+                if byte != 255 { break }
+            }
+        }
+    }
+    if vbr {
+        for _ in 1..count {
+            if at >= end { return .None }
+            let size = packet[at].to_u64()
+            at += 1
+            if size >= 252 {
+                if at >= end { return .None }
+                size += 4 * packet[at].to_u64()
+                at += 1
+            }
+            if size > end - at { return .None }
+            end -= size
+        }
+        if end - at > 1275 { return .None }
+    } else if (end - at) % count != 0 || (end - at) / count > 1275 {
+        return .None
+    }
+    .Some(count * per_frame)
+}

@@ -1,0 +1,202 @@
+namespace discordblood
+
+priv struct SendDaveSpy {
+    ready: bool = true,
+    response: Option<Vec<u8>> = .None,
+    frames: Vec<Vec<u8>> = [],
+}
+
+impl VoiceDaveBackend for SendDaveSpy {
+    fn max_protocol_version(b: Self) -> u16 { 1 }
+    fn key_package(mut b: Self, protocol_version: u16) -> Option<Vec<u8>> { .None }
+    fn external_sender(mut b: Self, sender: [u8]) -> bool { false }
+    fn proposals(mut b: Self, proposals: [u8]) -> VoiceDaveCommit { .Failed }
+    fn announce_commit(mut b: Self, transition_id: u16, commit: [u8]) -> bool { false }
+    fn welcome(mut b: Self, transition_id: u16, welcome: [u8]) -> bool { false }
+    fn close(move b: Self) {}
+}
+
+impl VoiceDaveEncryptor for SendDaveSpy {
+    fn ready_for_audio(b: Self) -> bool { b.ready }
+    fn encrypt_frame(mut b: Self, ssrc: u32, opus: [u8]) -> Option<Vec<u8>> {
+        assert b.ready && ssrc == std.u32.MAX
+        b.frames.push(opus.to_vec())
+        b.response.clone()
+    }
+}
+
+priv fn send_gateway(move conn: http.WsConn) -> VoiceDaveGateway<SendDaveSpy> needs { Io } fails { Error } {
+    let c = dave_credentials()
+    let gateway = identify_voice(move conn, c.guild_id, c.user_id, c.session_id, c.token, VoiceSinks {}, 1)?
+    let backend = SendDaveSpy { response: .Some(b"xyz12345678\x01\x0c\xfa\xfa".to_vec()) }
+    VoiceDaveGateway { gateway, backend, version: 1 }
+}
+
+priv fn send_transport() -> VoiceTransportSession<TransportSpy> {
+    let t = VoiceTransportSession.new(TransportSpy { sealed: .Some(Vec.filled<u8>(31, 0x55)) }, 1)
+    select_spy(mut t)
+    assert t.receive(voice_description(VOICE_XCHACHA)) == .Described { dave_version: 1 }
+    t
+}
+
+priv fn expect_sent(server: std.os.Fd, sequence: u16, timestamp: u32, nonce: u32)
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let wire = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_from(server, mut wire, 128)?
+    let .Some(packet) = VoiceRtpPacket.parse(wire) else { assert false; return }
+    assert packet.ssrc == std.u32.MAX && packet.payload_type == 120
+    assert packet.sequence == sequence && packet.timestamp == timestamp
+    assert packet.nonce_counter == nonce && packet.ciphertext.len() == 31
+    for byte in packet.ciphertext { assert byte == 0x55 }
+}
+
+test "voice send gates both backends and paces encrypted UDP audio and silence by the previous packet" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let (conn, peer) = fake_voice_gateway(deadline, [])?
+        defer peer.close_before(deadline)
+        let g = send_gateway(move conn)?
+        defer g.close()
+        let t = send_transport()
+        defer t.close()
+        let q = VoiceOpusQueues.new(true)
+        defer q.release()
+        let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move server)
+        std.sys.Net.set_nonblocking(server, true)?
+        let client = std.sys.dial_udp(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+        defer std.sys.Net.close_quiet(move client)
+        let s = VoiceOpusSender.new(std.u32.MAX, SPEAKING_PRIORITY)?
+        s.sequence = std.u16.MAX
+        assert s.send(mut g, mut t, q, client)? == .Idle
+        assert q.send([0x80, 1, 2]).is_ok()
+        g.backend.ready = false
+        assert s.send(mut g, mut t, q, client)? == .NotReady
+        g.backend.ready = true
+        g.failed = true
+        assert s.send(mut g, mut t, q, client)? == .NotReady
+        assert q.audio_ready() && g.backend.frames.is_empty()
+        g.failed = false
+        t.backend.online = false
+        assert s.send(mut g, mut t, q, client)? == .NotReady
+        t.backend.online = true
+        let wrong = VoiceOpusSender.new(42)?
+        assert (try wrong.send(mut g, mut t, q, client)).is_err()
+        assert s.send(mut g, mut t, q, client)? == .Speaking
+        g.backend.ready = false
+        assert s.send(mut g, mut t, q, client)? == .NotReady
+        assert q.audio_ready() && g.backend.frames.is_empty() && t.backend.input.is_empty()
+        let empty = std.bytes.Bytes.new()
+        assert (try std.sys.Net.recv_from(server, mut empty, 128)) is .Err(std.sys.IoError { kind: .WouldBlock, .. })
+        g.backend.ready = true
+        provide { std.sys.Clock.Test } {
+            assert s.send(mut g, mut t, q, client)? == .Sent
+            assert g.backend.frames[0] == [0x80, 1, 2] && !q.audio_ready()
+            assert t.backend.input.view_of().eq(b"xyz12345678\x01\x0c\xfa\xfa")
+            expect_sent(server, std.u16.MAX, 0, 0)?
+            assert q.send([0xf9, 3, 4]).is_ok()
+            std.sys.Clock.Test.advance(std.time.nanos(2_499_999))
+            assert s.send(mut g, mut t, q, client)? == .WaitUntil(2_500_000)
+            assert q.audio_ready() && g.backend.frames.len() == 1
+            std.sys.Clock.Test.advance(std.time.nanos(1))
+            assert s.send(mut g, mut t, q, client)? == .Sent
+            assert g.backend.frames[1] == [0xf9, 3, 4]
+            expect_sent(server, 0, 120, 1)?
+            for i in 0..5 {
+                let due = 42_500_000 + i * 20 * MS
+                assert s.send(mut g, mut t, q, client)? == .WaitUntil(due)
+                std.sys.Clock.Test.advance(std.time.nanos(due - std.sys.Clock.now()))
+                assert s.send(mut g, mut t, q, client)? == .Sent
+                assert g.backend.frames[2 + i] == [0xf8, 0xff, 0xfe]
+                expect_sent(server, (i + 1).to_u16(), (2040 + i * 960).to_u32(), (i + 2).to_u32())?
+            }
+        }
+        assert s.send(mut g, mut t, q, client)? == .Speaking
+        assert s.send(mut g, mut t, q, client)? == .Idle
+        while peer.read_line_str(4096, deadline)? is .Some(line) && !line.is_empty() {}
+        let rx = std.bytes.Bytes.new()
+        for i in 0..3 {
+            loop {
+                match http.ws_decode_frame(rx, 4096) {
+                    .Incomplete => assert peer.read(mut rx, 4096, deadline)? > 0,
+                    .Frame { frame, consumed } => {
+                        let data = std.json.Cursor.new(frame.payload)
+                        if i == 0 {
+                            assert data.field("op")?.as_u64()? == 0
+                        } else {
+                            let flags: u64 = if i == 1 { 4 } else { 0 }
+                            assert data.field("op")?.as_u64()? == 5
+                            assert data.field("d")?.field("speaking")?.as_u64()? == flags
+                            assert data.field("d")?.field("ssrc")?.as_u64()? == std.u32.MAX.to_u64()
+                        }
+                        rx.consume(consumed)
+                        break
+                    },
+                    _ => { assert false; return },
+                }
+            }
+        }
+        let goodbye = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
+        peer.write_all(goodbye, deadline)?
+    }
+}
+
+test "voice send retains the frame on encryption and UDP errors without committing RTP or reusing a nonce" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let (conn, peer) = fake_voice_gateway(deadline, [])?
+        defer peer.close_before(deadline)
+        let g = send_gateway(move conn)?
+        defer g.close()
+        let t = send_transport()
+        defer t.close()
+        let q = VoiceOpusQueues.new(false)
+        defer q.release()
+        let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move server)
+        std.sys.Net.set_nonblocking(server, true)?
+        let client = std.sys.dial_udp(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+        defer std.sys.Net.close_quiet(move client)
+        let s = VoiceOpusSender.new(std.u32.MAX)?
+        assert q.send([0x83, 0]).is_ok()
+        assert q.send([0x80, 5, 6]).is_ok()
+        assert s.send(mut g, mut t, q, client)? == .Speaking
+        assert (try s.send(mut g, mut t, q, client)) is .Err(Error { reason: "invalid Opus packet", .. })
+        assert g.backend.frames.is_empty()
+        let valid = g.backend.response.clone()
+        g.backend.response = .None
+        assert (try s.send(mut g, mut t, q, client)).is_err()
+        assert q.send([0xf8, 7, 8]).is_ok()
+        g.backend.ready = false
+        assert s.send(mut g, mut t, q, client)? == .NotReady
+        assert g.backend.frames.len() == 1
+        g.backend.ready = true
+        g.backend.response = .Some([0x80, 5, 6])
+        assert (try s.send(mut g, mut t, q, client)).is_err()
+        g.backend.response = .Some([])
+        assert (try s.send(mut g, mut t, q, client)).is_err()
+        assert t.backend.input.is_empty() && t.counter == 0
+        g.backend.response = move valid
+        provide { std.sys.Clock.Test } {
+            assert (try s.send(mut g, mut t, q, server)) is .Err(Error { reason: "voice UDP write failed", .. })
+            assert t.counter == 1 && s.sequence == 0 && q.audio_ready()
+            std.sys.Clock.Test.advance(std.time.nanos(SECOND))
+            assert s.send(mut g, mut t, q, client)? == .Sent
+            expect_sent(server, 0, 0, 1)?
+            assert g.backend.frames.len() == 5
+            for frame in g.backend.frames { assert frame == [0x80, 5, 6] }
+            assert s.send(mut g, mut t, q, client)? == .WaitUntil(SECOND + 2_500_000)
+            std.sys.Clock.Test.advance(std.time.nanos(10 * MS))
+            t.backend.sealed = .None
+            assert (try s.send(mut g, mut t, q, client)) is .Err(Error { reason: "voice transport encryption failed", .. })
+            assert !t.ready() && s.sequence == 1 && s.held == [0xf8, 7, 8]
+            assert voice_rtp_due_at(s.clock) == SECOND + 2_500_000
+            let empty = std.bytes.Bytes.new()
+            assert (try std.sys.Net.recv_from(server, mut empty, 128)) is .Err(std.sys.IoError { kind: .WouldBlock, .. })
+        }
+        let goodbye = std.bytes.Bytes.new()
+        http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
+        peer.write_all(goodbye, deadline)?
+    }
+}
