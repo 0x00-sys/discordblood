@@ -28,16 +28,22 @@ pub fn Bot.update_component_message_with_files_and_callback(
 priv fn upload_callback(
     b: Bot, i: Interaction, kind: u64, data: str, files: Vec<Upload>, with_response: bool,
 ) -> Reply needs { Io } fails { Error } {
+    let path = callback_path(i.id, i.token.expose(), with_response)
+    upload_interaction(b, i, .Post, path, "{\"type\":$kind,\"data\":$data}", files)?
+}
+
+priv fn upload_interaction(
+    b: Bot, i: Interaction, method: http.Method, path: str, json: str, files: Vec<Upload>,
+) -> Reply needs { Io } fails { Error } {
+    if !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
     if files.is_empty() { fail Error { reason: "an upload needs at least one file" } }
     for file in files {
         if i.attachment_size_limit > 0 && file.data.len() > i.attachment_size_limit {
             fail Error { reason: "file exceeds the interaction attachment size limit" }
         }
     }
-    let path = callback_path(i.id, i.token.expose(), with_response)
-    let json = "{\"type\":$kind,\"data\":$data}"
     let bytes = std.sys.Random.bytes(24) catch { _ => fail Error { reason: "cannot create upload boundary" } }
     let boundary = std.enc.hex_str(bytes)
     let body = http.ClientBody.Bytes { data: multipart(json, files, boundary)? }
-    request_body(b, .Post, path, "", move body, "multipart/form-data; boundary=$boundary")?
+    request_body(b, method, path, "", move body, "multipart/form-data; boundary=$boundary")?
 }

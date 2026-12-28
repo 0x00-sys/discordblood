@@ -50,9 +50,12 @@ The whole bot is in [examples/ping](examples/ping/main.blood).
 
 For a direct message, replace `ping.main` with [dm.main](examples/dm/main.blood) in the same Docker command. Keep Message Content enabled. Send `!dm` on its own in a server text channel. The bot sends you `Hello!` by DM. If delivery fails, it reports the error in the terminal.
 
+For threads, replace `ping.main` with [thread.main](examples/thread/main.blood). Keep Message Content enabled and grant **Send Messages in Threads** and **Read Message History**. Try sending several `!ping` messages at once in a public thread. The bot replies `pong` to each message in arrival order. With `ordered: true`, one worker handles each thread while other workers can answer in other threads.
+
 These bots use interactions and need no Message Content intent. In the Docker command above, add `-e DISCORD_GUILD_ID=123` before the image name, replacing `123` with your test server ID. Replace `ping.main` with one entry below. Each bot registers or updates its own command in that server and leaves it there on exit.
 
 - [commands.main](examples/commands/main.blood) shows an account's creation date with `/created user`.
+- [autocomplete.main](examples/autocomplete/main.blood) suggests colors or animals as you type in `/pet color animal`. Try `b` for the color and `c` for the animal.
 - [components.main](examples/components/main.blood) opens a private menu with `/drink`. Pick a drink or press Cancel.
 - [moderation.main](examples/moderation/main.blood) adds **Apps > Preview deletion** to the message menu. It checks Manage Messages for you and the bot. It never deletes anything.
 

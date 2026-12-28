@@ -112,6 +112,90 @@ test "incomplete guilds and foreign roles never grant partial cached permissions
     }
 }
 
+priv fn cache_hidden_guild(b: Bot) {
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{
+        "id":"1","owner_id":"2",
+        "members":[{"user":{"id":"3","bot":true},"roles":["4"]},{"user":{"id":"5","bot":true},"roles":["4"]},
+                   {"user":{"id":"2"},"roles":[]},{"user":{"id":"6"},"roles":["9"]}],
+        "roles":[{"id":"1","permissions":"3072"},{"id":"4","permissions":"2"},{"id":"9","permissions":"8"}],
+        "channels":[{"id":"7","type":0,"flags":131072,"permission_overwrites":[
+            {"id":"1","type":0,"allow":"0","deny":"1024"}
+        ]}],
+        "threads":[{"id":"8","type":11,"parent_id":"7"}]
+    }"# })
+}
+
+test "hidden channels and their threads deny the bot view and leave other members unknown" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 16 })
+    defer b.close()
+    let now = std.time.Timestamp { ns: 0 }
+    let message = permission_message()
+    let bot = Id { value: 3 }
+    cache_hidden_guild(b)
+    assert (try b.cached_channel_permissions(bot, message.channel_id, now)).is_err()
+    assert (try b.cached_message_permissions(message, now)).is_err()
+    cache_event(b, Event { shard: 0, name: "READY", json: r#"{"user":{"id":"3"}}"# })
+    cache_hidden_guild(b)
+    for channel in [Id { value: 7 }, Id { value: 8 }] {
+        message.channel_id = channel
+        message.author = .Some(User { id: bot })
+        assert b.cached_channel_permissions(bot, channel, now)? == PERMISSION_KICK_MEMBERS
+        assert b.cached_message_permissions(message, now)? == PERMISSION_KICK_MEMBERS
+        let other = Id { value: 5 }
+        message.author = .Some(User { id: other, bot: true })
+        assert (try b.cached_channel_permissions(other, channel, now)) is .Err(e) && e.reason == "channel overwrites are hidden"
+        assert (try b.cached_message_permissions(message, now)) is .Err(e) && e.reason == "channel overwrites are hidden"
+        assert b.cached_channel_permissions(Id { value: 2 }, channel, now)? == PERMISSIONS_ALL
+        assert b.cached_channel_permissions(Id { value: 6 }, channel, now)? == PERMISSIONS_ALL
+    }
+}
+
+test "only the obfuscated flag proves hidden access and a channel update restores visibility" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 16 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "READY", json: r#"{"user":{"id":"3"}}"# })
+    cache_hidden_guild(b)
+    let now = std.time.Timestamp { ns: 0 }
+    let bot = Id { value: 3 }
+    let channel = Id { value: 7 }
+    let thread = Id { value: 8 }
+    cache_event(b, Event { shard: 0, name: "CHANNEL_UPDATE", json: r#"{"id":"7","guild_id":"1","type":0,"flags":131074}"# })
+    assert b.cached_channel_permissions(bot, channel, now)? == PERMISSION_KICK_MEMBERS
+    cache_event(b, Event { shard: 0, name: "CHANNEL_UPDATE", json: r#"{"id":"7","guild_id":"1","type":0,"name":"___hidden___"}"# })
+    assert (b.cached_channel_permissions(bot, channel, now)? & PERMISSION_VIEW_CHANNEL) != 0
+    cache_event(b, Event { shard: 0, name: "THREAD_UPDATE", json: r#"{"id":"8","guild_id":"1","flags":131072}"# })
+    assert b.cached_channel_permissions(bot, thread, now)? == PERMISSION_KICK_MEMBERS
+    assert (try b.cached_channel_permissions(Id { value: 5 }, thread, now)).is_err()
+    assert (b.cached_channel_permissions(bot, channel, now)? & PERMISSION_VIEW_CHANNEL) != 0
+}
+
+test "hidden access still requires a valid membership, roles and same guild thread parent" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 16 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "READY", json: r#"{"user":{"id":"3"}}"# })
+    let now = std.time.Timestamp { ns: 0 }
+    let bot = Id { value: 3 }
+    let message = permission_message()
+    message.channel_id = Id { value: 8 }
+    for event in [
+        Event { shard: 0, name: "GUILD_ROLE_DELETE", json: r#"{"guild_id":"1","role_id":"4"}"# },
+        Event { shard: 0, name: "GUILD_ROLE_UPDATE", json: r#"{"guild_id":"1","role":{"id":"4","permissions":"bad"}}"# },
+        Event { shard: 0, name: "CHANNEL_UPDATE", json: r#"{"id":"7","guild_id":"6","type":0,"flags":131072}"# },
+        Event { shard: 0, name: "CHANNEL_UPDATE", json: r#"{"id":"7","guild_id":"1","type":4,"flags":131072}"# },
+    ] {
+        cache_hidden_guild(b)
+        cache_event(b, event)
+        assert (try b.cached_channel_permissions(bot, message.channel_id, now)).is_err()
+        assert (try b.cached_message_permissions(message, now)).is_err()
+    }
+    cache_hidden_guild(b)
+    cache_event(b, Event { shard: 0, name: "GUILD_MEMBER_REMOVE", json: r#"{"guild_id":"1","user":{"id":"3"}}"# })
+    assert (try b.cached_channel_permissions(bot, message.channel_id, now)).is_err()
+    assert b.cached_message_permissions(message, now)? == PERMISSION_KICK_MEMBERS
+    message.guild_id = .Some(Id { value: 6 })
+    assert (try b.cached_message_permissions(message, now)).is_err()
+}
+
 test "concurrent guild replacements cannot mix cached roles and overwrites" {
     provide { std.tasks.PoolTasks } {
         let b = Bot.new("test", Options { intents: 0, cache_limit: 8 })

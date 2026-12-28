@@ -58,7 +58,7 @@ priv fn presence_fits(b: Bot, json: str, count: u64) -> bool {
     if json.len() > 4096 { return false }
     let last = if b.selected is .Ok(ids) && !ids.is_empty() { ids[ids.len() - 1] } else { count - 1 }
     let s = Session.new(last, count, b.options.intents)
-    identify_frame(s, b.token, b.options.compress, json).len() <= 4096
+    identify_frame(s, b.token, b.options.compress, b.options.large_threshold, json).len() <= 4096
 }
 
 priv struct PresenceWindow {
@@ -67,24 +67,35 @@ priv struct PresenceWindow {
     oldest: u64 = 0,
 }
 
+priv struct PresenceFrame { version: u64, frame: str }
+
+priv fn Bot.current_presence(b: Bot) -> (u64, str) {
+    b.presence.with { mut current => (b.presence_version.load(.Relaxed), current.json.clone()) }
+}
+
 priv fn Bot.presence_snapshot(b: Bot, mut w: PresenceWindow) -> str {
-    let (version, json) = b.presence.with { mut current => (b.presence_version.load(.Relaxed), current.json.clone()) }
+    let (version, json) = b.current_presence()
     w.version = version
     json
 }
 
 priv fn shard_identify(b: Bot, s: Session, mut w: PresenceWindow) -> str {
-    identify_frame(s, b.token, b.options.compress, b.presence_snapshot(mut w))
+    identify_frame(s, b.token, b.options.compress, b.options.large_threshold, b.presence_snapshot(mut w))
 }
 
-priv fn next_presence(b: Bot, mut w: PresenceWindow, now: u64) -> Option<str> {
+priv fn next_presence(b: Bot, w: PresenceWindow, now: u64) -> Option<PresenceFrame> {
     if w.version == b.presence_version.load(.Acquire) { return .None }
+    if w.sent.len() == 5 && now.saturating_sub(w.sent[w.oldest]) < 20 * SECOND { return .None }
+    let (version, json) = b.current_presence()
+    .Some(PresenceFrame { version, frame: "{\"op\":3,\"d\":$json}" })
+}
+
+priv fn presence_sent(mut w: PresenceWindow, update: PresenceFrame, now: u64) {
+    w.version = update.version
     if w.sent.len() == 5 {
-        if now.saturating_sub(w.sent[w.oldest]) < 20 * SECOND { return .None }
         w.sent[w.oldest] = now
         w.oldest = (w.oldest + 1) % 5
     } else {
         w.sent.push(now)
     }
-    .Some("{\"op\":3,\"d\":${b.presence_snapshot(mut w)}}")
 }

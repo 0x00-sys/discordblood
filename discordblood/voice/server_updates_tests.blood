@@ -1,0 +1,162 @@
+namespace discordblood
+
+priv fn server_dispatch(b: Bot, sequence: u64, json: str, shard: u64 = 1) needs { std.sys.Clock } {
+    voice_event(b, Event { shard, name: "VOICE_SERVER_UPDATE", json: json.clone(), sequence: .Some(sequence) }, 2)
+}
+
+priv fn joined_voice(b: Bot) -> Id needs { std.sys.Clock } fails { Error } {
+    let guild = voice_request().guild_id
+    start_voice_join(b)?
+    voice_state(b)
+    server_dispatch(b, 10, r#"{"guild_id":"4194304","endpoint":"a.discord.media","token":"first"}"#)
+    assert b.take_voice_credentials(guild).is_some()
+    guild
+}
+
+test "voice server rotates a token at the same endpoint once and ignores stale dispatches" {
+    provide { std.sys.Clock.Fixed } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let update = r#"{"guild_id":"4194304","endpoint":"a.discord.media","token":"second"}"#
+        server_dispatch(b, 9, update)
+        server_dispatch(b, 10, update)
+        server_dispatch(b, 50, update, 0)
+        server_dispatch(b, 50, r#"{"guild_id":"4194305","endpoint":null}"#)
+        assert begin_voice_server_change(b, guild).is_none()
+        server_dispatch(b, 12, update)
+        server_dispatch(b, 11, r#"{"guild_id":"4194304","endpoint":null}"#)
+        assert b.take_voice_credentials(guild).is_none()
+        let .Some(id) = begin_voice_server_change(b, guild) else { assert false; return }
+        let .Some(c) = finish_voice_server_change(b, guild, id) else { assert false; return }
+        assert c.guild_id == guild && c.user_id.value == 9 && c.channel_id.value == 7
+        assert c.session_id == "abc" && c.endpoint == "a.discord.media"
+        assert c.token.expose() == "second" && std.text.show(c.token) == "<REDACTED>"
+        assert finish_voice_server_change(b, guild, id).is_none()
+        server_dispatch(b, 13, update)
+        let sequence: u64 = 14
+        for json in [
+            "{", r#"{"guild_id":"4194304"}"#,
+            r#"{"guild_id":"4194304","endpoint":"bad.example","token":"other"}"#,
+            r#"{"guild_id":"4194304","endpoint":"b.discord.media","token":""}"#,
+        ] {
+            server_dispatch(b, sequence, json)
+            sequence += 1
+        }
+        assert begin_voice_server_change(b, guild).is_none()
+    }
+}
+
+test "a null voice endpoint closes the live gateway and waits for a valid replacement" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let client = http.Socket.from_fd(std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?), .None)?)?
+        let peer = http.Socket.from_fd(std.sys.Net.accept(listener)?) catch {
+            e => { client.close_before(0); fail e },
+        }
+        defer peer.close_before(deadline)
+        let nonce: [u8; 16] = [116, 104, 101, 32, 115, 97, 109, 112, 108, 101, 32, 110, 111, 110, 99, 101]
+        let ws = http.WsClient.connect("a.discord.media", "/?v=8", nonce, [], .None, http.WsClientConfig {}) catch {
+            e => { client.close_before(0); fail e },
+        }
+        let response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+        peer.write_all(response, deadline) catch { e => { client.close_before(0); fail e } }
+        let conn = http.WsConn.from_socket(move client, move ws, deadline)?
+        let g = identify_voice(move conn, guild, Id { value: 9 }, "abc", std.Redacted.new("first"), VoiceSinks.new(), 0)?
+        let gateway: Option<VoiceGateway> = .Some(move g)
+        assert b.apply_voice_server_update(guild, mut gateway).is_none() && gateway.is_some()
+        server_dispatch(b, 11, r#"{"guild_id":"4194304","endpoint":null,"token":"old"}"#)
+        assert b.apply_voice_server_update(guild, mut gateway).is_none() && gateway.is_none()
+        server_dispatch(b, 12, r#"{"guild_id":"4194304","endpoint":null}"#)
+        server_dispatch(b, 13, r#"{"guild_id":"4194304","endpoint":"bad.example","token":"invalid"}"#)
+        assert b.apply_voice_server_update(guild, mut gateway).is_none()
+        server_dispatch(b, 14, r#"{"guild_id":"4194304","endpoint":"a.discord.media","token":"fresh"}"#)
+        let result = b.apply_voice_server_update(guild, mut gateway)
+        assert b.apply_voice_server_update(guild, mut gateway).is_none()
+        if move gateway is .Some(rest) { rest.close(); assert false }
+        let .Some(c) = result else { assert false; return }
+        assert c.endpoint == "a.discord.media" && c.token.expose() == "fresh" && c.session_id == "abc"
+        while peer.read_line_str(4096, deadline)? is .Some(line) && !line.is_empty() {}
+        let rx = std.bytes.Bytes.new()
+        let opcodes: Vec<u8> = [1, 8]
+        for opcode in opcodes {
+            loop {
+                match http.ws_decode_frame(rx, 4096) {
+                    .Incomplete => assert peer.read(mut rx, 4096, deadline)? > 0,
+                    .Frame { frame, consumed } => {
+                        assert frame.masked && frame.opcode == opcode
+                        rx.consume(consumed)
+                        break
+                    },
+                    _ => { assert false; return },
+                }
+            }
+        }
+    }
+}
+
+test "voice server changes during teardown supersede the pending endpoint" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES, queue: 1 })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let update = r#"{"guild_id":"4194304","endpoint":"b.discord.media","token":"second"}"#
+        server_dispatch(b, 11, update)
+        let .Some(id) = begin_voice_server_change(b, guild) else { assert false; return }
+        server_dispatch(b, 13, r#"{"guild_id":"4194304","endpoint":null}"#)
+        server_dispatch(b, 12, update)
+        assert finish_voice_server_change(b, guild, id).is_none()
+        std.sys.Clock.Test.advance(std.time.nanos(20 * SECOND))
+        server_dispatch(b, 14, update)
+        let .Some(next) = begin_voice_server_change(b, guild) else { assert false; return }
+        server_dispatch(b, 15, r#"{"guild_id":"4194304","endpoint":"c.discord.media","token":"third"}"#)
+        assert begin_voice_server_change(b, guild).is_none()
+        let .Some(c) = finish_voice_server_change(b, guild, next) else { assert false; return }
+        assert c.endpoint == "c.discord.media" && c.token.expose() == "third"
+        b.request_voice_join(VoiceJoinRequest { guild_id: Id { value: 10 }, channel_id: Id { value: 7 } })?
+    }
+}
+
+test "voice server teardown cannot consume an update for a later join" {
+    provide { std.sys.Clock.Fixed } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES, queue: 1 })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let update = r#"{"guild_id":"4194304","endpoint":"b.discord.media","token":"second"}"#
+        server_dispatch(b, 11, update)
+        let .Some(old) = begin_voice_server_change(b, guild) else { assert false; return }
+        let _ = joined_voice(b)?
+        server_dispatch(b, 11, update)
+        let .Some(current) = begin_voice_server_change(b, guild) else { assert false; return }
+        assert finish_voice_server_change(b, guild, old).is_none()
+        assert finish_voice_server_change(b, guild, current).is_some()
+    }
+}
+
+test "voice server changes stop after leave, disconnect or a fresh login on this shard" {
+    provide { std.sys.Clock.Fixed } {
+        for end in ["leave", "disconnect", "ready"] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let guild = joined_voice(b)?
+            server_dispatch(b, 11, r#"{"guild_id":"4194304","endpoint":null}"#)
+            voice_dispatch(b, "READY", r#"{"user":{"id":"9"}}"#, 0)
+            voice_dispatch(b, "RESUMED", "{}")
+            let .Some(id) = begin_voice_server_change(b, guild) else { assert false; return }
+            if end == "leave" { b.request_voice_leave(guild)? }
+            if end == "ready" { voice_dispatch(b, "READY", r#"{"user":{"id":"9"}}"#) }
+            if end == "disconnect" {
+                voice_event(b, Event { name: "VOICE_STATE_UPDATE", shard: 1, sequence: .Some(12),
+                    json: r#"{"guild_id":"4194304","channel_id":null,"user_id":"9"}"# }, 2)
+            }
+            server_dispatch(b, 13, r#"{"guild_id":"4194304","endpoint":"b.discord.media","token":"second"}"#)
+            assert finish_voice_server_change(b, guild, id).is_none()
+            assert begin_voice_server_change(b, guild).is_none()
+        }
+    }
+}

@@ -1,0 +1,71 @@
+namespace discordblood
+
+priv fn pin_update(b: Bot, move json: str, shard: u64 = 0) {
+    cache_event(b, Event { shard, name: "CHANNEL_PINS_UPDATE", json: move json })
+}
+
+test "pin updates change only the cached channel timestamp and null clears it" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2 })
+    defer b.close()
+    let id = Id { value: 2 }
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":"3","channels":[{"id":"2","type":0,"name":"chat","last_message_id":"5","last_pin_timestamp":"2026-07-12T08:00:00Z"}]}"# })
+    let .Some(before) = b.cached_channel(id) else { assert false; return }
+    pin_update(b, r#"{"guild_id":"3","channel_id":"2","last_pin_timestamp":"2026-07-13T09:10:11.123Z","name":"ignored"}"#)
+    let .Some(after) = b.cached_channel(id) else { assert false; return }
+    assert before.last_pin_timestamp == .Some("2026-07-12T08:00:00Z")
+    assert after.last_pin_timestamp == .Some("2026-07-13T09:10:11.123Z")
+    assert after.guild_id == .Some(Id { value: 3 }) && after.name == .Some("chat") && after.last_message_id == .Some(Id { value: 5 })
+    pin_update(b, r#"{"guild_id":"3","channel_id":"2","last_pin_timestamp":null}"#)
+    assert b.cached_channel(id) is .Some(ch) && ch.last_pin_timestamp.is_none()
+    assert b.cached_guild(Id { value: 3 }).is_some()
+    remember(b, 6)
+    assert b.cached_channel(id).is_none() && b.cached_guild(Id { value: 3 }).is_some()
+}
+
+test "pin updates preserve the thread parent and an omitted timestamp clears the pin" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    let id = Id { value: 4 }
+    cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":"4","type":12,"guild_id":"3","parent_id":"2"}"# })
+    pin_update(b, r#"{"guild_id":"3","channel_id":"4","last_pin_timestamp":"2026-07-13T09:10:11+00:00"}"#)
+    assert b.cached_channel(id) is .Some(t) && t.kind == 12 && t.last_pin_timestamp == .Some("2026-07-13T09:10:11+00:00")
+    pin_update(b, r#"{"guild_id":"3","channel_id":"4"}"#)
+    assert b.cached_channel(id) is .Some(t) && t.last_pin_timestamp.is_none()
+    cache_event(b, Event { shard: 0, name: "CHANNEL_DELETE", json: r#"{"guild_id":"3","id":"2"}"# })
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.guild_sizes.is_empty() })
+}
+
+test "DM pins reject guild and other shard updates" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "CHANNEL_CREATE", json: r#"{"id":"2","type":1}"# })
+    pin_update(b, r#"{"channel_id":"2","last_pin_timestamp":"2026-07-13T09:10:11Z"}"#)
+    pin_update(b, r#"{"channel_id":"2","guild_id":"3","last_pin_timestamp":null}"#)
+    pin_update(b, r#"{"channel_id":"2","last_pin_timestamp":null}"#, 1)
+    assert b.cached_channel(Id { value: 2 }) is .Some(ch) && ch.guild_id.is_none() && ch.last_pin_timestamp == .Some("2026-07-13T09:10:11Z")
+}
+
+test "invalid or unrelated pin updates leave a full cache alone" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "CHANNEL_CREATE", json: r#"{"id":"2","type":0,"guild_id":"3","last_pin_timestamp":"2026-07-13T09:10:11Z"}"# })
+    for json in [
+        r#"{"guild_id":"3","channel_id":"9","last_pin_timestamp":"2026-07-14T09:10:11Z"}"#,
+        r#"{"guild_id":"7","channel_id":"2","last_pin_timestamp":null}"#,
+        r#"{"guild_id":"3","last_pin_timestamp":null}"#,
+        r#"{"guild_id":"3","channel_id":"2","last_pin_timestamp":false}"#,
+        r#"{"guild_id":"3","channel_id":"2","last_pin_timestamp":"invalid"}"#,
+    ] {
+        pin_update(b, json.clone())
+        assert b.cached_channel(Id { value: 2 }) is .Some(ch) && ch.last_pin_timestamp == .Some("2026-07-13T09:10:11Z")
+    }
+    assert b.cache.with({ mut c => c.entries.len() }) == 1
+}
+
+test "pin updates leave the default cache disabled" {
+    let b = Bot.new("test", Options { intents: 0 })
+    defer b.close()
+    remember_guild(b)
+    pin_update(b, r#"{"guild_id":"3","channel_id":"2","last_pin_timestamp":"2026-07-13T09:10:11Z"}"#)
+    assert b.cache.with({ mut c => c.entries.is_empty() })
+}

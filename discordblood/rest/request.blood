@@ -93,7 +93,7 @@ priv fn request_body(
     let tries: u64 = 0
     while !b.quit.is_set() {
         if !route.is_empty() && !b.wait_turn(route, user) { break }
-        let sent = try http.Client.execute(q)
+        let sent = provide { RateLimitCall(b.limits, route, user) } { try http.Call.execute(q) }
         tries += 1
         let retry = tries <= options.max_retries.to_u64()
         let oversized = false

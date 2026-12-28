@@ -5,7 +5,9 @@ test "Identify includes only the latest presence and READY does not repeat it" {
     defer b.close()
     let s = Session.new(1, 2, 513)
     let w = PresenceWindow {}
-    assert shard_identify(b, s, mut w) == s.identify(b.token, true)
+    let initial = shard_identify(b, s, mut w)
+    assert initial == s.identify(b.token, true)
+    assert !initial.contains("large_threshold")
     b.set_presence(Presence {})?
     assert get(mut s, HELLO, 0) == .Identify
     let a = Activity { kind: ACTIVITY_CUSTOM, name: "Custom Status", state: .Some("a\"b") }
@@ -16,8 +18,26 @@ test "Identify includes only the latest presence and READY does not repeat it" {
     assert frame.contains(r#""presence":{"status":"idle","activities":[{"name":"Custom Status","type":4,"state":"a\"b"}],"since":32,"afk":true}"#)
     assert frame.contains(r#""compress":true,"shard":[1,2]"#)
     let _ = get(mut s, READY, 1)
-    assert next_presence(b, mut w, 1).is_none()
+    assert next_presence(b, w, 1).is_none()
     assert w.sent.is_empty()
+}
+
+test "the large server threshold is sent on fresh logins and omitted on Resume" {
+    let b = Bot.new("test", Options { intents: 513, shards: 2, large_threshold: .Some(50) })
+    defer b.close()
+    let s = Session.new(1, 2, 513)
+    let w = PresenceWindow {}
+    assert get(mut s, HELLO, 0) == .Identify
+    let frame = shard_identify(b, s, mut w)
+    assert std.json.Cursor.new(frame).field("d")?.field("large_threshold")?.as_u64()? == 50
+    let _ = get(mut s, READY, 1)
+    s.opened(2)
+    let .Send(resume) = get(mut s, HELLO, 2) else { assert false; return }
+    assert !resume.contains("large_threshold")
+    assert s.closed(4009)
+    s.opened(3)
+    assert get(mut s, HELLO, 3) == .Identify
+    assert shard_identify(b, s, mut w) == frame
 }
 
 test "an update after Identify survives READY and the next fresh login" {
@@ -30,50 +50,77 @@ test "an update after Identify survives READY and the next fresh login" {
     assert shard_identify(b, s, mut w).contains(r#""status":"idle""#)
     b.set_presence(Presence {})?
     let _ = get(mut s, READY, 1)
-    assert next_presence(b, mut w, 1) == .Some(r#"{"op":3,"d":{"status":"online","activities":[],"since":null,"afk":false}}"#)
+    let .Some(update) = next_presence(b, w, 1) else { assert false; return }
+    assert update.frame == r#"{"op":3,"d":{"status":"online","activities":[],"since":null,"afk":false}}"#
+    presence_sent(mut w, update, 1)
     assert s.closed(4009)
     s.opened(2)
     assert get(mut s, HELLO, 2) == .Identify
     let fresh = PresenceWindow {}
     assert shard_identify(b, s, mut fresh).contains(r#""presence":{"status":"online","activities":[],"since":null,"afk":false}"#)
-    assert next_presence(b, mut fresh, 3).is_none()
+    assert next_presence(b, fresh, 3).is_none()
 }
 
 test "presence waits for an update and applies it on resume" {
     let b = Bot.new("test", Options { intents: 0 })
     defer b.close()
     let w = PresenceWindow {}
-    assert next_presence(b, mut w, 0).is_none()
+    assert next_presence(b, w, 0).is_none()
     b.set_presence(Presence {})?
     let expected = r#"{"op":3,"d":{"status":"online","activities":[],"since":null,"afk":false}}"#
-    assert next_presence(b, mut w, 0) == .Some(expected.clone())
+    let .Some(first) = next_presence(b, w, 0) else { assert false; return }
+    assert first.frame == expected
+    presence_sent(mut w, first, 0)
     b.set_presence(Presence {})?
-    assert next_presence(b, mut w, 0).is_none()
+    assert next_presence(b, w, 0).is_none()
     let s = started()
     s.opened(1)
     let .Send(resume) = get(mut s, HELLO, 1) else { assert false; return }
     assert !resume.contains("presence")
     let other = PresenceWindow {}
     let _ = get(mut s, r#"{"op":0,"s":2,"t":"RESUMED","d":{}}"#, 2)
-    assert next_presence(b, mut other, 2) == .Some(expected)
+    let .Some(update) = next_presence(b, other, 2) else { assert false; return }
+    assert update.frame == expected
+    presence_sent(mut other, update, 2)
+    assert next_presence(b, other, 3).is_none()
 }
 
-test "presence sends only the latest activity after five updates in twenty seconds" {
+test "a failed presence write leaves the update pending and the slot free" {
+    let b = Bot.new("test", Options { intents: 0 })
+    defer b.close()
+    let w = PresenceWindow {}
+    b.set_presence(Presence { status: "idle" })?
+    let .Some(failed) = next_presence(b, w, 0) else { assert false; return }
+    let .Some(retry) = next_presence(b, w, SECOND) else { assert false; return }
+    assert retry.frame == failed.frame
+    assert w.sent.is_empty()
+    b.set_presence(Presence { status: "dnd" })?
+    presence_sent(mut w, retry, 2 * SECOND)
+    let .Some(latest) = next_presence(b, w, 2 * SECOND) else { assert false; return }
+    assert latest.frame.contains(r#""status":"dnd""#)
+}
+
+test "presence sends only the latest activity twenty seconds after the oldest write completes" {
     let b = Bot.new("test", Options { intents: 0 })
     defer b.close()
     let w = PresenceWindow {}
     for i in 0..5 {
         b.set_presence(Presence { since: .Some(i), status: "idle" })?
-        assert next_presence(b, mut w, i * SECOND).is_some()
+        let .Some(update) = next_presence(b, w, i * SECOND) else { assert false; return }
+        presence_sent(mut w, update, i * SECOND + 500 * MS)
     }
     b.set_presence(Presence { status: "dnd" })?
-    assert next_presence(b, mut w, 20 * SECOND - 1).is_none()
+    let due = 20 * SECOND + 500 * MS
+    assert next_presence(b, w, 20 * SECOND).is_none()
     let a = Activity { kind: ACTIVITY_CUSTOM, name: "Custom Status", state: .Some("a\"b") }
     b.set_presence(Presence { activities: [a], status: "idle", since: .Some(32), afk: true })?
-    assert next_presence(b, mut w, 20 * SECOND) == .Some(r#"{"op":3,"d":{"status":"idle","activities":[{"name":"Custom Status","type":4,"state":"a\"b"}],"since":32,"afk":true}}"#)
+    assert next_presence(b, w, due - 1).is_none()
+    let .Some(latest) = next_presence(b, w, due) else { assert false; return }
+    assert latest.frame == r#"{"op":3,"d":{"status":"idle","activities":[{"name":"Custom Status","type":4,"state":"a\"b"}],"since":32,"afk":true}}"#
+    presence_sent(mut w, latest, due)
     b.set_presence(Presence {})?
-    assert next_presence(b, mut w, 21 * SECOND - 1).is_none()
-    assert next_presence(b, mut w, 21 * SECOND).is_some()
+    assert next_presence(b, w, due + SECOND - 1).is_none()
+    assert next_presence(b, w, due + SECOND).is_some()
 }
 
 test "invalid presence never replaces a pending update" {
@@ -92,16 +139,18 @@ test "invalid presence never replaces a pending update" {
 test "the full Identify must fit even when discovery adds digits to the shard count" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on_get("/api/v10/gateway/bot", 200, r#"{"url":"invalid","shards":10}"#)
-        let b = Bot.new("test", Options { intents: 0, workers: 1 })
+        let b = Bot.new("test", Options { intents: 0, workers: 1, large_threshold: .Some(250) })
         defer b.close()
         let w = PresenceWindow {}
         let s = Session.new(0, 1, 0)
         b.set_presence(Presence { activities: [Activity { name: "x" }] })?
         let name = std.text.repeat("x", 4097 - shard_identify(b, s, mut w).len())
         b.set_presence(Presence { activities: [Activity { name: name.clone() }] })?
-        assert shard_identify(b, s, mut w).len() == 4096
+        let frame = shard_identify(b, s, mut w)
+        assert frame.len() == 4096
+        assert std.json.Cursor.new(frame).field("d")?.field("large_threshold")?.as_u64()? == 250
         assert (try b.set_presence(Presence { activities: [Activity { name: "${name}x" }] })).is_err()
-        assert next_presence(b, mut w, 0).is_none()
+        assert next_presence(b, w, 0).is_none()
         let .Err(e) = try b.run({ _ => () }) else { assert false; return }
         assert e.reason == "Identify with presence exceeds 4096 bytes"
     }

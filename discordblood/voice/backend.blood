@@ -1,0 +1,127 @@
+namespace discordblood
+
+/// Use a verified AEAD provider and a fresh backend per session.
+pub trait VoiceTransportBackend {
+    fn modes(b: Self) -> VoiceModes;
+    /// Initialize both directions for VOICE_AES or VOICE_XCHACHA. The borrowed key is wiped on return.
+    fn setup(mut b: Self, mode: str, key: [u8]) -> bool;
+    fn ready(b: Self, mode: str) -> bool;
+    /// Return ciphertext with its 16-byte tag, without the header or nonce.
+    fn seal(mut b: Self, nonce: [u8], header: [u8], plaintext: [u8]) -> Option<Vec<u8>>;
+    /// Authenticate the header and ciphertext before returning any plaintext.
+    fn open(mut b: Self, nonce: [u8], header: [u8], ciphertext: [u8]) -> Option<Vec<u8>>;
+    /// Release provider state even if setup failed.
+    fn close(move b: Self);
+}
+
+/// Keep this across resumes. Copying a live session would reuse its nonces.
+pub linear struct VoiceTransportSession<B: VoiceTransportBackend> {
+    priv signal: VoiceTransport,
+    priv backend: B,
+    priv ssrc: u32 = 0,
+    priv counter: u64 = 0,
+}
+
+pub fn VoiceTransportSession.new<B: ?Discard + VoiceTransportBackend>(
+    move backend: B, max_dave_version: u16 = 0) -> VoiceTransportSession<B> {
+    let signal = VoiceTransport.new(VoiceModes {}, max_dave_version)
+    VoiceTransportSession<B> { signal, backend }
+}
+
+pub fn VoiceTransportSession.close<B: ?Discard + VoiceTransportBackend>(move s: VoiceTransportSession<B>) {
+    let VoiceTransportSession { backend, .. } = s
+    backend.close()
+}
+
+priv fn voice_mode_available(mode: str, modes: VoiceModes) -> bool {
+    modes.xchacha20_poly1305 && (mode == VOICE_XCHACHA || (mode == VOICE_AES && modes.aes256_gcm))
+}
+
+priv fn voice_backend_ready<B: ?Discard + VoiceTransportBackend>(mode: str, backend: B) -> bool {
+    voice_mode_available(mode, backend.modes()) && backend.ready(mode)
+}
+
+priv fn receive_transport<B: ?Discard + VoiceTransportBackend>(
+    mut t: VoiceTransport, mut backend: B, text: str) -> VoiceTransportStep {
+    if t.phase is .Waiting { t.supported = backend.modes() }
+    let step = t.receive(text)
+    if step is .Described { .. } {
+        let .Confirmed(key) = std.mem.replace(mut t.phase, .Failed) else {
+            fail_voice_transport(mut t)
+            return .Rejoin { reason: "missing voice transport key" }
+        }
+        let bytes = std.Redacted.into_inner(move key)
+        defer std.crypto.Wipe.wipe_in_place(mut bytes)
+        if !voice_mode_available(t.mode, backend.modes()) || !backend.setup(t.mode, bytes) ||
+            !voice_backend_ready(t.mode, backend) {
+            fail_voice_transport(mut t)
+            return .Rejoin { reason: "voice transport setup failed" }
+        }
+        t.phase = .Active
+    }
+    step
+}
+
+pub fn VoiceTransportSession.receive<B: ?Discard + VoiceTransportBackend>(
+    mut s: VoiceTransportSession<B>, text: str) -> VoiceTransportStep {
+    let step = receive_transport(mut s.signal, mut s.backend, text)
+    if step is .Discover { ssrc, .. } { s.ssrc = ssrc }
+    step
+}
+
+pub fn VoiceTransportSession.discovered<B: ?Discard + VoiceTransportBackend>(
+    mut s: VoiceTransportSession<B>, address: std.sys.SocketAddr) -> VoiceTransportStep {
+    if s.signal.phase is .Discovering && !voice_mode_available(s.signal.mode, s.backend.modes()) {
+        fail_voice_transport(mut s.signal)
+        return .Rejoin { reason: "voice transport mode unavailable" }
+    }
+    s.signal.discovered(address)
+}
+
+/// Transport readiness is independent of DAVE readiness.
+pub fn VoiceTransportSession.ready<B: ?Discard + VoiceTransportBackend>(s: VoiceTransportSession<B>) -> bool {
+    s.signal.phase is .Active && s.counter <= std.u32.MAX.to_u64() && voice_backend_ready(s.signal.mode, s.backend)
+}
+
+/// Pass true only for queued media ready for transport. Keep the frame until seal succeeds.
+pub fn VoiceTransportSession.next<B: ?Discard + VoiceTransportBackend>(
+    s: VoiceTransportSession<B>, mut sender: VoiceSpeakingSender, audio_ready: bool) -> VoiceSpeakingStep {
+    if !s.ready() || sender.ssrc != s.ssrc { return .Nothing }
+    sender.next(audio_ready)
+}
+
+priv fn voice_nonce(mode: str, counter: u32) -> std.bytes.Bytes {
+    let nonce = std.bytes.Bytes.zeroed(if mode == VOICE_AES { 12 } else { 24 })
+    nonce.put_u32_be(0, counter)
+    nonce
+}
+
+/// Borrows the queued media after any DAVE transform. A failed seal requires a fresh session.
+pub fn VoiceTransportSession.seal<B: ?Discard + VoiceTransportBackend>(
+    mut s: VoiceTransportSession<B>, sequence: u16, timestamp: u32, media: [u8]) -> Option<Vec<u8>> {
+    if !s.ready() || media.is_empty() { return .None }
+    let packet = std.bytes.Bytes.with_capacity(12 + media.len() + RTP_TAG_BYTES + 4)
+    packet.push_u16_be(0x8078)
+    packet.push_u16_be(sequence)
+    packet.push_u32_be(timestamp)
+    packet.push_u32_be(s.ssrc)
+    let nonce = voice_nonce(s.signal.mode, s.counter.to_u32())
+    s.counter += 1
+    if s.backend.seal(nonce, packet, media) is .Some(ciphertext) && ciphertext.len() == media.len() + RTP_TAG_BYTES {
+        packet.push_bytes(ciphertext)
+        packet.push_bytes(nonce.view_of()[..4])
+        return .Some(std.bytes.Bytes.into_vec(move packet))
+    }
+    fail_voice_transport(mut s.signal)
+    .None
+}
+
+/// Returns authenticated media with RTP extensions and padding removed. DAVE may still apply.
+pub fn VoiceTransportSession.open<B: ?Discard + VoiceTransportBackend>(
+    mut s: VoiceTransportSession<B>, packet: VoiceRtpPacket) -> Option<Vec<u8>> {
+    if !s.ready() { return .None }
+    let nonce = voice_nonce(s.signal.mode, packet.nonce_counter)
+    let .Some(plain) = s.backend.open(nonce, packet.header, packet.ciphertext) else { return .None }
+    let .Some(media) = packet.payload(plain) else { return .None }
+    .Some(media.to_vec())
+}
