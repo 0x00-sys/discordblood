@@ -64,10 +64,10 @@ pub fn Limits.finish(mut l: Limits, route: str, now: u64, a: Answer) {
     finish_scoped(mut l, route, now, a, "")
 }
 
-priv fn finish_scoped(mut l: Limits, route: str, now: u64, a: Answer, user: str) {
+priv fn finish_scoped(mut l: Limits, route: str, now: u64, a: Answer, user: str, reading: bool = false) {
     let resource = l.buckets.lookup(route) ?? Bucket {}
     let b = if user.is_empty() { resource } else { l.user_routes.lookup("$user$route") ?? Bucket {} }
-    b.busy = false
+    b.busy = reading
     b.used_at = now
     if a.remaining is .Some(n) { b.remaining = n }
     if a.reset_after is .Some(ns) { b.reset_at = now.saturating_add(ns) }
@@ -87,7 +87,7 @@ priv fn finish_scoped(mut l: Limits, route: str, now: u64, a: Answer, user: str)
     else {
         resource.used_at = now
         l.buckets.insert(route.clone(), resource)
-        if b.reset_at > now || b.retry_at > now { l.user_routes.insert("$user$route", b) }
+        if b.busy || b.reset_at > now || b.retry_at > now { l.user_routes.insert("$user$route", b) }
         else { let _ = l.user_routes.remove("$user$route") }
     }
 }
