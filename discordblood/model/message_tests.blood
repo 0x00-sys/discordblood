@@ -5,9 +5,68 @@ test "messages keep unknown types and components alongside partial member data" 
     assert message.kind == 999 && message.content.is_empty()
     assert message.components == r#"[{"type":99,"future":true}]"#
     assert message.author_name() == "Ali" && message.attachments[0].width.is_none()
-    message.member = .None
+    let member = message.member.take().get()?
+    assert member.guild_id.is_none() && member.user is .Some(user) && user.username == "alice"
     assert message.author_name() == "alice"
     assert (try std.json.decode<Message>(r#"{"id":"1"}"#)).is_err()
+}
+
+test "message events link partial members to the author and server" {
+    let event = Event { shard: 0, name: "MESSAGE_CREATE",
+        json: r#"{"id":1,"channel_id":2,"member":{"roles":["5"]},"author":{"id":"3","global_name":"Alice"},"guild_id":"4"}"# }
+    let created = event.message_create()?.get()?
+    let member = created.member.take().get()?
+    assert member.guild_id == .Some(Id { value: 4 }) && member.roles[0].value == 5
+    assert member.display_name() == "Alice" && member.user is .Some(user) && user.id.value == 3
+    assert created.author is .Some(author) && author.id.value == 3
+    event.name = "MESSAGE_UPDATE"
+    let updated = event.message_update()?.get()?
+    let edited = updated.member.take().get()?
+    assert edited.guild_id == .Some(Id { value: 4 }) && edited.display_name() == "Alice"
+}
+
+test "partial updates link cached members when the author arrives later" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    let id = Id { value: 1 }
+    let event = Event { shard: 0, name: "MESSAGE_UPDATE",
+        json: r#"{"id":1,"channel_id":2,"guild_id":4,"member":{"nick":"Ali"}}"# }
+    cache_event(b, event)
+    let before = b.cached_message(id).get()?.member.get()?
+    event.json = r#"{"id":1,"channel_id":2,"author":{"id":3}}"#
+    assert event.message_update()?.get()?.member.is_none()
+    cache_event(b, event)
+    let after = b.cached_message(id).get()?.member.get()?
+    assert before.user.is_none() && before.guild_id == .Some(Id { value: 4 })
+    assert after.user is .Some(user) && user.id.value == 3
+    assert after.nick == .Some("Ali") && after.guild_id == before.guild_id
+}
+
+test "REST messages fill only missing member fields" {
+    let reply = Reply { status: 200, body: r#"[
+        {"id":1,"channel_id":2,"guild_id":4,"author":{"id":3},"member":{"user":{"id":5}}},
+        {"id":6,"channel_id":2,"guild_id":4,"author":{"id":7},"member":{"guild_id":8}},
+        {"id":9,"channel_id":2,"author":{"id":10},"member":null}
+    ]"# }
+    let messages = reply.decode<Vec<Message>>()?
+    let .Some(first) = messages[0].member else { assert false; return }
+    assert first.guild_id == .Some(Id { value: 4 }) && first.user is .Some(user) && user.id.value == 5
+    let .Some(second) = messages[1].member else { assert false; return }
+    assert second.guild_id == .Some(Id { value: 8 }) && second.user is .Some(author) && author.id.value == 7
+    assert messages[2].member.is_none()
+}
+
+test "linked messages keep raw components and nonce digits through encoding" {
+    let message = std.json.decode<Message>(r#"{
+        "id":1,"channel_id":2,"type":999,"author":{"id":3},"member":{},
+        "nonce":1234567890123456789012345,"components":[{"type":99, "future":true}],
+        "embeds":[{"title":"hello"}],"message_reference":{"message_id":7}
+    }"#)?
+    let decoded = std.json.decode<Message>(std.json.encode(message))?
+    assert decoded.kind == 999 && decoded.member is .Some(member) && member.user.is_some()
+    assert decoded.nonce is .Some(.Text(text)) && text == "1234567890123456789012345"
+    assert decoded.components == r#"[{"type":99, "future":true}]"# && decoded.embeds[0].title == "hello"
+    assert decoded.message_reference is .Some(reference) && reference.message_id == .Some(Id { value: 7 })
 }
 
 test "message nonces keep integer digits and serialize as strings" {

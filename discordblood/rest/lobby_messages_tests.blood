@@ -1,0 +1,89 @@
+namespace discordblood
+
+test "send a lobby message as a user and read the author's lobby name" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/lobbies/17/messages", 201,
+            r#"{"id":"21","type":0,"content":"hello","lobby_id":"17","channel_id":"17","author":{"id":"19","username":"player"},"lobby_member":{"additional_name":"Blue"},"metadata":null,"moderation_metadata":{"decision":"allow"},"flags":4096,"application_id":"18"}"#)
+        let data = LobbyMessageSend { content: "hello", metadata: .Clear, flags: .Some(4096) }
+        let message = b.send_lobby_message(Id { value: 17 }, std.Redacted.new("fake-access"), data)?
+        assert message.id.value == 21 && message.kind == 0 && message.content == "hello"
+        assert message.lobby_id.value == 17 && message.channel_id.value == 17
+        assert message.author.id.value == 19 && message.author.username == "player"
+        assert message.lobby_member is .Some(member) && member.additional_name == "Blue"
+        assert message.metadata.is_none() && message.flags == 4096 && message.application_id.value == 18
+        assert message.moderation_metadata is .Some(fields) && fields.get("decision")? == "allow"
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1 && seen[0].headers.get("authorization") == .Some("Bearer fake-access")
+        assert seen[0].body == .Json { data: r#"{"content":"hello","metadata":null,"flags":4096}"# }
+        assert b.limits.with { mut l => l.buckets.contains("Bearer POST /lobbies/:lobby/messages") }
+    }
+}
+
+test "lobby messages omit unspecified fields and preserve metadata and zero flags" {
+    assert std.json.encode(LobbyMessageSend { content: "hi" }) == r#"{"content":"hi"}"#
+    let fields: Map<str, str> = Map.new()
+    fields.insert("team", "blue")
+    let data = LobbyMessageSend { content: "hi", metadata: .Set(fields), flags: .Some(0) }
+    assert std.json.encode(data) == r#"{"content":"hi","metadata":{"team":"blue"},"flags":0}"#
+}
+
+test "list lobby messages with the default and both limit boundaries" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let token = std.Redacted.new("fake-access")
+        let lobby = Id { value: 17 }
+        let path = "/api/v10/lobbies/17/messages"
+        http.ClientStubCtrl.on(.Get, .Target { target: path.clone() }, 200, "[]")
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?limit=1" }, 200, "[]")
+        http.ClientStubCtrl.on(.Get, .Target { target: "$path?limit=200" }, 200,
+            r#"[{"id":"22","type":99,"content":"hi","lobby_id":"17","channel_id":"17","author":{"id":"19"},"metadata":{"team":"blue"},"flags":0,"application_id":"18"}]"#)
+        assert b.lobby_messages(lobby, token)?.is_empty()
+        assert b.lobby_messages(lobby, token, 1)?.is_empty()
+        let messages = b.lobby_messages(lobby, token, 200)?
+        assert messages.len() == 1 && messages[0].id.value == 22 && messages[0].kind == 99
+        assert messages[0].metadata is .Some(fields) && fields.get("team")? == "blue"
+        assert messages[0].lobby_member.is_none() && messages[0].moderation_metadata.is_none()
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 3
+        for request in seen {
+            assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bearer fake-access")
+        }
+        let routes = b.limits.with { mut l => l.buckets.keys() }
+        assert routes.len() == 1 && routes.contains("Bearer GET /lobbies/:lobby/messages")
+    }
+}
+
+test "lobby messages reject invalid inputs before sending" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let lobby = Id { value: 17 }
+        let token = std.Redacted.new("fake-access")
+        assert (try b.send_lobby_message(lobby, token, LobbyMessageSend { content: "" })).is_err()
+        assert (try b.lobby_messages(lobby, token, 201)).is_err()
+        let bad = std.Redacted.new("Bearer fake-access")
+        let sent = try b.send_lobby_message(lobby, bad, LobbyMessageSend { content: "hi" })
+        assert sent is .Err(Error { reason: "invalid OAuth2 access token" })
+        assert (try b.lobby_messages(lobby, bad)) is .Err(Error { reason: "invalid OAuth2 access token" })
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "lobby message errors keep the status and code without the response body" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let token = std.Redacted.new("fake-access")
+        let lobby = Id { value: 17 }
+        let path = "/api/v10/lobbies/17/messages"
+        http.ClientStubCtrl.on_post(path, 403, r#"{"code":50001,"message":"fake-access"}"#)
+        http.ClientStubCtrl.on_get(path, 200, r#"[{"content":"fake-access"}]"#)
+        let denied = try b.send_lobby_message(lobby, token, LobbyMessageSend { content: "hi" })
+        assert denied is .Err(Error { reason: "Discord returned HTTP 403 (code 50001)", status: .Some(403), code: .Some(50001) })
+        let invalid = try b.lobby_messages(lobby, token)
+        assert invalid is .Err(Error { reason: "unreadable Discord response (HTTP 200)", status: .Some(200) })
+    }
+}
