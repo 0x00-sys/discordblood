@@ -46,7 +46,7 @@ One item is about one pull request. Split an item if it gets large. The order ca
 - [x] Stickers
 - [ ] Soundboard
 - [ ] Scheduled events
-- [ ] Stages
+- [x] Stages
 - [ ] Auto moderation
 - [ ] Audit log
 - [ ] Application
