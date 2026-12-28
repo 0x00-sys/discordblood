@@ -8,23 +8,23 @@ priv fn accept_voice_update(mut join: VoiceJoin, e: Event) -> bool {
 }
 
 priv fn update_voice_server(mut join: VoiceJoin, server: VoiceServerUpdate) {
-    if server.endpoint is .Some(host) {
-        if voice_gateway_url(host).is_none() || server.token.is_empty() { return }
-        if join.server is .Some(old) && old.endpoint == host && old.token.expose() == server.token { return }
-        join.server = .Some(VoiceServer { endpoint: host.clone(), token: std.Redacted.new(server.token.clone()) })
+    if server.endpoint.is_some() {
+        let .Some(fresh) = valid_voice_server(server) else { return }
+        if join.issued is .Some(old) && old.token.expose() == server.token && (join.moving || old.endpoint == fresh.endpoint) { return }
+        join.server = .Some(move fresh)
     } else {
-        if join.server.is_none() { return }
         join.server = .None
     }
-    if !(join.phase is .Closing) { join.phase = .ServerChanged }
+    if join.change is .Idle { join.change = .Ready }
 }
 
-priv fn begin_voice_server_change(b: Bot, guild: Id) -> Option<u64> {
+priv fn begin_voice_server_change(b: Bot, guild: Id, moves_only: bool = false) -> Option<u64> {
     b.requests.with { mut q =>
         let generation: Option<u64> = .None
         let _ = q.joins.modify(guild) { mut join =>
-            if !(join.phase is .ServerChanged) { return }
-            join.phase = .Closing
+            if !(join.change is .Ready) { return }
+            if join.server.is_some() && (join.state.is_none() || (moves_only && !join.moving)) { return }
+            join.change = .Closing
             generation = .Some(join.generation)
         }
         generation
@@ -33,18 +33,24 @@ priv fn begin_voice_server_change(b: Bot, guild: Id) -> Option<u64> {
 
 priv fn finish_voice_server_change(b: Bot, guild: Id, generation: u64) -> Option<VoiceCredentials> {
     b.requests.with { mut q =>
-        let .Some(join) = q.joins.get_view(guild) else { return .None }
-        if join.generation != generation || !(join.phase is .Closing) { return .None }
-        let result = voice_credentials(join)
-        let _ = q.joins.modify(guild) { mut item => item.phase = .Active }
+        let result: Option<VoiceCredentials> = .None
+        let _ = q.joins.modify(guild) { mut join =>
+            if join.generation != generation || !(join.change is .Closing) { return }
+            join.change = .Idle
+            result = voice_credentials(mut join)
+        }
         result
     }
 }
 
-/// Call on each voice server update with the guild's gateway. If closed, wait for credentials before connecting again.
+/// Apply a standalone server change. For channel changes use apply_voice_move instead.
 pub fn Bot.apply_voice_server_update(b: Bot, guild: Id, mut gateway: Option<VoiceGateway>) -> Option<VoiceCredentials> needs { Io } {
+    apply_voice_change(b, guild, mut gateway, false)
+}
+
+priv fn apply_voice_change(b: Bot, guild: Id, mut gateway: Option<VoiceGateway>, moves_only: bool) -> Option<VoiceCredentials> needs { Io } {
     if gateway is .Some(g) && g.recovery.guild != guild { return .None }
-    let .Some(generation) = begin_voice_server_change(b, guild) else { return .None }
+    let .Some(generation) = begin_voice_server_change(b, guild, moves_only) else { return .None }
     if std.mem.replace(mut gateway, .None) is .Some(old) { old.close() }
     // A replacement may arrive while the old socket closes.
     finish_voice_server_change(b, guild, generation)
