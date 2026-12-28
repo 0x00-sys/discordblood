@@ -173,7 +173,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 - [x] Accept raw and percent-encoded reaction emoji without double encoding
 - [ ] Set bot-wide allowed mentions and preserve explicit message overrides
 - [x] Keep or remove attachments on edits without uploading a file
-- [ ] Send and edit webhook messages with files
+- [x] Send and edit webhook messages with files
 - [ ] Create forum posts with files or components
 - [ ] Send and read shared client themes
 
