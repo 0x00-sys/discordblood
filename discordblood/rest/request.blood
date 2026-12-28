@@ -48,12 +48,17 @@ pub fn Bot.request(b: Bot, method: http.Method, path: str, route: str, json: str
 
 priv fn request_body(
     b: Bot, method: http.Method, path: str, route: str, move payload: http.ClientBody, content_type: str,
+    bearer: Option<std.Redacted<str>> = .None,
 ) -> Reply needs { Io } fails { Error } {
     if !b.options.allow_any_server && !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
     if !valid_rest_path(path) { fail Error { reason: "invalid Discord API path" } }
     let q = http.ClientRequest.new(method, "${b.options.api}$path")
     q = q.with_header("User-Agent", "DiscordBot (discordblood, 0.0.1)") catch { _ => fail Error { reason: "invalid user agent" } }
-    if !route.is_empty() {
+    if bearer is .Some(token) {
+        q = q.with_header("Authorization", "Bearer ${token.expose()}") catch { _ =>
+            fail Error { reason: "invalid OAuth2 access token" }
+        }
+    } else if !route.is_empty() {
         q = q.with_header("Authorization", "Bot ${b.token.expose()}") catch { _ =>
             fail Error { reason: "the token has characters that no token has" }
         }
