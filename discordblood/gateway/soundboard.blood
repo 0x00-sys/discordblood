@@ -1,0 +1,41 @@
+namespace discordblood
+
+@derive(std.Json)
+pub struct SoundboardSoundsRequest {
+    pub guild_ids: Vec<Id>,
+}
+
+priv fn soundboard_frame(r: SoundboardSoundsRequest) -> str {
+    "{\"op\":31,\"d\":${std.json.encode(r)}}"
+}
+
+/// The list must fit one 4096-byte request. Queue all shard requests together and match replies by guild ID.
+pub fn Bot.request_soundboard_sounds(b: Bot, r: SoundboardSoundsRequest) fails { Error } {
+    if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
+    if r.guild_ids.is_empty() { fail Error { reason: "expected at least one guild" } }
+    // Even a single digit needs two quotes and a separator.
+    if r.guild_ids.len() > 4096 / 4 { fail Error { reason: "soundboard request exceeds 4096 bytes" } }
+    let frame = soundboard_frame(r)
+    if frame.len() > 4096 { fail Error { reason: "soundboard request exceeds 4096 bytes" } }
+    let groups: Map<u64, SoundboardSoundsRequest> = Map.new()
+    for guild in r.guild_ids {
+        if guild.value == 0 { fail Error { reason: "expected a guild" } }
+        check_request_shard(b, guild)?
+        // Before automatic shard discovery, only equal high bits guarantee the same shard.
+        let key = guild.value >> 22
+        if b.options.shards != 0 { key = key % b.options.shards }
+        let found = groups.modify(key) { mut group => group.guild_ids.push(guild) }
+        if !found { groups.insert(key, SoundboardSoundsRequest { guild_ids: [guild] }) }
+    }
+    let queries: Vec<GatewayQuery> = []
+    groups.for_each { _, group =>
+        let payload = if groups.len() == 1 { frame.clone() } else { soundboard_frame(group) }
+        queries.push(GatewayQuery { guild: group.guild_ids[0], kind: .SoundboardSounds, frame: move payload })
+    }
+    let accepted = b.requests.with { mut q =>
+        if q.pending.len() + queries.len() > b.options.queue { return false }
+        for item in queries { q.pending.push(item.clone()) }
+        true
+    }
+    if !accepted { fail Error { reason: "soundboard request queue full" } }
+}

@@ -1,0 +1,51 @@
+namespace discordblood
+
+priv fn accept_voice_update(mut join: VoiceJoin, e: Event) -> bool {
+    if !join.sent { return false }
+    if join.sequence is .Some(last) && (e.sequence ?? 0) <= last { return false }
+    join.sequence = e.sequence
+    true
+}
+
+priv fn update_voice_server(mut join: VoiceJoin, server: VoiceServerUpdate) {
+    if server.endpoint is .Some(host) {
+        if voice_gateway_url(host).is_none() || server.token.is_empty() { return }
+        if join.server is .Some(old) && old.endpoint == host && old.token.expose() == server.token { return }
+        join.server = .Some(VoiceServer { endpoint: host.clone(), token: std.Redacted.new(server.token.clone()) })
+    } else {
+        if join.server.is_none() { return }
+        join.server = .None
+    }
+    if !(join.phase is .Closing) { join.phase = .ServerChanged }
+}
+
+priv fn begin_voice_server_change(b: Bot, guild: Id) -> Option<u64> {
+    b.requests.with { mut q =>
+        let generation: Option<u64> = .None
+        let _ = q.joins.modify(guild) { mut join =>
+            if !(join.phase is .ServerChanged) { return }
+            join.phase = .Closing
+            generation = .Some(join.generation)
+        }
+        generation
+    }
+}
+
+priv fn finish_voice_server_change(b: Bot, guild: Id, generation: u64) -> Option<VoiceCredentials> {
+    b.requests.with { mut q =>
+        let .Some(join) = q.joins.get_view(guild) else { return .None }
+        if join.generation != generation || !(join.phase is .Closing) { return .None }
+        let result = voice_credentials(join)
+        let _ = q.joins.modify(guild) { mut item => item.phase = .Active }
+        result
+    }
+}
+
+/// Call on each voice server update with the guild's gateway. If closed, wait for credentials before connecting again.
+pub fn Bot.apply_voice_server_update(b: Bot, guild: Id, mut gateway: Option<VoiceGateway>) -> Option<VoiceCredentials> needs { Io } {
+    if gateway is .Some(g) && g.recovery.guild != guild { return .None }
+    let .Some(generation) = begin_voice_server_change(b, guild) else { return .None }
+    if std.mem.replace(mut gateway, .None) is .Some(old) { old.close() }
+    // A replacement may arrive while the old socket closes.
+    finish_voice_server_change(b, guild, generation)
+}

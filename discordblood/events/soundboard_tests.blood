@@ -1,0 +1,40 @@
+namespace discordblood
+
+test "soundboard replies decode guild sounds and retain unknown fields in the raw dispatch" {
+    let payload = r#"{"guild_id":"8","soundboard_sounds":[
+        {"sound_id":"9007199254740993","name":"Horn","volume":0.5,"available":false,"guild_id":"8",
+         "emoji_id":"123","emoji_name":null,"user":{"id":"7","future":true},"extra":[1,2]},
+        {"sound_id":"2","name":"Pop","volume":0,"available":true,"emoji_id":null,"emoji_name":"\u2605"}
+    ],"future":{"flag":true}}"#
+    let s = started()
+    let frame = "{\"op\":0,\"s\":2,\"t\":\"SOUNDBOARD_SOUNDS\",\"d\":$payload}"
+    let .Dispatch { name, json } = get(mut s, frame, 2) else { assert false; return }
+    let e = Event { shard: s.shard, name, json }
+    let .Some(reply) = e.soundboard_sounds()? else { assert false; return }
+    assert reply.guild_id.value == 8 && reply.soundboard_sounds.len() == 2 && e.json == payload
+    let horn = reply.soundboard_sounds[0]
+    assert horn.sound_id.value == 9007199254740993 && horn.name == "Horn" && horn.volume == 0.5 && !horn.available
+    assert horn.guild_id == .Some(reply.guild_id) && horn.emoji_id == .Some(Id { value: 123 }) && horn.emoji_name.is_none()
+    assert horn.user is .Some(user) && user.id.value == 7
+    let pop = reply.soundboard_sounds[1]
+    assert pop.available && pop.volume == 0.0 && pop.user.is_none()
+    assert pop.emoji_id.is_none() && pop.emoji_name == .Some("\u{2605}")
+}
+
+test "soundboard replies allow empty lists, skip other events and preserve invalid payloads" {
+    let e = Event { shard: 0, name: "GUILD_SOUNDBOARD_SOUNDS_UPDATE", json: "not JSON" }
+    assert e.soundboard_sounds()?.is_none()
+    e.name = "SOUNDBOARD_SOUNDS"
+    e.json = r#"{"guild_id":"8","soundboard_sounds":[]}"#
+    assert e.soundboard_sounds()? is .Some(reply) && reply.soundboard_sounds.is_empty()
+    for json in [
+        r#"{"soundboard_sounds":[]}"#,
+        r#"{"guild_id":"8"}"#,
+        r#"{"guild_id":"8","soundboard_sounds":[{}]}"#,
+        r#"{"guild_id":"8","soundboard_sounds":[{"sound_id":"bad","name":"Pop","volume":1,"available":true}]}"#,
+    ] {
+        e.json = json.clone()
+        assert (try e.soundboard_sounds()) is .Err(Error { reason: "unreadable event payload" })
+        assert e.json == json
+    }
+}
