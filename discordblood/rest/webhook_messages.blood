@@ -23,14 +23,16 @@ priv struct WebhookPost {
     @std.Json(omit_empty) applied_tags: Vec<Id>,
     @std.Json(omit_empty) username: Option<str>,
     @std.Json(omit_empty) avatar_url: Option<str>,
+    @std.Json(omit_empty) attachments: Vec<AttachmentRequest>,
 }
 
-priv fn webhook_post(data: MessageSend, options: WebhookExecuteOptions) -> str fails { Error } {
+priv fn webhook_post(data: MessageSend, options: WebhookExecuteOptions, move attachments: Vec<AttachmentRequest>) -> str fails { Error } {
     if data.nonce.is_some() || data.enforce_nonce || !data.sticker_ids.is_empty() || data.message_reference.is_some() {
         fail Error { reason: "webhook messages cannot use nonces, stickers or message references" }
     }
-    if data.content.is_empty() && data.embeds.is_empty() && data.components.is_empty() && data.components_v2.is_empty() && data.poll.is_none() {
-        fail Error { reason: "a webhook message needs content, an embed, a component or a poll" }
+    if attachments.is_empty() && data.content.is_empty() && data.embeds.is_empty() &&
+        data.components.is_empty() && data.components_v2.is_empty() && data.poll.is_none() {
+        fail Error { reason: "a webhook message needs content, a file, an embed, a component or a poll" }
     }
     if data.content.char_count() > 2000 { fail Error { reason: "webhook content exceeds 2000 characters" } }
     if data.flags is .Some(flags) && (flags & MESSAGE_SEND_FLAGS) != flags { fail Error { reason: "invalid webhook message flags" } }
@@ -47,7 +49,7 @@ priv fn webhook_post(data: MessageSend, options: WebhookExecuteOptions) -> str f
         content: data.content.clone(), embeds: data.embeds.clone(), tts: data.tts, flags: v2_flags(data.flags, !data.components_v2.is_empty()),
         components: message_components(data.components, data.components_v2), poll: data.poll.clone(), allowed_mentions: data.allowed_mentions.clone(),
         thread_name: options.thread_name.clone(), applied_tags: options.applied_tags.clone(),
-        username: options.username.clone(), avatar_url: options.avatar_url.clone(),
+        username: options.username.clone(), avatar_url: options.avatar_url.clone(), attachments,
     })
 }
 
@@ -55,16 +57,22 @@ priv fn webhook_thread_query(thread_id: Option<Id>) -> str {
     if thread_id is .Some(id) { "?thread_id=$id" } else { "" }
 }
 
-/// Set wait to receive the created message. Otherwise Discord may return success without saving it.
-pub fn Bot.execute_webhook(b: Bot, webhook: Id, token: std.Redacted<str>, data: MessageSend,
-    options: WebhookExecuteOptions = WebhookExecuteOptions {}) -> Option<Message> needs { Io } fails { Error } {
+priv fn webhook_execute_path(b: Bot, webhook: Id, token: std.Redacted<str>, data: MessageSend,
+    options: WebhookExecuteOptions) -> str fails { Error } {
     let path = webhook_token_path(b, webhook, token)?
     let query = webhook_thread_query(options.thread_id)
     if options.wait { query.push(if query.is_empty() { "?wait=true" } else { "&wait=true" }) }
     if !data.components.is_empty() || !data.components_v2.is_empty() {
         query.push(if query.is_empty() { "?with_components=true" } else { "&with_components=true" })
     }
-    let reply = b.request(.Post, "$path$query", "", webhook_post(data, options)?)?
+    "$path$query"
+}
+
+/// Set wait to receive the created message. Otherwise Discord may return success without saving it.
+pub fn Bot.execute_webhook(b: Bot, webhook: Id, token: std.Redacted<str>, data: MessageSend,
+    options: WebhookExecuteOptions = WebhookExecuteOptions {}) -> Option<Message> needs { Io } fails { Error } {
+    let path = webhook_execute_path(b, webhook, token, data, options)?
+    let reply = b.request(.Post, path, "", webhook_post(data, options, [])?)?
     if !options.wait { return .None }
     .Some(reply.decode<Message>()?)
 }
@@ -80,8 +88,8 @@ pub fn Bot.webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, messag
     b.request(.Get, path, "", "")?.decode<Message>()?
 }
 
-pub fn Bot.edit_webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id, edit: MessageEdit,
-    thread_id: Option<Id> = .None) -> Message needs { Io } fails { Error } {
+priv fn webhook_edit_path(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id, edit: MessageEdit,
+    thread_id: Option<Id>) -> str fails { Error } {
     let path = webhook_message_path(b, webhook, token, message, thread_id)?
     if edit.content is .Some(text) && text.char_count() > 2000 { fail Error { reason: "webhook content exceeds 2000 characters" } }
     if edit.flags is .Some(flags) && (flags & MESSAGE_EDIT_FLAGS) != flags {
@@ -90,6 +98,12 @@ pub fn Bot.edit_webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, m
     if edit.components.is_some() || edit.components_v2.is_some() {
         path.push(if thread_id.is_some() { "&with_components=true" } else { "?with_components=true" })
     }
+    path
+}
+
+pub fn Bot.edit_webhook_message(b: Bot, webhook: Id, token: std.Redacted<str>, message: Id, edit: MessageEdit,
+    thread_id: Option<Id> = .None) -> Message needs { Io } fails { Error } {
+    let path = webhook_edit_path(b, webhook, token, message, edit, thread_id)?
     b.request(.Patch, path, "", response_edit(edit)?)?.decode<Message>()?
 }
 

@@ -102,6 +102,64 @@ test "invite creation sends an empty object for defaults and preserves explicit 
     }
 }
 
+test "invite creation sends options and a CSV target list as separate multipart fields" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on(.Post, .Target { target: "/api/v10/channels/20/invites" }, 200,
+            r#"{"type":0,"code":"ab","target_user":{"id":"30"}}"#)
+        let data = InviteCreate {
+            max_age: .Some(0), max_uses: .Some(2), temporary: .Some(false), unique: .Some(true),
+            target_type: .Some(INVITE_TARGET_STREAM), target_user_id: .Some(Id { value: 30 }),
+            role_ids: .Some([Id { value: 40 }, Id { value: 41 }]),
+        }
+        let csv = "user_id\r\n18446744073709551615\r\n42\r\n"
+        let invite = b.create_invite_with_csv(Id { value: 20 }, data, csv)?
+        assert invite.code == "ab" && invite.target_user is .Some(user) && user.id.value == 30
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == 1 && seen[0].headers.get("authorization") == .Some("Bot test")
+        let routes = b.limits.with { mut limits => limits.buckets.keys() }
+        assert routes.len() == 1 && routes.contains("POST /channels/20/invites")
+        let mime = seen[0].headers.get("content-type") ?? ""
+        let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
+        assert !boundary.is_empty()
+        let expected = "--$boundary\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n"
+        expected.push(r#"{"max_age":0,"max_uses":2,"temporary":false,"unique":true,"target_type":1,"target_user_id":"30","role_ids":["40","41"]}"#)
+        expected.push("\r\n--$boundary\r\nContent-Disposition: form-data; name=\"target_users_file\"; filename=\"users.csv\"\r\nContent-Type: text/csv\r\n\r\n")
+        expected.push("$csv\r\n--$boundary--\r\n")
+        assert seen[0].body is .Bytes { data: body } && std.text.from_utf8(body)? == expected
+    }
+}
+
+test "CSV invite creation rejects inline target lists and blank files before HTTP" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 20 }
+        for data in [InviteCreate { target_user_ids: .Some([]) }, InviteCreate { target_user_ids: .Some([Id { value: 42 }]) }] {
+            assert (try b.create_invite_with_csv(channel, data, "123\n")) is .Err(Error { reason: "cannot combine target_user_ids with a CSV" })
+        }
+        for csv in ["", " \r\n"] {
+            assert (try b.create_invite_with_csv(channel, InviteCreate {}, csv)) is .Err(Error { reason: "empty invite target CSV" })
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "CSV invite errors hide rejected user IDs and response text" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("secret", Options { intents: 0 })
+        defer b.close()
+        http.ClientStubCtrl.on_post("/api/v10/channels/20/invites", 400, r#"{"target_users_file":["invalid ID private"]}"#)
+        http.ClientStubCtrl.on_post("/api/v10/channels/21/invites", 200, r#"{"code":"private"}"#)
+        let failed = try b.create_invite_with_csv(Id { value: 20 }, InviteCreate {}, "private\n")
+        assert failed is .Err(Error { reason: "Discord returned HTTP 400" })
+        let malformed = try b.create_invite_with_csv(Id { value: 21 }, InviteCreate {}, "42\n")
+        assert malformed is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
+
 test "invite creation rejects invalid limits and mismatched targets before HTTP" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("test", Options { intents: 0 })
@@ -116,7 +174,10 @@ test "invite creation rejects invalid limits and mismatched targets before HTTP"
             InviteCreate { target_type: .Some(1), target_application_id: .Some(id) },
             InviteCreate { target_type: .Some(2), target_user_id: .Some(id), target_application_id: .Some(id) },
             InviteCreate { target_type: .Some(3) },
-        ] { assert (try b.create_invite(id, data)).is_err() }
+        ] {
+            assert (try b.create_invite(id, data)).is_err()
+            assert (try b.create_invite_with_csv(id, data, "42\n")).is_err()
+        }
         assert http.ClientStubCtrl.request_count() == 0
     }
 }
