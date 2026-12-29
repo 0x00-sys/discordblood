@@ -37,6 +37,17 @@ test "guild updates preserve create fields and remove roles and channels indepen
     assert b.cached_message(Id { value: 5 }).is_none() && b.cached_channel(Id { value: 2 }).is_none()
 }
 
+test "a presence in a guild update cannot evict the metadata needed for the merge" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1, cache_types: .Some([.Guild, .Presence]) })
+    defer b.close()
+    cache_event(b, Event { shard: 0, name: "GUILD_CREATE", json: r#"{"id":3,"name":"Server","owner_id":9,"member_count":5}"# })
+    cache_event(b, Event { shard: 0, name: "GUILD_UPDATE", json: r#"{"id":3,"presences":[{"user":{"id":7},"status":"online"}]}"# })
+    let guild = Id { value: 3 }
+    let g = b.cached_guild(guild).get()?
+    assert g.name == "Server" && g.owner_id == .Some(Id { value: 9 }) && g.member_count == .Some(5)
+    assert b.cached_presence(guild, Id { value: 7 }).is_none()
+}
+
 test "outages mark a guild until its replacement arrives and leaving clears all children" {
     let b = Bot.new("test", Options { intents: 0, cache_limit: 10 })
     defer b.close()

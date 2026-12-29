@@ -65,14 +65,15 @@ priv fn cache_guild(mut c: Cache, e: Event) fails { std.json.Bad } {
         if patch.remove("guild_scheduled_events").is_some() {
             forget(mut c) { key, item => key is .ScheduledEvent(_) && item.guild == .Some(guild) }
         }
-        cache_members_and_presences(mut c, e, guild, [])?
         for field in ["channels", "roles", "threads", "members", "presences", "voice_states", "emojis", "stickers"] {
             let _ = patch.remove(field)
         }
-        if tracks(c, .Guild) {
+        let merged = if tracks(c, .Guild) {
             let fields = std.json.encode(patch)
             if c.entries.get_view(.Guild(guild)) is .Some(old) { merge_fields(old.json, fields)? } else { fields }
         } else { "" }
+        cache_members_and_presences(mut c, e, guild, [])?
+        move merged
     } else {
         cache_members_and_presences(mut c, e, guild, g.members)?
         for channel in g.channels { cache_channel(mut c, e.shard, .Some(guild), channel) }
