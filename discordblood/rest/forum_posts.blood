@@ -97,7 +97,6 @@ priv fn check_forum_message(m: ForumMessage, files: Vec<Upload>) fails { Error }
         fail Error { reason: "a post needs content, embeds, stickers, components or files" }
     }
     if m.content.char_count() > 2000 { fail Error { reason: "post content exceeds 2000 characters" } }
-    if m.sticker_ids.len() > 3 { fail Error { reason: "a message can have at most 3 stickers" } }
     if m.flags is .Some(flags) && (flags & MESSAGE_SEND_FLAGS) != flags { fail Error { reason: "invalid forum message flags" } }
     check_message_send(MessageSend {
         content: m.content.clone(), embeds: m.embeds.clone(), sticker_ids: m.sticker_ids.clone(),
