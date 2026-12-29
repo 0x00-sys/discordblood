@@ -20,7 +20,6 @@ pub fn Bot.request_soundboard_sounds(b: Bot, r: SoundboardSoundsRequest) fails {
     let shards = b.presence.with { mut current => current.shards }
     let groups: Map<u64, SoundboardSoundsRequest> = Map.new()
     for guild in r.guild_ids {
-        if guild.value == 0 { fail Error { reason: "expected a guild" } }
         check_request_shard(b, guild)?
         // Before automatic shard discovery, only equal high bits guarantee the same shard.
         let key = guild.value >> 22

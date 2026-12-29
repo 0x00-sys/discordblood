@@ -24,30 +24,53 @@ test "member requests distinguish full lists, prefix queries and user lists" {
     }
 }
 
-test "member requests wait for their own shard and retry failed writes" {
-    let b = Bot.new("test", Options { intents: INTENT_GUILD_MEMBERS, queue: 3 })
+test "a zero guild leaves the member request queue unchanged for every filter" {
+    let b = Bot.new("test", Options { intents: INTENT_GUILD_MEMBERS, queue: 2 })
     defer b.close()
-    let a = MemberRequest { guild_id: Id { value: 1 << 22 }, filter: .All }
-    b.request_members(a)?
-    b.request_members(a)?
-    b.request_members(MemberRequest { guild_id: Id { value: 3 << 22 }, filter: .All })?
-    assert (try b.request_members(a)).is_err()
-    let s = Session.new(1, 2, 0)
-    let q = b.requests.with { mut queue => queue.clone() }
-    assert next_query(q, Session.new(0, 2, 0), 0).is_none()
-    for _ in 0..2 {
-        let .Some(item) = next_query(q, s, 0) else { assert false; return }
-        assert item.guild == a.guild_id
+    let guild = Id { value: 9 }
+    b.request_members(MemberRequest { guild_id: guild, filter: .All })?
+    for filter in [MemberFilter.All, .Prefix { query: "ab", limit: 1 }, .Users([Id { value: 1 }])] {
+        let r = MemberRequest { guild_id: Id { value: 0 }, filter: filter.clone() }
+        assert (try b.request_members(r)) is .Err(Error { reason: "expected a guild" })
+        b.requests.with { mut q =>
+            assert q.pending.len() == 1 && q.pending[0].guild == guild && q.sent.is_empty()
+        }
     }
-    let .Some(item) = next_query(q, s, 1) else { assert false; return }
-    query_sent(mut q, item, 1)
-    let .Some(other) = next_query(q, s, 2) else { assert false; return }
-    assert other.guild != item.guild
-    query_sent(mut q, other, 2)
-    assert next_query(q, s, 30 * SECOND).is_none()
-    assert next_query(q, s, 30 * SECOND + 1) is .Some(next) && next.guild == item.guild
-    b.stop()
-    assert (try b.request_members(a)).is_err()
+}
+
+test "member requests wait for their own shard and retry failed writes" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: INTENT_GUILD_MEMBERS, queue: 3 })
+        defer b.close()
+        let a = MemberRequest { guild_id: Id { value: 1 << 22 }, filter: .All }
+        let other = MemberRequest { guild_id: Id { value: 3 << 22 }, filter: .All }
+        b.request_members(a)?
+        b.request_members(a)?
+        b.request_members(other)?
+        assert (try b.request_members(a)) is .Err(Error { reason: "member request queue full" })
+        let s = Session.new(1, 2, INTENT_GUILD_MEMBERS)
+        assert s.receive(SLOW_HELLO, 0, 60 * SECOND, b.token) == .Identify
+        assert get(mut s, READY, 0) is .Dispatch { .. }
+        let sender = GatewaySender {}
+        let first = member_query(a, s.intents)?.frame
+        assert !send_command(mut sender, b, s, { frame => assert frame == first; false })
+        assert sender.window.sent.is_empty()
+        b.requests.with { mut q =>
+            assert q.pending.len() == 3 && q.sent.is_empty()
+            assert next_query(q, Session.new(0, 2, 0), 0).is_none()
+        }
+        std.sys.Clock.Test.advance(std.time.nanos(1))
+        assert send_command(mut sender, b, s, { frame => frame == first })
+        let second = member_query(other, s.intents)?.frame
+        assert send_command(mut sender, b, s, { frame => frame == second })
+        b.requests.with { mut q =>
+            assert q.pending.len() == 1 && q.sent.lookup(a.guild_id) == .Some(1)
+            assert next_query(q, s, 30 * SECOND).is_none()
+            assert next_query(q, s, 30 * SECOND + 1) is .Some(next) && next.frame == first
+        }
+        b.stop()
+        assert (try b.request_members(a)) is .Err(Error { reason: "the bot is stopping" })
+    }
 }
 
 test "member chunks retain the nonce, missing IDs, guild and presences" {
