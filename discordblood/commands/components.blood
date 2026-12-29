@@ -128,32 +128,6 @@ priv fn check_component_emoji(emoji: Option<ComponentEmoji>) fails { Error } {
     }
 }
 
-priv fn check_button(button: Button, mut custom: Set<str>) fails { Error } {
-    if button.kind != 2 || button.style < BUTTON_PRIMARY || button.style > BUTTON_PREMIUM {
-        fail Error { reason: "invalid button type or style" }
-    }
-    if button.style == BUTTON_PREMIUM {
-        if button.sku_id.is_none() || !button.custom_id.is_empty() || !button.url.is_empty() ||
-            !button.label.is_empty() || button.emoji.is_some() {
-            fail Error { reason: "a premium button needs a SKU without a custom ID, URL, label or emoji" }
-        }
-        return
-    }
-    if button.sku_id.is_some() { fail Error { reason: "only premium buttons accept a SKU" } }
-    if button.label.char_count() > 80 || (button.label.is_empty() && button.emoji.is_none()) {
-        fail Error { reason: "a button needs a label of up to 80 characters or an emoji" }
-    }
-    check_component_emoji(button.emoji)?
-    if button.style == BUTTON_LINK {
-        if button.url.is_empty() || button.url.char_count() > 512 || !button.custom_id.is_empty() {
-            fail Error { reason: "a link button needs a URL of up to 512 characters and no custom ID" }
-        }
-    } else {
-        if !button.url.is_empty() { fail Error { reason: "only link buttons accept a URL" } }
-        check_custom_id(mut custom, button.custom_id)?
-    }
-}
-
 priv fn check_select(menu: SelectMenu) fails { Error } {
     if !is_select(menu.kind) { fail Error { reason: "unknown select menu type" } }
     if menu.placeholder.char_count() > 150 { fail Error { reason: "a select placeholder can have at most 150 characters" } }

@@ -223,7 +223,29 @@ priv fn ComponentCheck.row(mut check: ComponentCheck, row: ActionRow) fails { Er
 
 priv fn ComponentCheck.button(mut check: ComponentCheck, button: Button) fails { Error } {
     check.add(button.kind, 2, button.id)?
-    check_button(button, mut check.custom)?
+    if button.style < BUTTON_PRIMARY || button.style > BUTTON_PREMIUM {
+        fail Error { reason: "invalid button type or style" }
+    }
+    if button.style == BUTTON_PREMIUM {
+        if button.sku_id.is_none() || !button.custom_id.is_empty() || !button.url.is_empty() ||
+            !button.label.is_empty() || button.emoji.is_some() {
+            fail Error { reason: "a premium button needs a SKU without a custom ID, URL, label or emoji" }
+        }
+        return
+    }
+    if button.sku_id.is_some() { fail Error { reason: "only premium buttons accept a SKU" } }
+    if button.label.char_count() > 80 || (button.label.is_empty() && button.emoji.is_none()) {
+        fail Error { reason: "a button needs a label of up to 80 characters or an emoji" }
+    }
+    check_component_emoji(button.emoji)?
+    if button.style == BUTTON_LINK {
+        if button.url.is_empty() || button.url.char_count() > 512 || !button.custom_id.is_empty() {
+            fail Error { reason: "a link button needs a URL of up to 512 characters and no custom ID" }
+        }
+    } else {
+        if !button.url.is_empty() { fail Error { reason: "only link buttons accept a URL" } }
+        check_custom_id(mut check.custom, button.custom_id)?
+    }
 }
 
 priv fn check_layout(items: Vec<MessageComponent>, files: Vec<Upload> = [], retained: bool = false) fails { Error } {
