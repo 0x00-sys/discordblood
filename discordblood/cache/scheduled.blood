@@ -65,15 +65,8 @@ priv fn cache_scheduled_event(mut c: Cache, mut e: Event) fails { std.json.Bad }
     cache_scheduled(mut c, e.shard, event)
 }
 
-@derive(Copy, std.Json)
-priv struct ScheduledAttendance {
-    guild_scheduled_event_id: Id,
-    guild_id: Id,
-    user_id: Id,
-}
-
 priv fn cache_attendance(mut c: Cache, e: Event) fails { std.json.Bad } {
-    let change = std.json.decode<ScheduledAttendance>(e.json)?
+    let change = std.json.decode<ScheduledEventUserChange>(e.json)?
     if change.user_id.value == 0 { return }
     let .Some(old) = c.entries.get_view(.ScheduledEvent(change.guild_scheduled_event_id)) else { return }
     if old.shard != e.shard || old.guild != .Some(change.guild_id) { return }
