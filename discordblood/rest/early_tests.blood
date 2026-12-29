@@ -80,6 +80,49 @@ test "a truncated 429 cannot replay a GET and keeps the header cooldown" {
     }
 }
 
+test "a truncated 200 keeps an exhausted route waiting until reset" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let headers = http.ClientHeaders.new()
+        headers.set("x-ratelimit-remaining", "0")?
+        headers.set("x-ratelimit-reset-after", "30")?
+        http.ClientStubCtrl.add_route(http.StubRoute {
+            method: .Some(.Get), matcher: .Any,
+            reply: .BodyErr { status: 200, headers, prefix: [123], kind: .BodyRead { detail: "private" } },
+        })
+        let start = std.sys.Clock.now()
+        let result = try b.request(.Get, "/a", "a", "")
+        assert result is .Err(Error { reason: "incomplete Discord response", status: .Some(200), retry_after: .None })
+        assert http.ClientStubCtrl.request_count() == 1 && http.ClientStubCtrl.open_body_count() == 0
+        let now = std.sys.Clock.now()
+        let .Wait(at) = b.limits.with({ mut l => l.take("a", now) }) else { assert false; return }
+        assert at >= start + 30 * SECOND && at <= now + 30 * SECOND
+        assert b.limits.with({ mut l => l.take("b", now) }) == .Go
+    }
+}
+
+test "a truncated global 429 without a delay pauses other routes without replay" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let headers = http.ClientHeaders.new()
+        headers.set("x-ratelimit-scope", "global")?
+        http.ClientStubCtrl.add_route(http.StubRoute {
+            method: .Some(.Get), matcher: .Any,
+            reply: .BodyErr { status: 429, headers, kind: .BodyRead { detail: "private" } },
+        })
+        let start = std.sys.Clock.now()
+        let result = try b.request(.Get, "/a", "a", "")
+        assert result is .Err(Error { reason: "incomplete Discord response", status: .Some(429), retry_after: .None })
+        assert http.ClientStubCtrl.request_count() == 1 && http.ClientStubCtrl.open_body_count() == 0
+        let now = std.sys.Clock.now()
+        let .Wait(at) = b.limits.with({ mut l => l.take("b", now) }) else { assert false; return }
+        assert at >= start + 5 * SECOND && at <= now + 5 * SECOND
+        assert b.limits.with({ mut l => l.take("a", at) }) == .Go
+    }
+}
+
 test "GET still retries connection failures before any headers arrive" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("test", Options { intents: 0 })
