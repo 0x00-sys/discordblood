@@ -34,13 +34,15 @@ test "message patches preserve omitted fields and previously returned snapshots"
     let id = Id { value: 1 }
     remember(b, 1)
     let .Some(before) = b.cached_message(id) else { assert false; return }
-    let edit = Event { shard: 0, name: "MESSAGE_UPDATE", json: r#"{"channel_id":"2","id":"1","content":"","pinned":false,"embeds":[],"author":null}"# }
-    cache_event(b, edit)
+    let patch = r#"{"channel_id":"2","id":"1","content":"","pinned":false,"embeds":[],"author":null}"#
+    let edit = Event { shard: 0, name: "MESSAGE_UPDATE", json: patch.clone() }
+    cache_dispatch(b, mut edit)
     let .Some(after) = b.cached_message(id) else { assert false; return }
     assert before.content == "hi" && before.pinned && before.embeds.len() == 1 && before.author.is_some()
     assert after.content.is_empty() && !after.pinned && after.embeds.is_empty() && after.author.is_none()
     assert after.guild_id == .Some(Id { value: 3 })
-    assert !edit.json.contains("guild_id")
+    assert edit.json == patch
+    assert edit.previous_message().get()?.content == before.content
     cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"3","unavailable":true}"# })
     assert b.cached_message(id).is_some()
     cache_event(b, Event { shard: 0, name: "GUILD_DELETE", json: r#"{"id":"3"}"# })
