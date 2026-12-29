@@ -146,6 +146,29 @@ test "malformed embedded memberships do not discard the guild or invent a bot" {
     assert b.cache.with({ mut c => c.entries.len() }) == 3
 }
 
+test "a presence alone inherits the matching thread member profile in one slot" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1, cache_types: .Some([.Presence]) })
+    defer b.close()
+    let guild = Id { value: 3 }
+    let user = Id { value: 7 }
+    thread_changes(b, r#"{"guild_id":3,"id":4,"member_count":1,"added_members":[
+        {"user_id":7,"join_timestamp":"a","flags":0,"member":{"user":{"id":7,"username":"Pat"}},
+         "presence":{"user":{"id":8},"status":"online"}}]}"#)
+    assert b.cache.with({ mut c => c.entries.is_empty() && c.member_users.is_empty() })
+    thread_changes(b, r#"{"guild_id":3,"id":4,"member_count":1,"added_members":[
+        {"user_id":7,"join_timestamp":"a","flags":0,"member":{"user":{"id":7,"username":"Pat"}},
+         "presence":{"user":{"id":7},"status":"online"}}]}"#)
+    assert b.cached_presence(guild, user).get()?.user.username == "Pat"
+    assert b.cached_user(user).is_none() && b.cached_member(guild, user).is_none()
+    thread_changes(b, r#"{"guild_id":3,"id":4,"member_count":2,"added_members":[
+        {"user_id":8,"join_timestamp":"b","flags":0,"member":{"user":{"id":8,"username":"Old","avatar":"a"}},
+         "presence":{"user":{"id":8,"username":"New","avatar":null},"status":"idle"}}]}"#)
+    let next = b.cached_presence(guild, Id { value: 8 }).get()?
+    assert next.user.username == "New" && next.user.avatar.is_none()
+    assert b.cached_presence(guild, user).is_none()
+    assert b.cache.with({ mut c => c.entries.len() == 1 && c.member_users.len() == 1 })
+}
+
 test "added thread members update only the matching guild presence" {
     let b = Bot.new("test", Options { intents: 0, cache_limit: 12 })
     defer b.close()
