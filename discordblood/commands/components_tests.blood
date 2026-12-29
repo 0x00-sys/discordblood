@@ -165,13 +165,22 @@ test "component limits count characters and enforce unique identifiers across ro
     }
 }
 
+test "string selects accept 25 distinct options and reject 26" {
+    let menu = SelectMenu { custom_id: "pick" }
+    for n in 1..=25 {
+        menu.options.push(SelectOption { label: "Option $n", value: "$n" })
+    }
+    check_components([ActionRow { components: .Select(menu.clone()) }])?
+    menu.options.push(SelectOption { label: "Option 26", value: "26" })
+    assert (try check_components([ActionRow { components: .Select(menu) }])).is_err()
+}
+
 test "select ranges and fields match the menu type" {
     let option = SelectOption { label: "A", value: "a" }
     let role = SelectDefault.Role { id: Id { value: 2 } }
     for bad in [
         SelectMenu { custom_id: "x", kind: 4 },
         SelectMenu { custom_id: "x" },
-        SelectMenu { custom_id: "x", options: Vec.filled(26, option.clone()) },
         SelectMenu { custom_id: "x", options: [option.clone(), option.clone()] },
         SelectMenu { custom_id: "x", options: [SelectOption { label: "", value: "a" }] },
         SelectMenu { custom_id: "x", options: [option.clone()], max_values: 2 },
