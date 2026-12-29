@@ -48,6 +48,9 @@ test "list lobby messages with the default and both limit boundaries" {
         assert messages[0].lobby_member.is_none() && messages[0].moderation_metadata.is_none()
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 3
+        assert seen[0].url == "https://discord.com$path"
+        assert seen[1].url == "https://discord.com$path?limit=1"
+        assert seen[2].url == "https://discord.com$path?limit=200"
         for request in seen {
             assert request.body.is_empty() && request.headers.get("authorization") == .Some("Bearer fake-access")
         }
