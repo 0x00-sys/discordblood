@@ -46,6 +46,7 @@ priv fn cache_thread_event(mut c: Cache, mut e: Event) fails { std.json.Bad } {
     if !deleting_parent && change.parent_id is .Clear { return }
     let id = change.id
     let guild = change.guild_id
+    if guild is .Some(server) && guild_cache_shard(c, server) is .Some(owner) && owner != e.shard { return }
     let archived = change.thread_metadata is .Some(meta) && meta.archived
     let deleting = deleting_parent || e.name == "THREAD_DELETE" || archived
     if c.entries.get_view(.Channel(id)) is .Some(old) {

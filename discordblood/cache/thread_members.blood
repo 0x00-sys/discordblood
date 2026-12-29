@@ -75,6 +75,7 @@ priv fn cache_current_thread_member(mut c: Cache, e: Event) fails { std.json.Bad
     let current = std.json.decode<GatewayThreadMember>(e.json)?
     let thread = current.id ?? return
     let guild = current.guild_id ?? return
+    if guild_cache_shard(c, guild) is .Some(owner) && owner != e.shard { return }
     let .Some(m) = thread_membership(current, thread, guild, c.bot_id) else { return }
     let parent: ThreadParent = if c.entries.get_view(.Channel(thread)) is .Some(item) {
         if item.thread_parent is .NotThread || !in_channel_scope(item, .Some(guild), e.shard) { return }
@@ -87,6 +88,7 @@ priv fn cache_thread_members(mut c: Cache, e: Event) fails { std.json.Bad } {
     let change = std.json.decode<ThreadMembersChange>(e.json)?
     let thread = change.id
     let guild = change.guild_id
+    if guild_cache_shard(c, guild) is .Some(owner) && owner != e.shard { return }
     let added: Vec<ThreadMember> = []
     for m in change.added_members {
         let .Some(member) = thread_membership(m, thread, guild, .None) else { return }
