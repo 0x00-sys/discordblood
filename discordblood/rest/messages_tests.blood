@@ -1,5 +1,29 @@
 namespace discordblood
 
+test "channel messages accept at most three stickers with or without files" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let channel = Id { value: 7 }
+        let files: Vec<Upload> = [Upload { filename: "note.txt", data: [97] }]
+        let data = MessageSend { sticker_ids: [Id { value: 1 }, Id { value: 2 }, Id { value: 3 }, Id { value: 4 }] }
+        assert (try b.create_message(channel, data)) is .Err(Error { reason: "a message can have at most 3 stickers" })
+        let upload = try b.create_message_with_files(channel, data, files)
+        assert upload is .Err(Error { reason: "a message can have at most 3 stickers" })
+        assert http.ClientStubCtrl.request_count() == 0
+
+        let _ = data.sticker_ids.pop()?
+        http.ClientStubCtrl.on_post("/api/v10/channels/7/messages", 200, r#"{"channel_id":"7","id":"8"}"#)
+        let _ = b.create_message(channel, data)?
+        let _ = b.create_message_with_files(channel, data, files)?
+        let sent = http.ClientStubCtrl.requests()
+        let stickers = r#""sticker_ids":["1","2","3"]"#
+        assert sent.len() == 2
+        assert sent[0].body is .Json { data: json } && json.contains(stickers)
+        assert sent[1].body is .Bytes { data: body } && std.text.from_utf8(body)?.contains(stickers)
+    }
+}
+
 test "edits distinguish omitted fields from clearing content, flags and embeds" {
     assert std.json.encode(MessageEdit {}) == r#"{"allowed_mentions":{"parse":[],"replied_user":false}}"#
     let edit = MessageEdit { content: .Some(""), flags: .Some(0), embeds: .Some([]) }

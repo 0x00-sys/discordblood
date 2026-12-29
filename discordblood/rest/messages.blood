@@ -67,6 +67,7 @@ priv fn check_message_send(data: MessageSend, files: Vec<Upload> = [], interacti
     if data.embeds.len() > 10 { fail Error { reason: "a message can have at most 10 embeds" } }
     if data.poll is .Some(poll) { check_poll(poll)? }
     check_components(data.components, v2)?
+    if data.sticker_ids.len() > 3 { fail Error { reason: "a message can have at most 3 stickers" } }
 }
 
 priv fn check_message_edit(data: MessageEdit, files: Vec<Upload> = [], retained: bool = true) fails { Error } {
