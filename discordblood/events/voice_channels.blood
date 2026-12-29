@@ -48,9 +48,7 @@ pub fn Event.voice_server_update(e: Event) -> Option<VoiceServerUpdateEvent> fai
 
 pub fn Event.voice_channel_effect_send(e: Event) -> Option<VoiceChannelEffectSend> fails { Error } {
     let .Some(effect) = e.decode<VoiceChannelEffectSend>("VOICE_CHANNEL_EFFECT_SEND")? else { return .None }
-    if effect.emoji is .Some(emoji) && emoji.id.is_none() && !(emoji.name is .Some(name) && !name.is_empty()) {
-        fail Error { reason: "unreadable event payload" }
-    }
+    if effect.emoji is .Some(emoji) { check_emoji_identity(emoji)? }
     if effect.sound_volume is .Some(volume) && (volume < 0.0 || volume > 1.0) {
         fail Error { reason: "unreadable event payload" }
     }

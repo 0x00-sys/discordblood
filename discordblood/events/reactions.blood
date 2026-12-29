@@ -43,7 +43,7 @@ pub struct MessageReactionRemoveEmoji {
     pub emoji: ReactionEmoji,
 }
 
-priv fn ReactionEmoji.check_identity(emoji: ReactionEmoji) fails { Error } {
+priv fn check_emoji_identity(emoji: ReactionEmoji) fails { Error } {
     if emoji.id.is_none() && !(emoji.name is .Some(name) && !name.is_empty()) {
         fail Error { reason: "unreadable event payload" }
     }
@@ -51,7 +51,7 @@ priv fn ReactionEmoji.check_identity(emoji: ReactionEmoji) fails { Error } {
 
 pub fn Event.message_reaction_add(e: Event) -> Option<MessageReactionAdd> fails { Error } {
     let .Some(add) = e.decode<MessageReactionAdd>("MESSAGE_REACTION_ADD")? else { return .None }
-    add.emoji.check_identity()?
+    check_emoji_identity(add.emoji)?
     if add.member.take() is .Some(member) {
         member.guild_id = add.guild_id
         add.member = .Some(move member)
@@ -61,7 +61,7 @@ pub fn Event.message_reaction_add(e: Event) -> Option<MessageReactionAdd> fails 
 
 pub fn Event.message_reaction_remove(e: Event) -> Option<MessageReactionRemove> fails { Error } {
     let .Some(remove) = e.decode<MessageReactionRemove>("MESSAGE_REACTION_REMOVE")? else { return .None }
-    remove.emoji.check_identity()?
+    check_emoji_identity(remove.emoji)?
     .Some(move remove)
 }
 
@@ -71,6 +71,6 @@ pub fn Event.message_reaction_remove_all(e: Event) -> Option<MessageReactionRemo
 
 pub fn Event.message_reaction_remove_emoji(e: Event) -> Option<MessageReactionRemoveEmoji> fails { Error } {
     let .Some(remove) = e.decode<MessageReactionRemoveEmoji>("MESSAGE_REACTION_REMOVE_EMOJI")? else { return .None }
-    remove.emoji.check_identity()?
+    check_emoji_identity(remove.emoji)?
     .Some(move remove)
 }
