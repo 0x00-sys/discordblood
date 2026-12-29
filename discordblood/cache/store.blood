@@ -32,6 +32,8 @@ priv struct Cache {
 priv struct GuildSize {
     records: u64 = 0,
     owners: u64 = 0,
+    thread_members: u64 = 0,
+    thread_shard: u64 = 0,
     shard: u64 = 0,
     sound_sequence: Option<u64> = .None,
 }
@@ -58,6 +60,7 @@ priv fn uncount(mut c: Cache, guild: Id, key: CacheKey) {
     let size = c.guild_sizes.lookup(guild) ?? return
     if size.records == 1 { let _ = c.guild_sizes.remove(guild); return }
     size.records -= 1
+    if key is .ThreadMember { .. } { size.thread_members -= 1 }
     if owns_guild(key) {
         size.owners -= 1
         if size.owners == 0 { size.sound_sequence = .None }
@@ -92,6 +95,10 @@ priv fn cache_put(mut c: Cache, key: CacheKey, move record: Record) {
         if record.guild is .Some(id) {
             let size = c.guild_sizes.lookup(id) ?? GuildSize {}
             size.records += 1
+            if key is .ThreadMember { .. } {
+                size.thread_members += 1
+                size.thread_shard = record.shard
+            }
             if owns_guild(key) {
                 size.owners += 1
                 size.shard = record.shard

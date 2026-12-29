@@ -4,6 +4,56 @@ priv fn thread_sync(b: Bot, move json: str) {
     cache_event(b, Event { shard: 0, name: "THREAD_LIST_SYNC", json: move json })
 }
 
+test "thread sync respects an explicit user before the bot identity is known" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2, cache_types: .Some([.ThreadMember]) })
+    defer b.close()
+    let thread = Id { value: 4 }
+    let user = Id { value: 9 }
+    thread_changes(b, r#"{"guild_id":3,"id":4,"member_count":1,"added_members":[{"user_id":9,"join_timestamp":"a","flags":1}]}"#)
+    let json = r#"{"guild_id":3,"threads":[{"id":4,"type":11}],"members":[{"id":4,"user_id":9,"join_timestamp":"b","flags":2}]}"#
+    cache_event(b, Event { shard: 1, name: "THREAD_LIST_SYNC", json: json.clone() })
+    assert b.cached_thread_member(thread, user).get()?.flags == 1
+    thread_sync(b, move json)
+    assert b.cached_thread_member(thread, user).get()?.flags == 2
+}
+
+test "another shard cannot sync threads or surviving memberships in the same guild" {
+    for limit in 1..=2 {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: limit, cache_types: .Some([.Thread, .ThreadMember]) })
+        defer b.close()
+        thread_ready(b)
+        let thread = Id { value: 4 }
+        let bot = Id { value: 9 }
+        thread_sync(b, r#"{"guild_id":3,"threads":[{"id":4,"type":11,"parent_id":2,"name":"old"}],
+            "members":[{"id":4,"join_timestamp":"a","flags":1}]}"#)
+        for json in [
+            r#"{"guild_id":3,"threads":[],"members":[]}"#,
+            r#"{"guild_id":3,"channel_ids":[2],"threads":[],"members":[]}"#,
+            r#"{"guild_id":3,"threads":[{"id":4,"type":11,"parent_id":2}]}"#,
+            r#"{"guild_id":3,"threads":[{"id":4,"type":11,"parent_id":2,"name":"new"}],
+                "members":[{"id":4,"join_timestamp":"b","flags":2}]}"#,
+        ] {
+            cache_event(b, Event { shard: 1, name: "THREAD_LIST_SYNC", json: json.clone() })
+            assert b.cached_thread_member(thread, bot).get()?.flags == 1
+            if limit == 1 { assert b.cached_channel(thread).is_none() }
+            else { assert b.cached_channel(thread).get()?.name == .Some("old") }
+        }
+        thread_sync(b, r#"{"guild_id":3,"channel_ids":[2],"threads":[],"members":[]}"#)
+        assert b.cache.with({ mut c => c.entries.is_empty() })
+    }
+}
+
+test "a populated sync for a new thread must match the cached guild shard" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
+    defer b.close()
+    remember_guild(b)
+    let json = r#"{"guild_id":3,"threads":[{"id":5,"type":11,"parent_id":2}]}"#
+    cache_event(b, Event { shard: 1, name: "THREAD_LIST_SYNC", json: json.clone() })
+    assert b.cached_guild(Id { value: 3 }).is_some()
+    thread_sync(b, move json)
+    assert b.cached_channel(Id { value: 5 }).is_some()
+}
+
 test "thread sync replaces only named parents including one with no active threads" {
     let b = Bot.new("test", Options { intents: 0, cache_limit: 12 })
     defer b.close()
