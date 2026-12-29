@@ -1,5 +1,3 @@
-// A hostile Discord on 127.0.0.1:18090. Each shard gets EVENTS numbered events, and on the way there its connection is
-// dropped, its heartbeats go unanswered, and it is told to reconnect. It has to resume without losing any.
 package main
 
 import (
@@ -18,8 +16,8 @@ import (
 
 type shard struct {
 	sync.Mutex
-	sent, fault int // events sent so far, and faults so far
-	epoch       int // the connection that may send
+	fault int
+	epoch int // the connection that may send
 }
 
 var (
@@ -87,33 +85,43 @@ func gateway(w http.ResponseWriter, r *http.Request) {
 			lastLogin = time.Now()
 			limitMu.Unlock()
 			s := &shard{}
-			if _, again := shards.LoadOrStore(d.Shard[0], s); again {
+			id := strconv.Itoa(d.Shard[0])
+			if _, again := shards.LoadOrStore(id, s); again {
 				log.Printf("shard %d logged in twice", d.Shard[0])
 				badResume.Add(1)
 				return
 			}
-			write(fmt.Sprintf(`{"op":0,"s":1,"t":"READY","d":{"session_id":"%d","resume_gateway_url":""}}`, d.Shard[0]))
+			write(fmt.Sprintf(`{"op":0,"s":1,"t":"READY","d":{"session_id":"%s","resume_gateway_url":""}}`, id))
 			go feed(c, write, s, 0, &deaf)
 		case 6:
-			var d struct {
-				ID  string `json:"session_id"`
-				Seq int    `json:"seq"`
-			}
-			json.Unmarshal(f.D, &d)
-			id, _ := strconv.Atoi(d.ID)
-			v, ok := shards.Load(id)
-			if !ok || d.Seq < 1 {
+			s, from := resumeShard(f.D)
+			if s == nil {
 				badResume.Add(1)
 				write(`{"op":9,"d":false}`)
 				return
 			}
 			resumes.Add(1)
-			go feed(c, write, v.(*shard), d.Seq-1, &deaf)
+			go feed(c, write, s, from, &deaf)
 		}
 	}
 }
 
-// Sends events after `from`. Event n has the sequence n+2, because READY has 1.
+func resumeShard(data json.RawMessage) (*shard, int) {
+	var d struct {
+		ID  string `json:"session_id"`
+		Seq int    `json:"seq"`
+	}
+	// READY has sequence 1, so the first numbered event has sequence 2.
+	if json.Unmarshal(data, &d) != nil || d.Seq < 1 || d.Seq-1 > events {
+		return nil, 0
+	}
+	v, ok := shards.Load(d.ID)
+	if !ok {
+		return nil, 0
+	}
+	return v.(*shard), d.Seq - 1
+}
+
 func feed(c *websocket.Conn, write func(string) error, s *shard, from int, deaf *atomic.Bool) {
 	s.Lock()
 	s.epoch++
@@ -157,7 +165,6 @@ func feed(c *websocket.Conn, write func(string) error, s *shard, from int, deaf 
 	}
 }
 
-// Three messages a second, and every tenth request hits a limit for the whole bot.
 func messages(w http.ResponseWriter, r *http.Request) {
 	limitMu.Lock()
 	defer limitMu.Unlock()
