@@ -31,17 +31,13 @@ pub fn VoiceReconnect.wait_until(r: VoiceReconnect, deadline: u64) -> bool needs
     false
 }
 
-priv fn reconnect_matches(r: VoiceReconnect, g: VoiceGateway) -> bool {
-    voice_gateway_matches(g, r.credentials)
-}
-
 priv fn check_reconnect(reconnect: Option<view VoiceReconnect>) fails { Error } {
     if reconnect is .Some(r) && !reconnect_current(r) { fail Error { reason: "voice reconnect cancelled" } }
 }
 
 /// Retry a full queue with the same handle so a later join cannot inherit this retry.
 pub fn VoiceReconnect.request_rejoin(r: VoiceReconnect, mut g: VoiceGateway) -> bool needs { std.sys.Clock } fails { Error } {
-    if !reconnect_matches(r, g) || !reconnect_current(r) { return false }
+    if !voice_gateway_matches(g, r.credentials) || !reconnect_current(r) { return false }
     g.issuance = r.credentials.issuance
     g.request_rejoin(r.bot)?
 }
