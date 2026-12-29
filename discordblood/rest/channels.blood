@@ -143,17 +143,11 @@ pub fn Bot.delete_channel_permission(
     let _ = b.request(.Delete, "$path/$target", "DELETE $path/:target", "", options)?
 }
 
-@derive(std.Json)
-priv struct ChannelPermissions { permissions: str }
-
 priv fn Bot.channel_permissions(b: Bot, route: str, target: Id, implicit: Option<bool>) -> str needs { Io } fails { Error } {
     let path = "$route/$target"
     if implicit is .Some(value) { path.push("?implicit=$value") }
-    let result = b.request(.Get, path, "GET $route/:target", "")?.decode<ChannelPermissions>()?
-    if result.permissions.is_empty() { fail Error { reason: "invalid channel permissions" } }
-    for i in 0..result.permissions.len() {
-        if !std.text.is_ascii_digit(result.permissions.byte(i)) { fail Error { reason: "invalid channel permissions" } }
-    }
+    let result = b.request(.Get, path, "GET $route/:target", "")?.decode<ComputedPermissions>()?
+    check_role_permissions(result.permissions) catch { _ => fail Error { reason: "invalid channel permissions" } }
     result.permissions
 }
 
