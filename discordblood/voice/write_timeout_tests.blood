@@ -81,6 +81,68 @@ test "stalled voice speaking times out at the heartbeat and preserves queued aud
     }
 }
 
+test "stalled media sink writes keep preferences and retire the socket on Ready and live updates" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for replay in [false, true] {
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let (conn, peer) = fake_voice_gateway(deadline, [])?
+            defer peer.close_before(0)
+            let c = dave_credentials()
+            let g = identify_voice(move conn, c.guild_id, c.user_id, c.session_id, c.token, VoiceSinks.new(), 0)?
+            defer g.close()
+            let wants = VoiceMediaSinkWants { any: 80 }
+            if replay { g.media_sink_wants(wants)? }
+            stall_voice_writes(mut g, mut peer, if replay { 5000 } else { 300 })?
+            let ready = voice_ready(BOTH_MODES)
+            let frames = std.bytes.Bytes.new()
+            http.ws_encode_frame_into(mut frames, true, 1, ready, .None)
+            peer.write_all(frames, deadline)?
+            let start = std.sys.Clock.now()
+            let wake = g.heartbeat.wake_at()
+            assert start < wake
+            let err = if replay {
+                let .Err(e) = try g.next_message(deadline) else { assert false; return }
+                assert g.recovery() == .Some(.Rejoin)
+                assert std.sys.Clock.now() >= start + SECOND && std.sys.Clock.now() < start + 2 * SECOND
+                e
+            } else {
+                assert g.next_message(deadline)? == .Some(.Text(ready.clone()))
+                let .Err(e) = try g.media_sink_wants(wants) else { assert false; return }
+                assert g.recovery() == .Some(.Resume)
+                assert std.sys.Clock.now() >= wake && std.sys.Clock.now() < wake + 500 * MS
+                e
+            }
+            assert err.reason == "could not send voice media sink wants"
+            assert g.conn.is_none() && (try g.next_message(deadline)).is_err()
+            assert g.media_sinks().frame == .Some(r#"{"op":15,"d":{"any":80}}"#)
+        }
+    }
+}
+
+test "media sink replay and updates leave a queued terminal voice close for the reader" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let frames = std.bytes.Bytes.new()
+        let ready = voice_ready(BOTH_MODES)
+        http.ws_encode_frame_into(mut frames, true, 1, ready, .None)
+        http.ws_encode_frame_into(mut frames, true, 8, b"\x0f\xb1", .None)
+        let (conn, peer) = fake_voice_gateway(deadline, frames)?
+        defer peer.close_before(0)
+        let heartbeat = VoiceHeartbeat.new()
+        heartbeat.opened(std.sys.Clock.now())
+        let g = VoiceGateway { conn: .Some(move conn), session_id: "session", heartbeat, recovery: voice_recovery(), sinks: VoiceSinks.new() }
+        defer g.close()
+        g.media_sink_wants(VoiceMediaSinkWants { any: 10 })?
+        assert g.next_message(deadline)? == .Some(.Text(ready.clone()))
+        assert g.conn is .Some(socket) && socket.phase() is .Closed
+        g.heartbeat.deadline = 0
+        g.media_sink_wants(VoiceMediaSinkWants { any: 20 })?
+        assert g.recovery().is_none() && g.media_sinks().frame == .Some(r#"{"op":15,"d":{"any":20}}"#)
+        let .Err(err) = try g.next_message(deadline) else { assert false; return }
+        assert err.code == .Some(4017) && g.recovery() == .Some(.Stop)
+    }
+}
+
 test "stalled voice DAVE binary and text replies retire the socket and require a fresh session" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
         for binary in [true, false] {

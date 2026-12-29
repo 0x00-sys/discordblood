@@ -48,9 +48,7 @@ test "voice teardown stops UDP and transport before DAVE and claims only the lat
             defer peer.close_before(deadline)
             let raw = identify_voice(move ws, guild, Id { value: 9 }, "abc", std.Redacted.new("first"), VoiceSinks.new(), 1)?
             errdefer raw.close()
-            let goodbye = std.bytes.Bytes.new()
-            http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
-            peer.write_all(goodbye, deadline)?
+            send_voice_close(mut peer, deadline)?
             let socket = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
             errdefer std.sys.Net.close_quiet(move socket)
             let port = std.sys.Net.local_port(socket)?

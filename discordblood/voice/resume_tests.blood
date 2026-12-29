@@ -321,9 +321,7 @@ test "voice participant replay keeps the speaker map and delivers membership bef
         assert g.backend.calls == ["add 2", "add 3", "sender"]
         assert s.lookup(6) == .Some(Id { value: 2 }) && s.lookup(7) == .Some(Id { value: 3 })
         assert updates == [VoiceSpeakingUpdate { user_id: Id { value: 3 }, ssrc: 7, flags: 5 }]
-        frames.clear()
-        http.ws_encode_frame_into(mut frames, true, 8, b"\x03\xe8", .None)
-        peer.write_all(frames, deadline)?
+        send_voice_close(mut peer, deadline)?
     }
 }
 
@@ -371,8 +369,6 @@ test "voice resume reannounces speaking and keeps the UDP socket, RTP sequence a
             expect_sent(server, 1, 120, 1)?
         }
         assert g.backend.frames == [[0x80, 1, 2], [0x80, 3, 4]]
-        frames.clear()
-        http.ws_encode_frame_into(mut frames, true, 8, b"\x03\xe8", .None)
-        remote.write_all(frames, deadline)?
+        send_voice_close(mut remote, deadline)?
     }
 }

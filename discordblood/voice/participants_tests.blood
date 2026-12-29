@@ -59,9 +59,7 @@ test "voice DAVE reports local SSRC and remote membership in wire order across r
         let .Err(e) = try g.next_with_participants(mut s, deadline) else { assert false; return }
         assert e.reason == "DAVE session failed"
         assert g.backend.calls == ["local 4294967295", "add 2", "add 1", "remove 2", "add 2", "sender"]
-        let goodbye = std.bytes.Bytes.new()
-        http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
-        peer.write_all(goodbye, deadline)?
+        send_voice_close(mut peer, deadline)?
     }
 }
 

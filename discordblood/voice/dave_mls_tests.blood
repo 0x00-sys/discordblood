@@ -70,9 +70,7 @@ test "voice DAVE exchanges binary MLS messages and returns each original gateway
         assert e.reason == "DAVE backend rejected MLS message"
         let .Err(again) = try g.next_message(0) else { assert false; return }
         assert again.reason == "DAVE session failed"
-        let goodbye = std.bytes.Bytes.new()
-        http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
-        peer.write_all(goodbye, deadline)?
+        send_voice_close(mut peer, deadline)?
     }
 }
 

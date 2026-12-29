@@ -51,7 +51,8 @@ test "terminal codes reach handlers after disconnect or on rejected login" {
             let b = Bot.new("secret", Options { intents: 0 })
             defer b.close()
             let s = Session.new(2, 4, 0)
-            if code != 4004 { let _ = get(mut s, READY, 0) }
+            assert get(mut s, HELLO, 0) == .Identify
+            if code != 4004 { assert get(mut s, READY, 0) is .Dispatch { .. } }
             assert !retry(b, mut s, .Closed(code), .None)
             let q = b.events.view_linear()
             if code != 4004 {
@@ -75,6 +76,7 @@ test "shutdown drains a held ready or connect before disconnect under cancellati
             let q = b.events.view_linear()
             if full { assert q[0].try_send(Event { shard: 0, name: "FIRST", json: "{}" }).is_ok() }
             let s = Session.new(0, 1, 0)
+            assert get(mut s, HELLO, 0) == .Identify
             let held = queue_frame(b, mut s, READY)
             assert held is .Some(p) && p.connect == full
             b.stop()

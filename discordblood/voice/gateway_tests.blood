@@ -44,7 +44,7 @@ test "voice gateway rejects incomplete credentials before lookup and hides dial 
     }
 }
 
-priv fn fake_voice_gateway(deadline: u64, frames: [u8]) -> (http.WsConn, http.Socket)
+priv fn fake_voice_gateway(deadline: u64, frames: [u8], host: str = "voice.discord.media") -> (http.WsConn, http.Socket)
     needs { Io } fails { std.sys.IoError, http.WsError, http.WsConnError, Error } {
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
     defer std.sys.Net.close_quiet(move listener)
@@ -54,7 +54,7 @@ priv fn fake_voice_gateway(deadline: u64, frames: [u8]) -> (http.WsConn, http.So
     }
     errdefer peer.close_before(deadline)
     let nonce: [u8; 16] = [116, 104, 101, 32, 115, 97, 109, 112, 108, 101, 32, 110, 111, 110, 99, 101]
-    let ws = http.WsClient.connect("voice.discord.media", "/?v=8", nonce, [], .None, http.WsClientConfig {}) catch {
+    let ws = http.WsClient.connect(host, "/?v=8", nonce, [], .None, http.WsClientConfig {}) catch {
         e => { client.close_before(0); fail e },
     }
     let response = std.bytes.Bytes.new()
@@ -67,6 +67,12 @@ priv fn fake_voice_gateway(deadline: u64, frames: [u8]) -> (http.WsConn, http.So
     }
     let conn = http.WsConn.from_socket(move client, move ws, deadline)?
     (move conn, move peer)
+}
+
+priv fn send_voice_close(mut peer: http.Socket, deadline: u64) needs { Io } fails { Error } {
+    let frame = std.bytes.Bytes.new()
+    http.ws_encode_frame_into(mut frame, true, 8, b"\x03\xe8", .None)
+    peer.write_all(frame, deadline) catch { _ => fail Error { reason: "could not send test voice close" } }
 }
 
 test "voice gateway orders Identify, heartbeats and media sink wants across fresh sessions" {
@@ -100,30 +106,15 @@ test "voice gateway orders Identify, heartbeats and media sink wants across fres
             g.media_sink_wants(VoiceMediaSinkWants {})?
             assert (try g.media_sink_wants(VoiceMediaSinkWants { any: 101 })).is_err()
             sinks = g.media_sinks()
-            while peer.read_line_str(4096, deadline)? is .Some(line) && !line.is_empty() {}
-            let rx = std.bytes.Bytes.new()
-            let frames: Vec<str> = [
-                r#"{"op":0,"d":{"server_id":"123","user_id":"456","session_id":"s\"1","token":"fake\\token","max_dave_protocol_version":0}}"#,
-                r#"{"op":3,"d":{"t":1,"seq_ack":7}}"#,
+            let frames: Vec<http.WsMessage> = [
+                .Text(r#"{"op":0,"d":{"server_id":"123","user_id":"456","session_id":"s\"1","token":"fake\\token","max_dave_protocol_version":0}}"#),
+                .Text(r#"{"op":3,"d":{"t":1,"seq_ack":7}}"#),
             ]
-            if session == 1 { frames.push(r#"{"op":15,"d":{"any":0}}"#) }
-            if session == 2 { frames.push(r#"{"op":15,"d":{"any":50}}"#) }
-            frames.push(r#"{"op":15,"d":{"any":100}}"#)
-            frames.push(r#"{"op":15,"d":{"any":0}}"#)
-            for expected in frames {
-                loop {
-                    match http.ws_decode_frame(rx, 4096) {
-                        .Incomplete => assert peer.read(mut rx, 4096, deadline)? > 0,
-                        .Frame { frame, consumed } => {
-                            assert frame.masked && frame.fin && frame.opcode == 1
-                            assert std.text.from_utf8(frame.payload)? == expected
-                            rx.consume(consumed)
-                            break
-                        },
-                        _ => { assert false; return },
-                    }
-                }
-            }
+            if session == 1 { frames.push(.Text(r#"{"op":15,"d":{"any":0}}"#)) }
+            if session == 2 { frames.push(.Text(r#"{"op":15,"d":{"any":50}}"#)) }
+            frames.push(.Text(r#"{"op":15,"d":{"any":100}}"#))
+            frames.push(.Text(r#"{"op":15,"d":{"any":0}}"#))
+            check_resume_frames(mut peer, deadline, frames)?
             let codes: Vec<u16> = [4004, 4014, 4022]
             let code = codes[session]
             let payload = std.bytes.Bytes.new()

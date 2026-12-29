@@ -88,7 +88,10 @@ func raw(_ *discordgo.Session, e *discordgo.Event) {
 				Content string
 				Author  struct{ Bot bool }
 			}
-			if json.Unmarshal(e.RawData, &m) == nil && !m.Author.Bot {
+			if json.Unmarshal(e.RawData, &m) != nil {
+				return
+			}
+			if !m.Author.Bot {
 				characters.Add(uint64(len(m.Content)))
 			}
 		}

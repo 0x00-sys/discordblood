@@ -51,11 +51,8 @@ priv fn cache_sound_list(mut c: Cache, e: Event) fails { std.json.Bad } {
     remember_sound_sequence(mut c, e, guild)
 }
 
-@derive(Copy, std.Json)
-priv struct SoundChange { guild_id: Id, sound_id: Id }
-
 priv fn cache_sound_event(mut c: Cache, mut e: Event) fails { std.json.Bad } {
-    let change = std.json.decode<SoundChange>(e.json)?
+    let change = std.json.decode<GuildSoundboardSoundDelete>(e.json)?
     let guild = change.guild_id
     if guild.value == 0 || change.sound_id.value == 0 || !accepts_guild_event(c, guild, e.shard) { return }
     if stale_sounds(c, e, guild) { return }

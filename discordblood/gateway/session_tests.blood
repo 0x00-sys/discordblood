@@ -30,6 +30,23 @@ test "a new session identifies, a saved one resumes" {
     assert s.ready
 }
 
+test "READY before Hello cannot create or replace a session" {
+    let early = r#"{"op":0,"s":99,"t":"READY","d":{"session_id":"other"}}"#
+    let fresh = Session.new(0, 1, 0)
+    fresh.opened(0)
+    assert get(mut fresh, early, 1) is .Reconnect { .. }
+    assert !fresh.ready && fresh.resume.is_none()
+
+    let s = started()
+    s.opened(2)
+    assert get(mut s, early, 3) is .Reconnect { .. }
+    assert !s.ready && s.resume == .Some(Resume { id: "abc", seq: 1, url: "wss://us-east.discord.gg" })
+    s.opened(4)
+    assert get(mut s, HELLO, 4) is .Send(_)
+    assert get(mut s, r#"{"op":0,"s":2,"t":"MESSAGE_CREATE","d":{}}"#, 5) is .Dispatch { sequence: .Some(2), .. }
+    assert !s.ready && s.resume is .Some(r) && r.seq == 2
+}
+
 test "only a resume can replay dispatches before the session is ready" {
     let event = r#"{"op":0,"s":2,"t":"FUTURE_EVENT","d":42}"#
     for name in ["PRESENCE_UPDATE", "RESUMED", "FUTURE_EVENT"] {
@@ -206,6 +223,7 @@ test "the token only goes to Discord" {
         assert !is_gateway(url)
     }
     let s = Session.new(0, 1, 0)
+    assert get(mut s, HELLO, 0) == .Identify
     let _ = get(mut s, "{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"session_id\":\"a\",\"resume_gateway_url\":\"wss://evil.example\"}}", 0)
     assert s.resume == .Some(Resume { id: "a", seq: 1, url: "" })
 }

@@ -134,7 +134,11 @@ priv fn response_edit(
     edit: MessageEdit, keep: Vec<Id> = [], files: Vec<Upload> = [], poll: Option<PollCreate> = .None,
     defaults: AllowedMentions = AllowedMentions {},
 ) -> str fails { Error } {
-    std.json.encode(response_edit_payload(edit, keep, files, poll, defaults)?)
+    let message = response_edit_payload(edit, keep, files, poll, defaults)?
+    if edit.flags is .Some(flags) && (flags & MESSAGE_EDIT_FLAGS) != flags {
+        fail Error { reason: "invalid interaction message edit flags" }
+    }
+    std.json.encode(message)
 }
 
 priv fn response_edit_payload(

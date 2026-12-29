@@ -53,20 +53,8 @@ test "a null voice endpoint closes the live gateway and waits for a valid replac
         defer b.close()
         let guild = joined_voice(b)?
         let deadline = std.sys.Clock.now() + 5 * SECOND
-        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
-        defer std.sys.Net.close_quiet(move listener)
-        let client = http.Socket.from_fd(std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?), .None)?)?
-        let peer = http.Socket.from_fd(std.sys.Net.accept(listener)?) catch {
-            e => { client.close_before(0); fail e },
-        }
+        let (conn, peer) = fake_voice_gateway(deadline, [], "a.discord.media")?
         defer peer.close_before(deadline)
-        let nonce: [u8; 16] = [116, 104, 101, 32, 115, 97, 109, 112, 108, 101, 32, 110, 111, 110, 99, 101]
-        let ws = http.WsClient.connect("a.discord.media", "/?v=8", nonce, [], .None, http.WsClientConfig {}) catch {
-            e => { client.close_before(0); fail e },
-        }
-        let response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
-        peer.write_all(response, deadline) catch { e => { client.close_before(0); fail e } }
-        let conn = http.WsConn.from_socket(move client, move ws, deadline)?
         let g = identify_voice(move conn, guild, Id { value: 9 }, "abc", std.Redacted.new("first"), VoiceSinks.new(), 0)?
         let gateway: Option<VoiceGateway> = .Some(move g)
         assert b.apply_voice_server_update(guild, mut gateway).is_none() && gateway.is_some()

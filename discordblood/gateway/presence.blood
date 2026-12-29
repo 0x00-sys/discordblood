@@ -44,7 +44,7 @@ pub fn Bot.set_presence(b: Bot, p: Presence) fails { Error } {
     let json = std.json.encode(p)
     let accepted = b.presence.with { mut current =>
         if current.json != json {
-            if !presence_fits(b, json, current.shards) { return false }
+            if !presence_fits(b, json, std.num.max(current.shards, 1)) { return false }
             current.json = json.clone()
             let _ = b.presence_version.fetch_add(1, .Release)
         }

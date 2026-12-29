@@ -116,11 +116,7 @@ test "secure voice join keeps the discovery socket and waits for live transport 
                 }, { => TransportSpy { accept: outcome != "transport" } }, { update =>
                     spoke = update.user_id.value == 2 && update.ssrc == 7
                     if outcome == "leave" { spoke = spoke && (try b.request_voice_leave(r.guild_id)).is_ok() }
-                }, VoiceSinks.new(), { url =>
-                    if url != "wss://a.discord.media/?v=8" { return .Err(Error { reason: "wrong voice server" }) }
-                    let .Some(ws) = std.mem.replace(mut pending, .None) else { return .Err(Error { reason: "duplicate dial" }) }
-                    .Ok(move ws)
-                })
+                }, VoiceSinks.new(), { url => reconnect_socket(mut pending, url) })
                 let client = responder.join_ok()
                 assert client.is_ok()
                 match move result {
@@ -130,9 +126,7 @@ test "secure voice join keeps the discovery socket and waits for live transport 
                         assert connection.endpoint == "a.discord.media" && connection.gateway.gateway.session_id == "abc"
                         assert connection.ssrc == 0x89abcdef && connection.speakers.lookup(7) == .Some(Id { value: 2 })
                         assert client is .Ok(source) && std.sys.Net.local_port(connection.socket)? == source
-                        let goodbye = std.bytes.Bytes.new()
-                        http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
-                        peer.write_all(goodbye, deadline)?
+                        send_voice_close(mut peer, deadline)?
                     },
                     .Ok(.None) => assert false,
                     .Err(e) => match outcome {

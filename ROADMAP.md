@@ -26,7 +26,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Set the large server threshold in Identify
 - [x] Pace Identify writes per token and bucket from the end of each write
 - [x] Time out silent connections waiting for READY or RESUMED, allowing long replays
-- [x] Reject dispatches before READY on a fresh login but allow replay on resume
+- [x] Reject all dispatches before Hello, require READY on a fresh login and allow replay on resume
 - [x] Reconnect after one missed heartbeat ACK even when dispatches continue while reads are active
 - [x] Count presence updates from completed writes
 - [x] Share one send limit across gateway commands and reserve room for heartbeats
@@ -36,7 +36,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 - [x] Keep one-shot handlers safe under concurrent dispatch
 - [x] Decode RATE_LIMITED with the opcode, retry delay and request metadata
 - [x] Request channel info and decode CHANNEL_INFO
-- [x] Request soundboard sounds and decode SOUNDBOARD_SOUNDS
+- [x] Group soundboard requests by configured or discovered shard and decode SOUNDBOARD_SOUNDS
 
 ### Events and cache
 
@@ -287,7 +287,7 @@ The [optional voice package](native/README.md) provides both on Linux x86-64.
 - [x] Discover the public IP address and port over UDP
 - [x] Select the transport mode once per session and check the session description
 - [x] Allow service-backed voice encryption during join, gateway replay and audio delivery
-- [x] Reuse secure setup for replacement servers and channel moves with a voice driver
+- [x] Reuse secure setup for replacement servers, channel moves and shard restores with a voice driver
 - [x] Keep a driver timer across media calls and resumes without holding a borrow on the connection
 - [x] Supply an optional libdave backend for MLS and Opus frames
 - [x] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`

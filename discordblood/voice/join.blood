@@ -82,7 +82,7 @@ priv fn expire_voice_joins(mut q: GatewayRequests, now: u64) {
     q.pending.retain { item => !(item.kind is .VoiceJoin(_)) || q.joins.contains(item.guild) }
 }
 
-/// Both updates must arrive within 11 seconds of queueing. On READY, call restore_voice_connection for active connections.
+/// Both updates must arrive within 11 seconds of queueing. On READY, use VoiceSession.request_restore or Bot.restore_voice_connection for a standalone gateway.
 pub fn Bot.request_voice_join(b: Bot, r: VoiceJoinRequest) needs { std.sys.Clock } fails { Error } {
     if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
     if (b.options.intents & INTENT_GUILD_VOICE_STATES) == 0 { fail Error { reason: "missing Guild Voice States intent" } }

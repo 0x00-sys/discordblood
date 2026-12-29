@@ -129,7 +129,7 @@ priv fn send_request(b: Bot, limits: std.sync.Mutex<Limits>, q: http.ClientReque
                 http.ClientResponse { status, headers }
             },
             .Err(_) => {
-                if !route.is_empty() { limits.with { mut l => finish_scoped(mut l, route, std.sys.Clock.now(), Answer {}, user) } }
+                record_limit(limits, route, user, head.on_failure, false)
                 if std.tasks.scope_cancelled() { break }
                 if head.status.is_some() {
                     fail Error { reason: "incomplete Discord response", status: head.status, retry_after: head.retry_after }
@@ -154,7 +154,7 @@ priv fn send_request(b: Bot, limits: std.sync.Mutex<Limits>, q: http.ClientReque
             let _ = b.quit.wait_cancel(.Some(tries * 500 * MS))
             continue
         }
-        if status >= 400 {
+        if status < 200 || status >= 300 {
             let reason = "Discord returned HTTP $status"
             let code: Option<u32> = .None
             if (try r.json<DiscordError>()) is .Ok(e) {

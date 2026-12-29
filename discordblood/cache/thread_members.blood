@@ -116,7 +116,11 @@ priv fn cache_thread_members(mut c: Cache, e: Event) fails { std.json.Bad } {
         }
         if tracks_accounts(c) && m.member is .Some(member) { cache_member(mut c, e.shard, guild, member, item.field("member")?)? }
         if tracks(c, .Presence) && item.opt_field("presence")? is .Some(presence) {
-            cache_presence(mut c, e.shard, .Some(guild), presence, .Some(m.user_id))
+            let batch = Map.new<Id, User>()
+            if !tracks(c, .Member) && !tracks(c, .User) && m.member is .Some(member) && member.user is .Some(user) {
+                batch.insert(user.id, user.clone())
+            }
+            cache_presence(mut c, e.shard, .Some(guild), presence, .Some(m.user_id), batch)
         }
         cache_thread_member(mut c, e.shard, guild, scope, m)
     }

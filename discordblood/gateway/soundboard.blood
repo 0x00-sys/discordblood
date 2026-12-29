@@ -17,13 +17,14 @@ pub fn Bot.request_soundboard_sounds(b: Bot, r: SoundboardSoundsRequest) fails {
     if r.guild_ids.len() > 4096 / 4 { fail Error { reason: "soundboard request exceeds 4096 bytes" } }
     let frame = soundboard_frame(r)
     if frame.len() > 4096 { fail Error { reason: "soundboard request exceeds 4096 bytes" } }
+    let shards = b.presence.with { mut current => current.shards }
     let groups: Map<u64, SoundboardSoundsRequest> = Map.new()
     for guild in r.guild_ids {
         if guild.value == 0 { fail Error { reason: "expected a guild" } }
         check_request_shard(b, guild)?
         // Before automatic shard discovery, only equal high bits guarantee the same shard.
         let key = guild.value >> 22
-        if b.options.shards != 0 { key = key % b.options.shards }
+        if shards != 0 { key = key % shards }
         let found = groups.modify(key) { mut group => group.guild_ids.push(guild) }
         if !found { groups.insert(key, SoundboardSoundsRequest { guild_ids: [guild] }) }
     }
