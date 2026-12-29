@@ -97,12 +97,9 @@ priv fn Limits.clean(mut l: Limits, now: u64) {
     l.cleaned_at = now
     l.user_globals.retain { _, at => at > now }
     l.user_routes.retain { _, b => b.busy || b.reset_at > now || b.retry_at > now }
-    for key in l.buckets.keys() {
-        let b = l.buckets.lookup(key) ?? continue
+    l.buckets.retain { key, b =>
         // Interaction tokens expire after 15 minutes.
         let ttl = if key.starts_with("/interactions/") { 20 * 60 * SECOND } else { 3600 * SECOND }
-        if !b.busy && b.reset_at <= now && b.retry_at <= now && now.saturating_sub(b.used_at) >= ttl {
-            let _ = l.buckets.remove(key)
-        }
+        b.busy || b.reset_at > now || b.retry_at > now || now.saturating_sub(b.used_at) < ttl
     }
 }

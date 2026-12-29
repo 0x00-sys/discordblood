@@ -75,13 +75,28 @@ test "a failed request doesn't block its route" {
     assert l.take("a", 0) == .Go
 }
 
+test "idle routes expire at one hour and interactions at twenty minutes" {
+    let l = Limits.new()
+    let now = 3600 * SECOND
+    let used = now - 20 * 60 * SECOND
+    l.finish("old", 0, Answer {})
+    l.finish("recent", 1, Answer {})
+    l.finish("/interactions/old", used, Answer {})
+    l.finish("/interactions/recent", used + 1, Answer {})
+    assert l.take("new", now) == .Go
+    assert !l.buckets.contains("old") && l.buckets.contains("recent")
+    assert !l.buckets.contains("/interactions/old") && l.buckets.contains("/interactions/recent")
+}
+
 test "old routes are forgotten, busy and limited ones are not" {
     let l = Limits.new()
-    for r in ["old", "busy", "limited"] { assert l.take(r, 0) == .Go }
+    for r in ["old", "busy", "limited", "reset"] { assert l.take(r, 0) == .Go }
     l.finish("old", 0, Answer {})
     l.finish("limited", 0, Answer { retry_after: .Some(9000 * SECOND) })
+    l.finish("reset", 0, Answer { remaining: .Some(0), reset_after: .Some(9000 * SECOND) })
     let _ = l.take("new", 3601 * SECOND)
     assert !l.buckets.contains("old") && l.buckets.contains("busy") && l.buckets.contains("limited")
+    assert l.take("reset", 3601 * SECOND) == .Wait(9000 * SECOND)
 }
 
 test "no order of requests breaks a limit" (seed: u64, mut t: std.Tape) {
