@@ -131,6 +131,12 @@ test "invalid rows fail before channel and interaction requests" {
     }
 }
 
+test "a wrong button type takes precedence over a duplicate ID and invalid style" {
+    let button = Button { kind: 1, id: .Some(1), style: 0 }
+    let row = ActionRow { id: .Some(1), components: .Buttons([button]) }
+    assert (try check_components([row])) is .Err(Error { reason: "incorrect message component type" })
+}
+
 test "component limits count characters and enforce unique identifiers across rows" {
     let label = std.text.repeat("é", 80)
     let id = std.text.repeat("é", 100)
