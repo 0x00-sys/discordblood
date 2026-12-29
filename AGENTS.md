@@ -9,6 +9,7 @@ A Discord library for Blood. It should be small, fast, and hard to use wrong.
 | `discordblood/gateway/session.blood` | Gateway protocol of one shard. No I/O. |
 | `discordblood/rest/limits.blood` | REST rate limits. No I/O. |
 | `discordblood/gateway/shard.blood` | Connections of one shard |
+| `discordblood/gateway/fleet*.blood` | Shared I/O loops and workers for independent bots |
 | `discordblood/bot.blood` | The bot: options, event queue, workers |
 | `discordblood/rest/` | Resource methods, request transport and uploads |
 | `discordblood/model/` | IDs, Discord objects and permission calculations |
@@ -83,6 +84,8 @@ For `cache/voice_states.blood`, test the same user in two servers. A null `chann
 
 Run the [local scenario](README.md#test-against-fake-discord) for changes to `stress/scenario.blood` or `stress/fake/scenario.go`. Use only the fixed fake credentials. Leave `SCENARIO` unset for the fault and stress run.
 
+For fleet changes, run `bash stress/fleet.sh` for fault isolation and `FLEET=15000 bash stress/fleet.sh` for concurrent connections. Both use a local TLS peer.
+
 Run `go test ./...` in `stress/fake` when changing the peer. Keep injected disconnects and 429s separate from client errors in the stress verdict.
 
 For a fresh full run, set `BLOOD_NO_VERDICT_CACHE=1` inside the Blood container. Check the executed count and run the local scenario after benchmarks.
@@ -95,7 +98,7 @@ New logic needs a test that would fail without it. Keep protocol logic free of I
 - Keep the core limited to Blood packages. Only the optional voice package links libdave and libsodium.
 - Tokens never appear in logs, errors or issues, and only go to Discord.
 - Never drop an event silently. When the bot is busy, reading waits.
-- Every shard and every worker keeps a thread, and Blood allows about 256. Don't add threads that wait.
+- In `Bot.run` and `Bot.run_batches`, each shard and worker keeps a thread. Blood allows about 256. In `run_fleet`, keep discovery and handlers off the shared I/O loops.
 - No comments by default. Write one only if a careful reader would get the code wrong without it: a Discord quirk, a workaround, a limit. One line, about why.
 - Never comment what the code does, what you changed, or section headings. If code needs explaining, make it clearer first.
 - A `///` line on a public item only if its name and types leave a question open.

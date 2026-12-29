@@ -1,0 +1,85 @@
+namespace discordblood
+
+test "fleet drains a full queue before disconnect and terminal events" {
+    provide { std.sys.Host } {
+        let b = Bot.new("test", Options { intents: 0, queue: 1 })
+        defer b.close()
+        let other = Bot.new("other", Options { intents: 0 })
+        defer other.close()
+        let f = FleetSession { session: Session.new(0, 1, 0), ws: http.WsClient.closed() }
+        assert fleet_frame(mut f, b, HELLO, 0)
+        assert fleet_frame(mut f, b, READY, 1)
+        assert fleet_frame(mut f, b, r#"{"op":0,"s":2,"t":"ONE","d":{}}"#, 2)
+        assert fleet_frame(mut f, b, r#"{"op":0,"s":3,"t":"TWO","d":{}}"#, 3)
+        f.closed = .Some(4014)
+        fleet_disconnected(mut f, b, 4)
+        assert b.quit.is_set() && b.gateway_error() is .Some(reason) && reason.contains("4014")
+        assert !other.quit.is_set() && other.gateway_error().is_none()
+        let queues = b.events.view_linear()
+        for name in ["READY", EVENT_CONNECT, "ONE", "TWO", EVENT_DISCONNECT, EVENT_TERMINAL_DISCONNECT] {
+            fleet_drain(mut f, b)
+            assert queues[0].try_recv() is .Ok(e) && e.name == name
+        }
+        assert f.pending.is_empty() && queues[0].len() == 0
+    }
+}
+
+test "fleet allows a resumable drop but clears an invalid sequence" {
+    provide { std.sys.Host } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let f = FleetSession { session: started(), ws: http.WsClient.closed() }
+        fleet_disconnected(mut f, b, SECOND)
+        assert !f.session.ready && f.session.resume is .Some(r) && r.seq == 1
+        assert f.due >= 2 * SECOND && f.due <= 2500 * MS
+        f.closed = .Some(4007)
+        fleet_disconnected(mut f, b, f.due)
+        assert f.session.resume.is_none() && !b.quit.is_set()
+        assert b.events.view_linear()[0].len() == 1
+    }
+}
+
+test "fleet holds Identify until the socket finishes and preserves cooldown on failure" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let key = identify_key(b, 0, 1)
+        let f = FleetSession { session: Session.new(0, 1, 0), ws: http.WsClient.closed() }
+        assert reserve_identify(b, key).is_none()
+        f.writes.push(.Identify(key))
+        std.sys.Clock.Test.advance(std.time.nanos(9 * SECOND))
+        assert reserve_identify(b, key).is_some()
+        fleet_written(mut f, b, 9 * SECOND, false)
+        assert f.sender.window.sent.is_empty()
+        assert reserve_identify(b, key) == .Some(14250 * MS)
+        std.sys.Clock.Test.advance(std.time.nanos(5250 * MS))
+        assert reserve_identify(b, key).is_none()
+    }
+}
+
+test "fleet marks presence and commands sent only after a successful flush" {
+    provide { std.sys.Clock.Test } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let f = FleetSession { session: started(), ws: http.WsClient.closed() }
+        f.session.next_beat = 30 * SECOND
+        f.session.interval = 30 * SECOND
+        b.set_presence(Presence { status: "idle" })?
+        b.request_channel_info(ChannelInfoRequest { guild_id: Id { value: 1 }, fields: ["status"] })?
+        for ok in [false, true] {
+            let .Some(command) = next_command(mut f.sender, b, f.session) else { assert false; return }
+            assert command is .Presence(_)
+            f.writes.push(.Command(command))
+            fleet_written(mut f, b, SECOND, ok)
+            assert next_presence(b, f.sender.presence, SECOND).is_none() == ok
+        }
+        for ok in [false, true] {
+            let .Some(command) = next_command(mut f.sender, b, f.session) else { assert false; return }
+            assert command is .Query(_)
+            f.writes.push(.Command(command))
+            fleet_written(mut f, b, SECOND, ok)
+            b.requests.with { mut q => assert q.pending.is_empty() == ok }
+        }
+        assert f.sender.window.commands == 2
+    }
+}

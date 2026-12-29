@@ -1,0 +1,99 @@
+namespace discordblood
+
+test "fleet rejects invalid worker counts and split queues before discovery" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let bots: Vec<Bot> = Vec.new_linear()
+        bots.push_linear(Bot.new("one", Options { intents: 0, workers: 2, ordered: true }))
+        defer std.Vec.drain_with(move bots) { move b => b.close() }
+        for workers in [0u64, 1u64, std.u64.MAX] {
+            let result = try run_fleet(bots.view_linear(), workers) { _, _ => () }
+            assert result.is_err()
+        }
+        assert !bots.view_linear()[0].quit.is_set()
+    }
+}
+
+test "fleet keeps the Discord hostname, private address and encryption checks" {
+    provide { std.sys.Host, http.LiteralLookup } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        for url in ["wss://discord.gg.example.org", "wss://other@discord.gg", "ws://gateway.discord.gg", "wss://127.0.0.1"] {
+            assert fleet_address(b, url, 1, 1, 0) is .Failed(_)
+        }
+        let local = Bot.new("local", Options { intents: 0, allow_any_server: true })
+        defer local.close()
+        assert fleet_address(local, "ws://127.0.0.1", 1, 1, 0) is .Failed(_)
+        assert fleet_address(local, "wss://127.0.0.1:18443/ws/", 2, 4, 3) is .Found(a)
+            && a.url.target == "/ws/?v=10&encoding=json" && a.id == 3 && a.count == 4 && a.pace == 2
+    }
+}
+
+test "fleet discovery rejects multiple local shards and accepts one selected shard" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let options = Options { intents: 0, allow_any_server: true }
+        for selected in [false, true] {
+            http.ClientStubCtrl.on_get("/api/v10/gateway/bot", 200, r#"{"url":"wss://127.0.0.1","shards":4,"session_start_limit":{"max_concurrency":2}}"#)
+            if selected { options.shards = 4; options.shard_ids = .Some([3]) }
+            let b = Bot.new("local", options)
+            defer b.close()
+            let answer = fleet_lookup(b, "")
+            if selected {
+                assert answer is .Found(a) && a.count == 4 && a.id == 3 && a.pace == 2
+            } else {
+                assert answer is .Failed(_)
+            }
+        }
+    }
+}
+
+test "fleet shutdown cancels outstanding discovery and drains queued handlers" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup,
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true, ..http.ClientFetchConfig.default() })
+    } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let api = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let bots: Vec<Bot> = Vec.new_linear()
+        bots.push_linear(Bot.new("test", Options { intents: 0, api, allow_any_server: true }))
+        defer std.Vec.drain_with(move bots) { move b => b.close() }
+        let all = bots.view_linear()
+        let done = std.sync.WaitFlag.new()
+        defer done.close()
+        let received: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+        scope {
+            let runner = fork {
+                let result = try run_fleet(all, 1) { i, e =>
+                    if i == 0 && e.name == "LAST" { let _ = received.fetch_add(1, .Relaxed) }
+                }
+                done.notify_all()
+                result
+            }
+            let .Ok(peer) = try stalled_peer(listener) else {
+                all[0].stop()
+                let _ = runner.join_ok()
+                assert false
+                return
+            }
+            assert all[0].events.view_linear()[0].try_send(Event { name: "LAST", shard: 0, json: "{}" }).is_ok()
+            all[0].stop()
+            let stopped = done.wait_timeout(2 * SECOND)
+            peer.close_before(0)
+            let result = runner.join_ok()
+            assert result.is_ok() && stopped && !std.tasks.scope_cancelled()
+        }
+        assert received.into_inner() == 1
+    }
+}
+
+priv layer MixedAddresses: http.HostLookup {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } { ["1.1.1.1", "127.0.0.1"] }
+}
+
+test "fleet checks every DNS answer before dialing a gateway" {
+    provide { std.sys.Host, MixedAddresses } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        assert fleet_address(b, "wss://gateway.discord.gg", 1, 1, 0) is .Failed("private gateway address")
+    }
+}

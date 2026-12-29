@@ -20,6 +20,7 @@ Compared [discordgo at `a23b69d`](https://github.com/0x00-sys/discordgo/tree/a23
 
 ### Shards and dispatch
 
+- [x] Multiplex independent bot connections and share handler workers with `run_fleet`
 - [x] Run selected shards while keeping the full shard count
 - [x] Cancel gateway connection setup when the bot stops
 - [x] Set the initial presence in Identify

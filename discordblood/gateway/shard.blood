@@ -18,8 +18,8 @@ priv fn run_shard(b: Bot, id: u64, count: u64, pace: u64, url: str) needs { Io, 
 priv fn drain_held(b: Bot, move held: Option<Pending>) {
     // A defer shields a blocked send from shard cancellation while workers drain.
     defer {
-        if move held is .Some(item) && (try b.offer(move item, true)).is_err() {
-            let _ = b.give_up("event queue closed before the shard stopped")
+        if move held is .Some(item) && (try offer_event(b, move item, true)).is_err() {
+            let _ = stop_failed(b, "event queue closed before the shard stopped")
         }
     }
 }
@@ -32,7 +32,7 @@ priv fn retry(b: Bot, mut s: Session, end: End, move held: Option<Pending>) -> b
     let shard = s.shard
     let close_code: Option<u64> = if end is .Closed(code) { .Some(code) } else { .None }
     let terminal: Option<Pending> = if close_code is .Some(code) && !s.closed(code) {
-        if !b.quit.is_set() { let _ = b.give_up("shard $shard: ${close_reason(code)}") }
+        if !b.quit.is_set() { let _ = stop_failed(b, "shard $shard: ${close_reason(code)}") }
         let json = std.json.encode(TerminalDisconnect { close_code: code })
         .Some(connection_event(b, shard, EVENT_TERMINAL_DISCONNECT, move json))
     } else { .None }
@@ -44,7 +44,7 @@ priv fn retry(b: Bot, mut s: Session, end: End, move held: Option<Pending>) -> b
     if b.quit.is_set() { return false }
     let reason = match end {
         .Stopped => return false,
-        .InvalidGateway => return b.give_up("shard ${s.shard}: not a Discord gateway"),
+        .InvalidGateway => return stop_failed(b, "shard ${s.shard}: not a Discord gateway"),
         .Closed(code) => close_reason(code),
         .Lost(why) => why,
     }
@@ -110,7 +110,7 @@ priv fn connect_once(b: Bot, mut s: Session, mut held: Option<Pending>, url: str
     end
 }
 
-priv fn Bot.give_up(b: Bot, reason: str) -> bool {
+priv fn stop_failed(b: Bot, reason: str) -> bool {
     b.fatal.with { mut f => f = .Some(reason.clone()) }
     b.stop()
     false
@@ -147,7 +147,7 @@ priv fn serve(b: Bot, mut s: Session, mut held: Option<Pending>, mut conn: http.
         }
         let waiting = std.mem.replace(mut held, .None)
         if move waiting is .Some(e) {
-            if (try b.offer(move e)) is .Err(back) {
+            if (try offer_event(b, move e)) is .Err(back) {
                 held = .Some(back)
                 let _ = b.quit.wait_timeout(2 * MS)
                 continue
@@ -214,17 +214,25 @@ priv fn send_control(mut sender: GatewaySender, write: () -> bool) -> Option<u64
 }
 
 priv fn send_command(mut sender: GatewaySender, b: Bot, s: Session, write: (str) -> bool) -> bool needs { std.sys.Clock } {
+    let .Some(command) = next_command(mut sender, b, s) else { return true }
+    let ok = match command {
+        .Presence(update) => write(update.frame),
+        .Query(item) => write(item.frame),
+    }
+    if ok { command_sent(mut sender, b, command, std.sys.Clock.now()) }
+    ok
+}
+
+priv enum GatewayCommand { Presence(PresenceFrame), Query(GatewayQuery) }
+
+priv fn next_command(mut sender: GatewaySender, b: Bot, s: Session) -> Option<GatewayCommand> needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let allowed = can_send_command(mut sender.window, s, now)
     if allowed && next_presence(b, sender.presence, now) is .Some(update) {
-        if std.sys.Clock.now() >= s.wake_at() { return true }
-        if !write(update.frame) { return false }
-        let sent = std.sys.Clock.now()
-        gateway_sent(mut sender.window, sent, true)
-        presence_sent(mut sender.presence, update, sent)
-        return true
+        if std.sys.Clock.now() >= s.wake_at() { return .None }
+        return .Some(.Presence(update))
     }
-    if now < sender.query_at { return true }
+    if now < sender.query_at { return .None }
     let query: Option<GatewayQuery> = b.requests.with { mut q =>
         let at = std.sys.Clock.now()
         expire_voice_joins(mut q, at)
@@ -232,14 +240,18 @@ priv fn send_command(mut sender: GatewaySender, b: Bot, s: Session, write: (str)
     }
     let .Some(item) = query else {
         sender.query_at = now.saturating_add(250 * MS)
-        return true
+        return .None
     }
-    if std.sys.Clock.now() >= s.wake_at() { return true }
-    if !write(item.frame) { return false }
-    let sent = std.sys.Clock.now()
+    if std.sys.Clock.now() >= s.wake_at() { return .None }
+    .Some(.Query(item))
+}
+
+priv fn command_sent(mut sender: GatewaySender, b: Bot, command: GatewayCommand, sent: u64) {
     gateway_sent(mut sender.window, sent, true)
-    b.requests.with { mut q => query_sent(mut q, item, sent) }
-    true
+    match command {
+        .Presence(update) => presence_sent(mut sender.presence, update, sent),
+        .Query(item) => b.requests.with { mut q => query_sent(mut q, item, sent) },
+    }
 }
 
 priv struct Pending { index: u64, event: Event, connect: bool = false }
@@ -249,23 +261,27 @@ priv fn connection_event(b: Bot, shard: u64, name: str, move json: str) -> Pendi
 }
 
 priv fn dispatch_event(b: Bot, s: Session, was_ready: bool, move event: Event) -> Option<Pending> needs { std.sys.Clock } {
-    voice_event(b, event, s.shards)
-    cache_dispatch(b, mut event)
-    let index = event_queue(event, b.events.len_linear())
-    let pending = Pending { index, event, connect: !was_ready && s.ready }
-    if (try b.offer(move pending)) is .Err(back) { return .Some(back) }
+    let pending = prepare_event(b, s, was_ready, move event)
+    if (try offer_event(b, move pending)) is .Err(back) { return .Some(back) }
     .None
 }
 
-priv fn Bot.offer(b: Bot, move pending: Pending, wait: bool = false) fails { Pending } {
+priv fn prepare_event(b: Bot, s: Session, was_ready: bool, move event: Event) -> Pending needs { std.sys.Clock } {
+    voice_event(b, event, s.shards)
+    cache_dispatch(b, mut event)
+    let index = event_queue(event, b.events.len_linear())
+    Pending { index, event, connect: !was_ready && s.ready }
+}
+
+priv fn offer_event(b: Bot, move pending: Pending, wait: bool = false) fails { Pending } {
     let Pending { index, event, connect } = move pending
     let shard = event.shard
     let queues = b.events.view_linear()
     let sent = if wait { queues[index].send(move event) } else { queues[index].try_send(move event) }
     match move sent {
-        .Ok(_) => { if connect { b.offer(connection_event(b, shard, EVENT_CONNECT, "{}"), wait)? } },
+        .Ok(_) => { if connect { offer_event(b, connection_event(b, shard, EVENT_CONNECT, "{}"), wait)? } },
         .Err(.Full { item }) => fail Pending { index, event: item, connect },
-        .Err(.Closed { item: _ }) => { let _ = b.give_up("event queue closed before the shard stopped") },
+        .Err(.Closed { item: _ }) => { let _ = stop_failed(b, "event queue closed before the shard stopped") },
     }
 }
 

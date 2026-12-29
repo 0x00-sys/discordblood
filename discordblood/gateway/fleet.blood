@@ -1,0 +1,145 @@
+namespace discordblood
+
+priv struct FleetCell {
+    busy: std.sync.Atomic<u64>,
+    answer: std.sync.Mutex<Option<FleetAnswer>>,
+}
+
+priv struct FleetLookup { index: u64, base: str }
+priv struct FleetAddress { url: http.Url, addr: std.sys.SocketAddr, base: str, pace: u64, count: u64, id: u64 }
+priv enum FleetAnswer { Found(FleetAddress), Retry, Failed(str) }
+
+priv fn fleet_address(b: Bot, base: str, pace: u64, count: u64, id: u64) -> FleetAnswer needs { http.HostLookup, std.sys.Random, std.sys.Clock } {
+    if !b.options.allow_any_server && !is_gateway(base) { return .Failed("not a Discord gateway") }
+    let target = "${base.strip_suffix("/") ?? base.clone()}/?v=10&encoding=json"
+    let .Ok(url) = try http.ws_parse_url(target) else { return .Failed("invalid gateway address") }
+    if url.scheme != .Https { return .Failed("run_fleet requires wss") }
+    if !b.options.allow_any_server && url.host != "discord.gg" && !url.host.ends_with(".discord.gg") {
+        return .Failed("not a Discord gateway")
+    }
+    let .Ok(addresses) = try http.HostLookup.resolve(url.host) else { return .Retry }
+    let ips: Vec<std.sys.IpAddr> = []
+    let v6: Vec<std.sys.IpAddr> = []
+    for address in addresses {
+        if !b.options.allow_any_server && http.is_private(address) { return .Failed("private gateway address") }
+        match http.parse_ip(address) {
+            .Some(.V4 { addr }) => ips.push(.V4(std.sys.Ipv4Addr.from_bits(addr))),
+            .Some(.V6 { hi, lo }) => v6.push(.V6(std.sys.Ipv6Addr { hi, lo })),
+            .None => return .Retry,
+        }
+    }
+    if ips.is_empty() { ips = move v6 }
+    if ips.is_empty() { return .Retry }
+    let addr = std.sys.SocketAddr.from_ip(ips[random() % ips.len()], url.port)
+    .Found(FleetAddress { url, addr, base: base.clone(), pace, count, id })
+}
+
+priv fn fleet_lookup(b: Bot, base: str) -> FleetAnswer needs { Io } {
+    if !base.is_empty() { return fleet_address(b, base, 1, 1, 0) }
+    let .Ok(ids) = b.selected else { return .Failed("invalid shard selection") }
+    let g = b.gateway() catch { err => return .Failed(err.reason.clone()) }
+    let count = if b.options.shards == 0 { std.num.max(1, g.shards) } else { b.options.shards }
+    if ids.len() > 1 || ids.is_empty() && count != 1 {
+        return .Failed("run_fleet needs one local shard per bot")
+    }
+    let id = if ids.is_empty() { 0 } else { ids[0] }
+    if b.options.shards == 0 {
+        let fits = b.presence.with { mut current =>
+            current.shards = count
+            presence_fits(b, current.json, count)
+        }
+        if !fits { return .Failed("Identify with presence exceeds 4096 bytes") }
+    }
+    fleet_address(b, g.url, std.num.max(1, g.session_start_limit.max_concurrency), count, id)
+}
+
+priv fn fleet_setup(bots: [Bot], cells: [FleetCell], lookups: std.sync.Channel<FleetLookup>) needs { Io } {
+    while (try lookups.recv()) is .Ok(job) {
+        if std.tasks.scope_cancelled() { return }
+        if bots[job.index].quit.is_set() { continue }
+        let answer = fleet_lookup(bots[job.index], job.base)
+        cells[job.index].answer.with { mut a => a = .Some(answer.clone()) }
+    }
+}
+
+priv fn fleet_schedule(b: Bot, cell: FleetCell, ready: std.sync.Channel<u64>, index: u64) -> bool {
+    if cell.busy.load(.Acquire) != 0 { return true }
+    if b.events.view_linear()[0].len() == 0 { return false }
+    cell.busy.store(1, .Release)
+    if ready.try_send(index).is_err() { cell.busy.store(0, .Release) }
+    true
+}
+
+priv fn fleet_worker(bots: [Bot], cells: [FleetCell], ready: std.sync.Channel<u64>, on: (u64, Event) -> ()) {
+    while queued_event(ready) is .Some(i) {
+        for _ in 0..32 {
+            let .Ok(event) = bots[i].events.view_linear()[0].try_recv() else { break }
+            on(i, event)
+        }
+        cells[i].busy.store(0, .Release)
+    }
+}
+
+/// Returns the reason this bot stopped permanently, including failed discovery in [[run_fleet]].
+pub fn Bot.gateway_error(b: Bot) -> Option<str> { b.fatal.with { mut f => f.clone() } }
+
+/// Runs one local WSS shard per bot. Handlers run in order per bot and share `workers` across bots.
+/// The callback receives the bot's index. Stop each bot with [[Bot.stop]]. Check [[Bot.gateway_error]] for individual failures.
+pub fn run_fleet(bots: [Bot], workers: u64, on: (u64, Event) -> ()) needs { Io } fails { Error } {
+    if bots.is_empty() { fail Error { reason: "expected at least one bot" } }
+    let loops = std.num.min(bots.len(), 4)
+    let setup = std.num.min(bots.len(), 16)
+    if workers == 0 || workers.saturating_add(loops + setup) >= std.tasks.Tasks.carrier_limit() {
+        fail Error { reason: "invalid fleet worker count for the thread pool" }
+    }
+    for i in 0..bots.len() {
+        if bots[i].selected is .Err(err) { fail err.clone() }
+        if bots[i].events.len_linear() != 1 { fail Error { reason: "use one queue per bot with run_fleet" } }
+        if bots[i].options.large_threshold is .Some(n) && (n < 50 || n > 250) {
+            fail Error { reason: "large server threshold must be between 50 and 250" }
+        }
+    }
+    let store = tls.TrustStore.system() catch { _ => fail Error { reason: "cannot load TLS roots" } }
+    let roots = std.sync.Shared.new(move store)
+    defer roots.release()
+    let ready: std.sync.Channel<u64> = std.sync.Channel.new(bots.len())
+    defer ready.release()
+    let lookups: std.sync.Channel<FleetLookup> = std.sync.Channel.new(bots.len())
+    defer lookups.release()
+    let cells: Vec<FleetCell> = Vec.new_linear()
+    for _ in 0..bots.len() {
+        cells.push_linear(FleetCell { busy: std.sync.Atomic.new(0), answer: std.sync.Mutex.new(.None) })
+    }
+    let view = cells.view_linear()
+    scope {
+        let handlers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for _ in 0..workers { handlers.push_linear(move fork { fleet_worker(bots, view, ready, on) }) }
+        scope {
+            let jobs: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+            for _ in 0..setup { jobs.push_linear(move fork { fleet_setup(bots, view, lookups) }) }
+            scope {
+                let readers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+                for k in 0..loops {
+                    readers.push_linear(move fork { fleet_loop(bots, view, ready, lookups, roots, k, loops) })
+                }
+                std.Vec.drain_with(move readers) { move t => t.join_ok() }
+            }
+            lookups.close()
+            std.tasks.scope_token().cancel()
+            std.Vec.drain_with(move jobs) { move t => t.join_ok() }
+        }
+        ready.close()
+        std.Vec.drain_with(move handlers) { move t => t.join_ok() }
+    }
+    std.Vec.drain_with(move cells) { move cell =>
+        let FleetCell { busy, answer } = move cell
+        let _ = busy.into_inner()
+        let _ = answer.into_inner()
+    }
+    let failed = false
+    for i in 0..bots.len() {
+        bots[i].events.view_linear()[0].close()
+        if bots[i].gateway_error().is_some() { failed = true }
+    }
+    if failed { fail Error { reason: "one or more fleet bots failed, check gateway_error" } }
+}

@@ -1,0 +1,178 @@
+namespace discordblood
+
+priv struct FleetSlot {
+    socket: FleetSocket,
+    state: FleetSession,
+    active: bool = false,
+    looking: bool = false,
+    watched: bool = false,
+    handling: bool = false,
+}
+
+priv fn fleet_watch(mut poll: std.sys.Poller, fd: std.os.BorrowedFd, i: u64, write: bool) -> bool needs { std.sys.Poll } {
+    let want = if write { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
+    (try std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: i + 1 }, want)).is_ok()
+}
+
+priv fn fleet_save(move socket: FleetSocket, mut slot: FleetSlot, mut poll: std.sys.Poller, i: u64) -> FleetSocket needs { std.sys.Net, std.sys.Poll } {
+    slot.watched = true
+    match move socket {
+        .Idle => .Idle,
+        .Dial { fd, host } => {
+            if !fleet_watch(mut poll, fd.borrow(), i, true) { std.sys.Net.close_quiet(move fd); return .Idle }
+            .Dial { fd, host }
+        },
+        .Secure { hs } => {
+            if !fleet_watch(mut poll, hs.borrow_fd(), i, hs.wants_write()) { hs.close(); return .Idle }
+            .Secure { hs }
+        },
+        .Live { stream } => {
+            let write = stream.wants_write() || slot.state.ws.has_tx()
+            if !write && !slot.state.pending.is_empty() {
+                slot.watched = false
+            } else if !fleet_watch(mut poll, stream.borrow_fd(), i, write) {
+                stream.close()
+                return .Idle
+            }
+            .Live { stream }
+        },
+    }
+}
+
+priv fn fleet_store(move socket: FleetSocket, mut slot: FleetSlot, b: Bot, mut poll: std.sys.Poller, i: u64) needs { Io } {
+    let saved = fleet_save(move socket, mut slot, mut poll, i)
+    let old = std.mem.replace<FleetSocket>(mut slot.socket, move saved)
+    fleet_dispose(move old)
+    slot.active = !fleet_idle(slot.socket)
+    if !slot.active {
+        slot.watched = false
+        fleet_disconnected(mut slot.state, b, std.sys.Clock.now())
+    }
+}
+
+priv fn fleet_dispose(move old: FleetSocket) needs { std.sys.Net } {
+    match move old {
+        .Idle => (),
+        .Secure { hs } => hs.close(),
+        .Dial { fd, .. } => std.sys.Net.close_quiet(move fd),
+        .Live { stream } => stream.close(),
+    }
+}
+
+priv fn fleet_idle(socket: FleetSocket) -> bool { socket is .Idle }
+
+priv fn fleet_advance(move socket: FleetSocket, mut f: FleetSession, b: Bot, mut poll: std.sys.Poller, roots: std.sync.Shared<tls.TrustStore>, watched: bool, now: u64) -> FleetSocket needs { Io } {
+    match move socket {
+        .Idle => .Idle,
+        .Dial { fd, host } => {
+            std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? ()
+            if b.quit.is_set() || now >= f.due { std.sys.Net.close_quiet(move fd); return .Idle }
+            let tls_socket = fleet_tls(move fd, host, roots)
+            match move tls_socket {
+                .Secure { hs } => fleet_handshake(move hs, mut f, now),
+                other => move other,
+            }
+        },
+        .Secure { hs } => {
+            std.sys.Poll.deregister_fd(mut poll, hs.borrow_fd()) ?? ()
+            if b.quit.is_set() || now >= f.due { hs.close(); return .Idle }
+            fleet_handshake(move hs, mut f, now)
+        },
+        .Live { stream } => {
+            if watched { std.sys.Poll.deregister_fd(mut poll, stream.borrow_fd()) ?? () }
+            if b.quit.is_set() { fleet_finish(move stream, mut f, true); return .Idle }
+            fleet_pump(move stream, mut f, b, now)
+        },
+    }
+}
+
+priv fn fleet_drive(mut slot: FleetSlot, b: Bot, mut poll: std.sys.Poller, roots: std.sync.Shared<tls.TrustStore>, i: u64, now: u64) needs { Io } {
+    let socket = std.mem.replace<FleetSocket>(mut slot.socket, .Idle)
+    let next = fleet_advance(move socket, mut slot.state, b, mut poll, roots, slot.watched, now)
+    fleet_store(move next, mut slot, b, mut poll, i)
+}
+
+priv fn fleet_scan(mut slot: FleetSlot, b: Bot, cell: FleetCell, ready: std.sync.Channel<u64>, lookups: std.sync.Channel<FleetLookup>,
+    roots: std.sync.Shared<tls.TrustStore>, mut poll: std.sys.Poller, index: u64, i: u64, now: u64, admit: bool) -> bool needs { Io } {
+    let paused = !slot.state.pending.is_empty()
+    if slot.active && !paused && !slot.handling && now < slot.state.due && !b.quit.is_set() { return true }
+    if paused { fleet_drain(mut slot.state, b) }
+    if slot.active {
+        if b.quit.is_set() || slot.state.due <= now || paused && slot.state.pending.is_empty() {
+            fleet_drive(mut slot, b, mut poll, roots, i, now)
+        }
+    } else if b.quit.is_set() {
+        slot.looking = false
+    } else if slot.looking {
+        let reply = cell.answer.with { mut a => std.mem.replace(mut a, .None) }
+        if move reply is .Some(answer) {
+            slot.looking = false
+            match answer {
+                .Found(a) => {
+                    let socket = fleet_connect(mut slot.state, a, now)
+                    fleet_store(move socket, mut slot, b, mut poll, i)
+                },
+                .Retry => fleet_disconnected(mut slot.state, b, now),
+                .Failed(reason) => { let _ = stop_failed(b, reason) },
+            }
+        }
+    } else if admit && slot.state.due <= now && slot.state.pending.is_empty() {
+        let base = if slot.state.session.resume is .Some(r) && !r.url.is_empty() { r.url.clone() } else { slot.state.base.clone() }
+        slot.looking = lookups.try_send(FleetLookup { index, base }).is_ok()
+    }
+    slot.handling = fleet_schedule(b, cell, ready, index)
+    slot.handling || !b.quit.is_set() || slot.active || !slot.state.pending.is_empty()
+}
+
+priv fn fleet_loop(bots: [Bot], cells: [FleetCell], ready: std.sync.Channel<u64>, lookups: std.sync.Channel<FleetLookup>,
+    roots: std.sync.Shared<tls.TrustStore>, start: u64, step: u64) needs { Io } {
+    let count = 1 + (bots.len() - 1 - start) / step
+    let poll = std.sys.Poll.open() catch { std.sys.IoError { .. } => {
+        for i in 0..count { let _ = stop_failed(bots[start + i * step], "cannot open gateway poller") }
+        return
+    } }
+    let slots: Vec<FleetSlot> = Vec.new_linear()
+    for i in 0..count {
+        let session = Session.new(0, 1, bots[start + i * step].options.intents)
+        let state = FleetSession { session, ws: http.WsClient.closed() }
+        slots.push_linear(FleetSlot { socket: .Idle, state })
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    let scan: u64 = 0
+    let starting: u64 = 0
+    let failed = false
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= scan || failed {
+            scan = now + 5 * MS
+            let running = false
+            let cancel = std.tasks.scope_cancelled()
+            for i in 0..count {
+                let index = start + i * step
+                if cancel { bots[index].stop() }
+                if failed && !bots[index].quit.is_set() { let _ = stop_failed(bots[index], "gateway poll failed") }
+                let before = slots[i].looking || slots[i].active && !slots[i].state.session.ready
+                if fleet_scan(mut slots[i], bots[index], cells[index], ready, lookups, roots, mut poll, index, i, now, starting < 64) {
+                    running = true
+                }
+                let after = slots[i].looking || slots[i].active && !slots[i].state.session.ready
+                if before && !after { starting -= 1 }
+                if !before && after { starting += 1 }
+            }
+            if !running { break }
+        }
+        if failed { std.sys.Clock.sleep(std.time.nanos(MS)); continue }
+        let .Ok(n) = try http.poll.wait_once(mut poll, mut events, .Some(5 * MS)) else { failed = true; continue }
+        for j in 0..n {
+            let i = events[j].token.raw - 1
+            if !slots[i].active { continue }
+            let index = start + i * step
+            let before = !slots[i].state.session.ready
+            fleet_drive(mut slots[i], bots[index], mut poll, roots, i, std.sys.Clock.now())
+            if before && (!slots[i].active || slots[i].state.session.ready) { starting -= 1 }
+            slots[i].handling = fleet_schedule(bots[index], cells[index], ready, index)
+        }
+    }
+    std.sys.Poll.close(mut poll) ?? ()
+    std.Vec.drain_with(move slots) { move slot => fleet_dispose(move slot.socket) }
+}

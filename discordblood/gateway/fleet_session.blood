@@ -1,0 +1,156 @@
+namespace discordblood
+
+priv enum FleetWrite { Identify(IdentifyKey), Resume, Control, Command(GatewayCommand) }
+
+priv struct FleetSession {
+    session: Session,
+    base: str = "",
+    pace: u64 = 1,
+    ws: http.WsClient,
+    sender: GatewaySender = GatewaySender {},
+    login: Option<u64> = .None,
+    writes: Vec<FleetWrite> = [],
+    write_until: u64 = 0,
+    pending: std.VecDeque<Pending> = std.VecDeque.new(),
+    began: u64 = 0,
+    delay: u64 = 0,
+    due: u64 = 0,
+    closed: Option<u64> = .None,
+}
+
+priv fn fleet_mask() -> Option<[u8; 4]> needs { std.sys.Random } {
+    let .Ok(v) = try std.sys.Random.bytes(4) else { return .None }
+    if v.len() != 4 { return .None }
+    .Some([v[0], v[1], v[2], v[3]])
+}
+
+priv fn fleet_send(mut f: FleetSession, text: str, move kind: FleetWrite, now: u64) -> bool needs { std.sys.Random } {
+    if !gateway_has_room(mut f.sender.window, now) || f.sender.window.sent.len() + f.writes.len() >= GATEWAY_SEND_LIMIT { return false }
+    let .Some(mask) = fleet_mask() else { return false }
+    if (try f.ws.send_text(text, mask)).is_err() { return false }
+    f.writes.push(move kind)
+    true
+}
+
+priv fn fleet_written(mut f: FleetSession, b: Bot, now: u64, ok: bool) {
+    for kind in f.writes {
+        if kind is .Identify(key) { finish_identify(b, key, now) }
+        if !ok { continue }
+        match kind {
+            .Command(command) => command_sent(mut f.sender, b, command, now),
+            .Control => gateway_sent(mut f.sender.window, now, false),
+            _ => {
+                gateway_sent(mut f.sender.window, now, false)
+                f.session.login_sent(now)
+            },
+        }
+    }
+    f.writes.clear()
+    f.write_until = 0
+}
+
+priv fn fleet_outgoing(mut f: FleetSession, b: Bot, now: u64) -> bool needs { std.sys.Clock, std.sys.Random } {
+    if !f.pending.is_empty() { f.session.paused() }
+    match f.session.tick(now) {
+        .Send(text) => return fleet_send(mut f, text, .Control, now),
+        .Reconnect { .. } => return false,
+        _ => (),
+    }
+    if f.login is .Some(at) && now >= at {
+        let key = identify_key(b, f.session.shard, f.pace)
+        if reserve_identify(b, key) is .Some(next) {
+            f.login = .Some(next)
+        } else {
+            f.login = .None
+            let text = shard_identify(b, f.session, mut f.sender.presence)
+            if !fleet_send(mut f, text, .Identify(key), now) {
+                finish_identify(b, key, now)
+                return false
+            }
+        }
+    }
+    if f.session.ready && next_command(mut f.sender, b, f.session) is .Some(command) {
+        let text = match command {
+            .Presence(update) => update.frame.clone(),
+            .Query(item) => item.frame.clone(),
+        }
+        return fleet_send(mut f, text, .Command(command), now)
+    }
+    true
+}
+
+priv fn fleet_offer(mut f: FleetSession, b: Bot, move event: Pending) {
+    if !f.pending.is_empty() { f.pending.push_back(move event); return }
+    if (try offer_event(b, move event)) is .Err(back) { f.pending.push_back(move back) }
+}
+
+priv fn fleet_drain(mut f: FleetSession, b: Bot) {
+    while f.pending.pop_front() is .Some(item) {
+        if (try offer_event(b, move item)) is .Err(back) {
+            f.pending.push_front(move back)
+            return
+        }
+    }
+}
+
+priv fn fleet_frame(mut f: FleetSession, b: Bot, text: str, now: u64) -> bool needs { std.sys.Clock, std.sys.Random } {
+    let ready = f.session.ready
+    let hello = f.session.interval == 0
+    match f.session.receive(text, now, random(), b.token) {
+        .Nothing => (),
+        .Send(reply) => return fleet_send(mut f, reply, if hello { .Resume } else { .Control }, now),
+        .Identify => f.login = .Some(now),
+        .Dispatch { name, json, sequence } => {
+            let event = Event { shard: f.session.shard, name, json, sequence }
+            let item = prepare_event(b, f.session, ready, move event)
+            fleet_offer(mut f, b, move item)
+        },
+        .Reconnect { .. } => return false,
+    }
+    true
+}
+
+priv fn fleet_input(mut f: FleetSession, b: Bot, plain: [u8], now: u64) -> bool needs { std.sys.Clock, std.sys.Random } {
+    let frames: Vec<http.WsEvent> = []
+    let decoded = try f.ws.receive(plain, mut frames)
+    for event in frames {
+        match event {
+            .Message(.Text(text)) => { if !fleet_frame(mut f, b, text, now) { return false } },
+            .Message(.Binary(bytes)) => {
+                if !b.options.compress { return false }
+                let .Some(text) = inflate_payload(bytes, MAX_PAYLOAD) else { return false }
+                if !fleet_frame(mut f, b, text, now) { return false }
+            },
+            .Closed(.Clean(.Status { code, .. })) => { f.closed = .Some(code.to_u64()); return false },
+            .Closed(_) => return false,
+            _ => (),
+        }
+    }
+    while f.ws.has_pending_reply() {
+        let .Some(mask) = fleet_mask() else { return false }
+        if !f.ws.encode_next_reply(mask) { return false }
+    }
+    decoded.is_ok()
+}
+
+priv fn fleet_disconnected(mut f: FleetSession, b: Bot, now: u64) needs { std.sys.Clock, std.sys.Random } {
+    fleet_written(mut f, b, now, false)
+    let shard = f.session.shard
+    let close_code = std.mem.replace(mut f.closed, .None)
+    let terminal = close_code is .Some(code) && !f.session.closed(code)
+    let duration = if f.session.ready { now.saturating_sub(f.began) } else { 0 }
+    if std.mem.replace(mut f.session.ready, false) {
+        let json = std.json.encode(Disconnect { close_code })
+        fleet_offer(mut f, b, connection_event(b, shard, EVENT_DISCONNECT, move json))
+    }
+    if terminal && close_code is .Some(code) {
+        let _ = stop_failed(b, "shard $shard: ${close_reason(code)}")
+        let json = std.json.encode(TerminalDisconnect { close_code: code })
+        fleet_offer(mut f, b, connection_event(b, shard, EVENT_TERMINAL_DISCONNECT, move json))
+    }
+    f.ws = http.WsClient.closed()
+    f.sender = GatewaySender {}
+    f.login = .None
+    f.delay = next_delay(f.delay, duration)
+    f.due = now + f.delay + random() % (f.delay / 2 + 1)
+}
