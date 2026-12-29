@@ -57,6 +57,24 @@ test "REST errors distinguish missing codes, zero, rate limits and local failure
     }
 }
 
+test "redirects fail deletion and webhook execution without replaying or exposing the body" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let id = Id { value: 7 }
+        http.ClientStubCtrl.on_delete("/api/v10/channels/7/messages/11", 302, "secret")
+        let .Err(deletion) = try b.delete_message(id, Id { value: 11 }) else { assert false; return }
+        assert deletion.status == .Some(302) && deletion.reason == "Discord returned HTTP 302"
+        assert http.ClientStubCtrl.request_count() == 1
+
+        http.ClientStubCtrl.on_post("/api/v10/webhooks/7/fake.token", 307, r#"{"message":"secret"}"#)
+        let result = try b.execute_webhook(id, std.Redacted.new("fake.token"), MessageSend { content: "hi" })
+        let .Err(webhook) = result else { assert false; return }
+        assert webhook.status == .Some(307) && webhook.reason == "Discord returned HTTP 307"
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
+
 test "gateway discovery reads the full session limit" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("test", Options { intents: 0 })
