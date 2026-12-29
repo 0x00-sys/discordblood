@@ -1,10 +1,10 @@
 namespace discordblood
 
 @derive(std.Json)
-priv struct GuildPermissions { permissions: str }
+priv struct ComputedPermissions { permissions: str }
 
 priv fn Bot.guild_permissions(b: Bot, route: str, target: Id) -> str needs { Io } fails { Error } {
-    let result = b.request(.Get, "$route/$target", "GET $route/:target", "")?.decode<GuildPermissions>()?
+    let result = b.request(.Get, "$route/$target", "GET $route/:target", "")?.decode<ComputedPermissions>()?
     check_role_permissions(result.permissions) catch { _ => fail Error { reason: "invalid guild permissions" } }
     result.permissions
 }

@@ -114,10 +114,10 @@ test "computed permissions share buckets across targets and implicit options" {
         let url = "https://discord.com/api/v10/channels/7/permissions"
         http.ClientStubCtrl.on(.Get, .Url { url: "$url/member/8" }, 200, r#"{"permissions":"0"}"#)
         http.ClientStubCtrl.on(.Get, .Url { url: "$url/member/9?implicit=false" }, 200, r#"{"permissions":"9007199254740993"}"#)
-        http.ClientStubCtrl.on(.Get, .Url { url: "$url/role/8?implicit=true" }, 200, r#"{"permissions":"1024"}"#)
+        http.ClientStubCtrl.on(.Get, .Url { url: "$url/role/8?implicit=true" }, 200, r#"{"permissions":"18446744073709551617"}"#)
         assert b.channel_member_permissions(channel, Id { value: 8 }, .None)? == "0"
         assert b.channel_member_permissions(channel, Id { value: 9 }, .Some(false))? == "9007199254740993"
-        assert b.channel_role_permissions(channel, Id { value: 8 }, .Some(true))? == "1024"
+        assert b.channel_role_permissions(channel, Id { value: 8 }, .Some(true))? == "18446744073709551617"
         let routes = b.limits.with { mut limits => limits.buckets.keys() }
         assert routes.len() == 2 && routes.contains("GET /channels/7/permissions/member/:target")
         assert routes.contains("GET /channels/7/permissions/role/:target")

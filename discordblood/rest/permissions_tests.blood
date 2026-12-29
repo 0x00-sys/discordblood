@@ -25,6 +25,21 @@ test "guild permissions preserve decimal bits and share routes across targets" {
     }
 }
 
+test "invalid decimal permissions identify the channel or guild" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("test", Options { intents: 0 })
+        defer b.close()
+        let role = Id { value: 20 }
+        let body = r#"{"permissions":"1 2"}"#
+        http.ClientStubCtrl.on_get("/api/v10/channels/7/permissions/role/20", 200, body)
+        http.ClientStubCtrl.on_get("/api/v10/guilds/10/permissions/role/20", 200, body)
+        let channel = try b.channel_role_permissions(Id { value: 7 }, role, .None)
+        let guild = try b.guild_role_permissions(Id { value: 10 }, role)
+        assert channel is .Err(Error { reason: "invalid channel permissions" })
+        assert guild is .Err(Error { reason: "invalid guild permissions" })
+    }
+}
+
 test "guild permissions reject malformed replies and propagate HTTP errors" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("test", Options { intents: 0 })
