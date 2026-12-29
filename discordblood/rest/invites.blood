@@ -115,22 +115,26 @@ pub fn Bot.create_invite_with_csv(
     if data.target_user_ids.is_some() { fail Error { reason: "cannot combine target_user_ids with a CSV" } }
     if csv.trim_view().is_empty() { fail Error { reason: "empty invite target CSV" } }
     check_invite_create(data)?
+    let (mime, body) = invite_csv_body(csv, std.json.encode(data))?
+    let path = "/channels/$channel/invites"
+    let options = RequestOptions { audit_reason: audit_reason.clone() }
+    b.request_raw(.Post, path, "POST $path", mime, move body, options)?.decode<Invite>()?
+}
+
+priv fn invite_csv_body(csv: str, json: str = "") -> (str, Vec<u8>) needs { std.sys.Random } fails { Error } {
     let bytes = std.sys.Random.bytes(24) catch { _ => fail Error { reason: "cannot create upload boundary" } }
     let boundary = std.enc.hex_str(bytes)
-    let start = "--$boundary\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n"
-    let file = "\r\n--$boundary\r\nContent-Disposition: form-data; name=\"target_users_file\"; filename=\"users.csv\"\r\nContent-Type: text/csv\r\n\r\n"
+    let payload = if json.is_empty() { "" } else {
+        "--$boundary\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n$json\r\n"
+    }
+    let file = "--$boundary\r\nContent-Disposition: form-data; name=\"target_users_file\"; filename=\"users.csv\"\r\nContent-Type: text/csv\r\n\r\n"
     let end = "\r\n--$boundary--\r\n"
-    let json = std.json.encode(data)
-    let body = std.bytes.Bytes.with_capacity(start.len() + json.len() + file.len() + csv.len() + end.len())
-    body.push_str(start)
-    body.push_str(json)
+    let body = std.bytes.Bytes.with_capacity(payload.len() + file.len() + csv.len() + end.len())
+    body.push_str(payload)
     body.push_str(file)
     body.push_str(csv)
     body.push_str(end)
-    let path = "/channels/$channel/invites"
-    let mime = "multipart/form-data; boundary=$boundary"
-    let options = RequestOptions { audit_reason: audit_reason.clone() }
-    b.request_raw(.Post, path, "POST $path", mime, std.bytes.Bytes.into_vec(move body), options)?.decode<Invite>()?
+    ("multipart/form-data; boundary=$boundary", std.bytes.Bytes.into_vec(move body))
 }
 
 pub fn Bot.invite(b: Bot, code: str, query: InviteQuery) -> Invite needs { Io } fails { Error } {

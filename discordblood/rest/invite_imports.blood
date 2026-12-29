@@ -24,16 +24,8 @@ pub fn Bot.invite_target_users_csv(b: Bot, code: str) -> str needs { Io } fails 
 pub fn Bot.replace_invite_target_users(b: Bot, code: str, csv: str) needs { Io } fails { Error } {
     let path = invite_path(code)?
     if csv.trim_view().is_empty() { fail Error { reason: "empty invite target CSV" } }
-    let bytes = std.sys.Random.bytes(24) catch { _ => fail Error { reason: "cannot create upload boundary" } }
-    let boundary = std.enc.hex_str(bytes)
-    let start = "--$boundary\r\nContent-Disposition: form-data; name=\"target_users_file\"; filename=\"users.csv\"\r\nContent-Type: text/csv\r\n\r\n"
-    let end = "\r\n--$boundary--\r\n"
-    let body = std.bytes.Bytes.with_capacity(start.len() + csv.len() + end.len())
-    body.push_str(start)
-    body.push_str(csv)
-    body.push_str(end)
-    let _ = b.request_raw(.Put, "$path/target-users", "PUT /invites/:code/target-users",
-        "multipart/form-data; boundary=$boundary", std.bytes.Bytes.into_vec(move body))?
+    let (mime, body) = invite_csv_body(csv)?
+    let _ = b.request_raw(.Put, "$path/target-users", "PUT /invites/:code/target-users", mime, move body)?
 }
 
 pub fn Bot.invite_import_status(b: Bot, code: str) -> InviteImport needs { Io } fails { Error } {
