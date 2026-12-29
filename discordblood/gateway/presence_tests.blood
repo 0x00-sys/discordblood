@@ -127,8 +127,7 @@ test "invalid presence never replaces a pending update" {
     let b = Bot.new("test", Options { intents: 0 })
     defer b.close()
     b.set_presence(Presence {})?
-    let big = ""
-    for _ in 0..2050 { big.push("é") }
+    let big = std.text.repeat("é", 2050)
     assert (try b.set_presence(Presence { activities: [Activity { name: big }] })).is_err()
     assert (try b.set_presence(Presence { status: "busy" })).is_err()
     assert (try b.set_presence(Presence { activities: [Activity { name: "" }] })).is_err()
