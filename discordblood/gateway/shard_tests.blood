@@ -275,23 +275,26 @@ test "Identify, presence and every queued command share the connection window" {
     }
 }
 
-test "scheduled and requested heartbeats use the reserve and Resume starts a fresh window" {
+test "scheduled and requested heartbeats exhaust only their sender's reserve" {
     provide { std.sys.Clock.Test } {
         let s = started()
+        s.interval = 40 * SECOND
         let sender = GatewaySender {}
+        let other = GatewaySender {}
         for _ in 0..115 { gateway_sent(mut sender.window, 0, true) }
         assert s.tick(0) is .Send(_)
+        assert !can_send_command(mut sender.window, s, 0)
         assert send_control(mut sender, { => true }) == .Some(0)
         for _ in 0..4 {
             assert get(mut s, r#"{"op":1}"#, 0) is .Send(_)
             assert send_control(mut sender, { => true }) == .Some(0)
         }
-        assert send_control(mut sender, { => assert false; true }).is_none()
         s.opened(0)
-        assert get(mut s, HELLO, 0) is .Send(_)
-        let replacement = GatewaySender {}
-        assert send_control(mut replacement, { => true }) == .Some(0)
-        assert replacement.window.sent.len() == 1
+        let .Send(resume) = get(mut s, HELLO, 0) else { assert false; return }
+        assert std.json.Cursor.new(resume).field("op")?.as_u64()? == 6
+        assert send_control(mut other, { => true }) == .Some(0)
+        assert other.window.sent.len() == 1 && other.window.commands == 0
+        assert send_control(mut sender, { => assert false; true }).is_none()
     }
 }
 
