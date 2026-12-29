@@ -264,6 +264,7 @@ Compared discordgo `a23b69d` with discordblood `0d243b3` and the auto moderation
 
 - [x] Status and activity
 - [x] Request server members
+- [x] Reject zero guild IDs before queuing member requests
 - [x] Compression
 - [x] Permission calculations
 

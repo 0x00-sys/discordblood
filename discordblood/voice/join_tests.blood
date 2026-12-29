@@ -192,7 +192,8 @@ test "voice join rejects missing intent and invalid IDs" {
         assert (try disabled.request_voice_join(r)).is_err()
         let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
         defer b.close()
-        assert (try b.request_voice_join(VoiceJoinRequest { guild_id: Id { value: 0 }, ..r })).is_err()
+        let result = try b.request_voice_join(VoiceJoinRequest { guild_id: Id { value: 0 }, ..r })
+        assert result is .Err(Error { reason: "expected a guild and voice channel" })
         assert (try b.request_voice_join(VoiceJoinRequest { channel_id: Id { value: 0 }, ..r })).is_err()
     }
 }

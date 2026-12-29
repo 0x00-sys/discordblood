@@ -15,6 +15,7 @@ priv struct GatewayRequests {
 }
 
 priv fn check_request_shard(b: Bot, guild: Id) fails { Error } {
+    if guild.value == 0 { fail Error { reason: "expected a guild" } }
     let .Ok(ids) = b.selected else { fail Error { reason: "invalid shard selection" } }
     if ids.is_empty() { return }
     let id = (guild.value >> 22) % b.options.shards

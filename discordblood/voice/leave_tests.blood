@@ -95,7 +95,7 @@ test "voice leave preserves other requests and keeps a sent join if the queue is
         defer b.close()
         let r = voice_request()
         let other = Id { value: 10 }
-        assert (try b.request_voice_leave(Id { value: 0 })).is_err()
+        assert (try b.request_voice_leave(Id { value: 0 })) is .Err(Error { reason: "expected a guild" })
         start_voice_join(b)?
         b.request_members(MemberRequest { guild_id: r.guild_id, filter: .All })?
         b.request_voice_join(VoiceJoinRequest { guild_id: other, ..r })?
