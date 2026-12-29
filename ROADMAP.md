@@ -287,7 +287,7 @@ The [optional voice package](native/README.md) provides both on Linux x86-64.
 - [x] Discover the public IP address and port over UDP
 - [x] Select the transport mode once per session and check the session description
 - [x] Allow service-backed voice encryption during join, gateway replay and audio delivery
-- [x] Reuse secure setup for replacement servers and channel moves with a voice driver
+- [x] Reuse secure setup for replacement servers, channel moves and shard restores with a voice driver
 - [x] Keep a driver timer across media calls and resumes without holding a borrow on the connection
 - [x] Supply an optional libdave backend for MLS and Opus frames
 - [x] Protect RTP packets with `aead_xchacha20_poly1305_rtpsize`

@@ -18,7 +18,7 @@ pub fn VoiceGateway.request_rejoin(mut g: VoiceGateway, b: Bot) -> bool needs { 
         if join.generation != id.generation || !voice_gateway_matches(g, issued) { return false }
         g.issuance = issued.issuance
         true
-    })?
+    }, { _ => () })?
     if queued { g.recovery.action = .Some(.Stop) }
     queued
 }
@@ -29,8 +29,8 @@ pub fn VoiceDaveGateway.request_rejoin<B: ?Discard>(mut g: VoiceDaveGateway<B>, 
     g.gateway.request_rejoin(b)?
 }
 
-priv fn request_voice_recovery(b: Bot, guild: Id, expired: bool, current: VoiceJoin -> bool) -> bool
-    needs { std.sys.Clock } fails { Error } {
+priv fn request_voice_recovery(b: Bot, guild: Id, expired: bool, current: VoiceJoin -> bool,
+    on_queued: u64 -> ()) -> bool needs { std.sys.Clock } fails { Error } {
     if b.quit.is_set() { fail Error { reason: "the bot is stopping" } }
     let queued: Option<bool> = b.requests.with { mut q =>
         let now = std.sys.Clock.now()
@@ -39,6 +39,7 @@ priv fn request_voice_recovery(b: Bot, guild: Id, expired: bool, current: VoiceJ
         if !current(join) { return .Some(false) }
         let request = join.request
         if !queue_voice_join(mut q, request, now, b.options.queue, expired) { return .None }
+        on_queued(q.voice_generation)
         .Some(true)
     }
     let .Some(result) = queued else { fail Error { reason: "voice join queue full" } }

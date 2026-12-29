@@ -38,11 +38,23 @@ priv fn voice_ready_session(mut q: GatewayRequests, e: Event, shards: u64) {
     }
 }
 
-/// Call per guild on READY. If queued, use apply_voice_move on both voice updates. Retry a full queue with the same event.
+/// For a standalone gateway, call on READY and use apply_voice_move on both updates.
 pub fn Bot.restore_voice_connection(b: Bot, guild: Id, e: Event) -> bool needs { std.sys.Clock } fails { Error } {
+    request_voice_restore(b, guild, e, .None, { _ => () })?
+}
+
+/// On READY, retry a full queue with the same event. Keep this session for both voice updates.
+pub fn VoiceSession.request_restore(mut s: VoiceSession, b: Bot, e: Event) -> bool needs { std.sys.Clock } fails { Error } {
+    let current = s
+    request_voice_restore(b, current.guild, e, .Some(current.generation), { generation => s.generation = generation })?
+}
+
+priv fn request_voice_restore(b: Bot, guild: Id, e: Event, expected: Option<u64>, on_queued: u64 -> ())
+    -> bool needs { std.sys.Clock } fails { Error } {
     let .Some(ready) = e.decode<Ready>("READY")? else { return false }
     let session = VoiceRestore { shard: e.shard, session_id: ready.session_id.clone() }
     request_voice_recovery(b, guild, false, { join =>
-        join.change is .Restore && join.restore == .Some(session.clone())
-    })?
+        (expected.is_none() || expected == .Some(join.generation)) &&
+            join.change is .Restore && join.restore == .Some(session.clone())
+    }, on_queued)?
 }
