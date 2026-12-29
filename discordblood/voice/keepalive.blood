@@ -39,12 +39,6 @@ pub fn VoiceKeepalive.closed(mut k: VoiceKeepalive, s: VoiceKeepaliveSocket) {
     k.deadline = .None
 }
 
-priv fn keepalive_write_failed(mut k: VoiceKeepalive, s: VoiceKeepaliveSocket) -> Option<VoiceRecovery> {
-    if k.deadline.is_none() || !same_keepalive_socket(k, s) { return .None }
-    k.deadline = .None
-    .Some(.Rejoin)
-}
-
 priv fn keepalive_packet(mut k: VoiceKeepalive, now: u64) -> Option<std.bytes.Bytes> {
     let .Some(deadline) = k.deadline else { return .None }
     if now < deadline { return .None }
@@ -60,8 +54,9 @@ pub fn VoiceKeepalive.tick(mut k: VoiceKeepalive, s: VoiceKeepaliveSocket, now: 
     needs { std.sys.Net } {
     if !same_keepalive_socket(k, s) { return .None }
     let .Some(packet) = keepalive_packet(mut k, now) else { return .None }
-    if (try std.sys.Net.send(s.socket, packet)).is_err() { return keepalive_write_failed(mut k, s) }
-    .None
+    if (try std.sys.Net.send(s.socket, packet)).is_ok() { return .None }
+    k.deadline = .None
+    .Some(.Rejoin)
 }
 
 /// Holds the socket identity without keeping the connection borrowed between driver calls.
@@ -90,6 +85,8 @@ pub fn VoiceDriverTimer.tick<D: ?Discard, B: ?Discard + VoiceTransportBackend>(
     mut t: VoiceDriverTimer, mut c: VoiceConnection<D, B>, b: Bot) -> u64
     needs { std.sys.Net, std.sys.Clock } fails { Error } {
     let socket = driver_socket(t, c.session(), c.socket)?
+    // Let the gateway drain buffered messages and the close before UDP can trigger a rejoin.
+    if c.gateway.gateway.conn is .Some(ws) && !(ws.phase() is .Open) { return std.u64.MAX }
     let _ = t.timer.tick(socket, std.sys.Clock.now())
     if t.timer.wake_at() is .Some(wake) { return wake }
     let _ = c.request_udp_rejoin(b, t.timer, socket)?

@@ -322,6 +322,7 @@ Signaling and routing stay in discordblood. Use the optional native package or s
 - [x] Apply the voice message size limit during resume and back off after repeated oversized messages
 - [x] Send UDP keepalives and recover from write failures only if the socket is still current
 - [x] Start one fresh join on UDP keepalive failure while connected or waiting for Resumed
+- [x] Drain buffered voice messages and a queued close before the driver sends a UDP keepalive
 - [x] Replace a pending WebSocket resume with one fresh join on UDP failure
 - [x] Ignore stale events, retries and teardown from a previous connection or join
 - [x] Keep voice joins, moves and cached states on partial updates and stale disconnects
