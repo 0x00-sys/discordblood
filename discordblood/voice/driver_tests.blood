@@ -12,10 +12,13 @@ priv fn receive_dave_participants<B: ?Discard + std.Storable + VoiceDaveParticip
 
 test "DAVE ignores an in-flight commit during reset without sending ready or requesting another key" {
     let t = DaveTransitions { prepared: 1 }
-    let frame = http.WsMessage.Binary([0, 1, 29, 0, 4, 1])
+    let frame = http.WsMessage.Binary([0, 1, 29, 0, 4, 1, 2])
+    let calls: u64 = 0
     let reply = process_mls({ action =>
-        assert action is .Message(.AnnounceCommit { .. })
+        calls += 1
+        assert action is .Message(.AnnounceCommit { transition_id, commit }) && transition_id == 4 && commit.eq(b"\x01\x02")
         .Ignored
     }, 1, mut t, frame)?
-    assert reply.is_none() && t.pending.is_none() && t.active.is_none()
+    assert calls == 1 && reply.is_none()
+    assert t.prepared == 1 && t.pending.is_none() && t.active.is_none()
 }
