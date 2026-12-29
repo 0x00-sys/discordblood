@@ -77,7 +77,7 @@ test "bot webhook routes can move a webhook, clear its avatar and delete it" {
     }
 }
 
-test "webhook token routes omit bot authorization and rate limit keys" {
+test "webhook token routes omit bot authorization and share an anonymous bucket by webhook ID" {
     assert std.json.encode(WebhookTokenEdit { avatar: .Clear }) == r#"{"avatar":null}"#
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("test", Options { intents: 0 })
@@ -101,6 +101,9 @@ test "webhook token routes omit bot authorization and rate limit keys" {
         }
         assert seen[1].body is .Json { data } && data == r#"{"name":"new","avatar":"data:image/png;base64,AAAA"}"#
         assert b.limits.with { mut l => l.buckets.is_empty() }
+        b.logins.anonymous.with_mutex { mut l =>
+            assert l.buckets.len() == 1 && l.buckets.contains("/webhooks/20")
+        }
     }
 }
 
