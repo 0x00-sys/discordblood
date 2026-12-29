@@ -25,7 +25,7 @@ priv fn cache_reaction(mut c: Cache, e: Event) fails { std.json.Bad } {
     let change = std.json.decode<ReactionEvent>(e.json)?
     let key = CacheKey.Message(change.message_id)
     let .Some(old) = c.entries.get_view(key) else { return }
-    if old.channel != .Some(change.channel_id) || !in_channel_scope(old, change.guild_id, e.shard) { return }
+    if !matches_message(old, e.shard, change.channel_id, change.guild_id) { return }
     let patch = std.json.decode<MessageReactions>(old.json)?
     if !update_reactions(mut patch.reactions, e.name, change, c.bot_id) { return }
     let json = merge_fields(old.json, std.json.encode(patch))?

@@ -102,7 +102,7 @@ priv fn cache_thread_members(mut c: Cache, e: Event) fails { std.json.Bad } {
     }
     for user in change.removed_member_ids {
         let key = CacheKey.ThreadMember { thread, user }
-        if c.entries.get_view(key) is .Some(item) && item.guild == .Some(guild) {
+        if c.entries.get_view(key) is .Some(item) && item.shard == e.shard && item.guild == .Some(guild) {
             cache_remove(mut c, key)
         }
     }

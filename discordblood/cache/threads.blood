@@ -25,14 +25,13 @@ priv struct ChannelChange {
 }
 
 priv fn in_channel_scope(item: Record, guild: Option<Id>, shard: u64) -> bool {
-    if guild.is_some() && item.guild.is_some() { item.guild == guild }
-    else { item.shard == shard }
+    item.shard == shard && (guild.is_none() || item.guild.is_none() || item.guild == guild)
 }
 
 priv fn forget_channels(mut c: Cache, channels: Set<Id>, guild: Option<Id>, shard: u64) {
     if channels.len() == 0 { return }
     forget(mut c) { _, item =>
-        item.shard == shard && in_channel_scope(item, guild, shard) && item.channel is .Some(id) && channels.contains(id)
+        in_channel_scope(item, guild, shard) && item.channel is .Some(id) && channels.contains(id)
     }
 }
 
@@ -99,6 +98,7 @@ priv struct ThreadListSync {
 priv fn sync_threads(mut c: Cache, e: Event) fails { std.json.Bad } {
     let sync = std.json.decode<ThreadListSync>(e.json)?
     let guild = sync.guild_id
+    if guild_cache_shard(c, guild) is .Some(owner) && owner != e.shard { return }
     let all = sync.channel_ids is .Unchanged
     let parents = Set.new<Id>()
     if sync.channel_ids is .Set(ids) {
@@ -128,19 +128,26 @@ priv fn sync_threads(mut c: Cache, e: Event) fails { std.json.Bad } {
     let stale = Set.new<Id>()
     let bot = c.bot_id
     let replace_members = sync.members is .Set(_)
-    forget(mut c) { key, item =>
-        let scoped = item.guild == .Some(guild) && match item.thread_parent {
+    let replaced: Vec<CacheKey> = []
+    let conflict = false
+    c.entries.for_each { key, item =>
+        if item.shard != e.shard || item.guild != .Some(guild) {
+            if key is .ThreadMember { thread, .. } && incoming.contains(thread) { conflict = true }
+            return
+        }
+        let scoped = match item.thread_parent {
             .NotThread => false,
             .Unknown => all,
             .Known(id) => all || parents.contains(id),
         }
-        if scoped && item.channel is .Some(id) { let _ = stale.insert(id) }
-        scoped && match key {
-            .Channel(_) => true,
-            .ThreadMember { user, .. } => replace_members && bot == .Some(user),
-            _ => false,
+        if !scoped { return }
+        if item.channel is .Some(id) { let _ = stale.insert(id) }
+        if key is .Channel(_) || (key is .ThreadMember { user, .. } && replace_members && bot == .Some(user)) {
+            replaced.push(key)
         }
     }
+    if conflict { return }
+    for key in replaced { cache_remove(mut c, key) }
     for thread in sync.threads {
         if thread.thread_metadata is .Some(meta) && meta.archived { let _ = stale.insert(thread.id) }
         else { let _ = stale.remove(thread.id) }

@@ -8,6 +8,27 @@ priv fn thread_changes(b: Bot, move json: str) {
     cache_event(b, Event { shard: 0, name: "THREAD_MEMBERS_UPDATE", json: move json })
 }
 
+test "another shard cannot update or remove thread members in the same guild" {
+    for limit in 1..=2 {
+        let b = Bot.new("test", Options { intents: 0, cache_limit: limit, cache_types: .Some([.Thread, .ThreadMember]) })
+        defer b.close()
+        thread_ready(b)
+        let thread = Id { value: 4 }
+        let bot = Id { value: 9 }
+        cache_event(b, Event { shard: 0, name: "THREAD_CREATE", json: r#"{"id":4,"guild_id":3,"type":11,
+            "member_count":1,"member":{"join_timestamp":"a","flags":1}}"# })
+        cache_event(b, Event { shard: 1, name: "THREAD_MEMBER_UPDATE", json:
+            r#"{"id":4,"guild_id":3,"join_timestamp":"b","flags":2}"# })
+        assert b.cached_thread_member(thread, bot).get()?.flags == 1
+        let remove = r#"{"id":4,"guild_id":3,"member_count":0,"removed_member_ids":[9]}"#
+        cache_event(b, Event { shard: 1, name: "THREAD_MEMBERS_UPDATE", json: remove.clone() })
+        assert b.cached_thread_member(thread, bot).get()?.flags == 1
+        if limit == 2 { assert b.cached_channel(thread).get()?.member_count == 1 }
+        thread_changes(b, move remove)
+        assert b.cached_thread_member(thread, bot).is_none()
+    }
+}
+
 test "guild threads recover omitted membership IDs even after the ready user leaves the cache" {
     let b = Bot.new("test", Options { intents: 0, cache_limit: 4 })
     defer b.close()

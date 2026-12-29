@@ -4,6 +4,21 @@ priv fn react(b: Bot, name: str, fields: str) {
     cache_event(b, Event { shard: 0, name: "MESSAGE_REACTION_$name", json: "{\"message_id\":\"1\",\"channel_id\":\"2\",$fields}" })
 }
 
+test "another shard cannot change reactions with a matching guild ID" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 1, cache_types: .Some([.Message]) })
+    defer b.close()
+    remember(b, 1)
+    let id = Id { value: 1 }
+    let json = r#"{"message_id":1,"channel_id":2,"guild_id":3,"user_id":7,"emoji":{"name":"wave"}}"#
+    cache_event(b, Event { shard: 1, name: "MESSAGE_REACTION_ADD", json: json.clone() })
+    assert b.cached_reactions(id).get()?.is_empty()
+    cache_event(b, Event { shard: 0, name: "MESSAGE_REACTION_ADD", json: json.clone() })
+    cache_event(b, Event { shard: 1, name: "MESSAGE_REACTION_REMOVE_ALL", json: move json })
+    assert b.cached_reactions(id).get()?.len() == 1
+    react(b, "REMOVE", r#""user_id":7,"emoji":{"name":"wave"}"#)
+    assert b.cached_reactions(id).get()?.is_empty()
+}
+
 test "cached reactions count bot events once per kind and keep other users" {
     let b = Bot.new("test", Options { intents: 0, cache_limit: 1 })
     defer b.close()

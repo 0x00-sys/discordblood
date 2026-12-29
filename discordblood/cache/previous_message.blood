@@ -17,7 +17,7 @@ pub fn Event.previous_message(e: Event) -> Option<Message> {
 }
 
 priv fn matches_message(old: Record, shard: u64, channel: Id, guild: Option<Id>) -> bool {
-    old.shard == shard && old.channel == .Some(channel) && in_channel_scope(old, guild, shard)
+    old.channel == .Some(channel) && in_channel_scope(old, guild, shard)
 }
 
 priv fn delete_message(mut c: Cache, mut e: Event, id: Id, channel: Id, guild: Option<Id>) {
