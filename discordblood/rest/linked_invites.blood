@@ -7,7 +7,6 @@ pub struct LobbyInvite { pub code: str }
 /// Pass the lobby member's access token with the sdk.social_layer scope, without the Bearer prefix.
 pub fn Bot.create_lobby_channel_invite(b: Bot, lobby: Id, token: std.Redacted<str>) -> LobbyInvite needs { Io } fails { Error } {
     if lobby.value == 0 { fail Error { reason: "invalid lobby ID" } }
-    if !is_discord_api(b.options.api) { fail Error { reason: "invalid Discord API base" } }
     let path = "/lobbies/$lobby/members/@me/invites"
     bearer_request(b, token, .Post, path, "POST /lobbies/:lobby/members/@me/invites")?.decode<LobbyInvite>()?
 }
