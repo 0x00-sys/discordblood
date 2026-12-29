@@ -95,9 +95,7 @@ pub fn Bot.kick_member(b: Bot, guild: Id, user: Id, audit_reason: str = "") need
 
 priv fn member_limit(mut query: str, limit: u64) fails { Error } {
     if limit > 1000 { fail Error { reason: "member limit exceeds 1000" } }
-    if limit == 0 { return }
-    query.push(if query.is_empty() { "?" } else { "&" })
-    query.push("limit=$limit")
+    add_page_limit(mut query, limit)
 }
 
 priv fn Member.set_guild(mut member: Member, guild: Id) fails { Error } {

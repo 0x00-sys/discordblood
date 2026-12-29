@@ -111,6 +111,6 @@ priv fn Bot.archived_threads(b: Bot, path: str, before: str, limit: u64) -> Arch
         query.push("?before=")
         std.url.encode_component(mut query, before)
     }
-    add_history_limit(mut query, limit)
+    add_page_limit(mut query, limit)
     b.request(.Get, "$path$query", "GET $path", "")?.decode<ArchivedThreads>()?
 }
