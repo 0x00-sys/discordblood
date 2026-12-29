@@ -46,7 +46,6 @@ test "voice UDP keepalives send immediately and every five seconds on the discov
         let replacement = std.sys.dial_udp(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
         defer std.sys.Net.close_quiet(move replacement)
         let next = k.opened(replacement, 7 * SECOND)
-        assert keepalive_write_failed(mut k, s).is_none()
         assert k.tick(s, 7 * SECOND).is_none()
         assert k.tick(next, 7 * SECOND).is_none()
         packet.clear()
@@ -63,13 +62,11 @@ test "a voice UDP write failure requests one fresh join only for the current soc
         let old = k.opened(unconnected, 0)
         let current = k.opened(unconnected, SECOND)
         assert k.tick(old, SECOND).is_none()
-        assert keepalive_write_failed(mut k, old).is_none()
         k.closed(old)
         assert k.wake_at() == .Some(SECOND)
         assert k.tick(current, SECOND) == .Some(.Rejoin)
         assert k.wake_at().is_none()
         assert k.tick(current, 6 * SECOND).is_none()
-        assert keepalive_write_failed(mut k, current).is_none()
     }
 }
 
@@ -84,12 +81,10 @@ test "voice UDP keepalives ignore a different socket with the same generation an
         let k = VoiceKeepalive.new()
         let current = k.opened(second, 0)
         assert k.tick(stale, 0).is_none()
-        assert keepalive_write_failed(mut k, stale).is_none()
         assert k.wake_at() == .Some(0)
         k.closed(current)
         assert k.wake_at().is_none()
         assert k.tick(current, 0).is_none()
-        assert keepalive_write_failed(mut k, current).is_none()
     }
 }
 
@@ -111,5 +106,77 @@ test "voice driver timer rejects an old session even with the same socket" {
         assert packet.len() == 8 && timer.timer.sequence == 1
         c.generation += 1
         assert (try timer.tick(mut c, b)) is .Err(e) && e.reason == "voice keepalive belongs to another connection"
+    }
+}
+
+test "voice driver drains buffered messages and a queued close before a failing UDP keepalive" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let codes: Vec<u16> = [4014, 4017]
+        for code in codes {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let _ = joined_voice(b)?
+            let c = udp_voice_connection(b)?
+            defer c.close()
+            let deadline = std.sys.Clock.now() + 5 * SECOND
+            let payload = std.bytes.Bytes.new()
+            payload.push_u16_be(code)
+            let frames = std.bytes.Bytes.new()
+            http.ws_encode_frame_into(mut frames, true, 1, VOICE_HELLO, .None)
+            http.ws_encode_frame_into(mut frames, true, 1, VOICE_ACK, .None)
+            http.ws_encode_frame_into(mut frames, true, 8, payload, .None)
+            let (ws, peer) = fake_voice_gateway(deadline, frames)?
+            defer peer.close_before(0)
+            replace_voice_socket(mut c.gateway.gateway, .Some(move ws))
+            c.gateway.gateway.recovery.action = .None
+            c.gateway.gateway.recovery.code = .None
+            c.gateway.gateway.heartbeat.opened(std.sys.Clock.now())
+            assert c.gateway.gateway.next_message(deadline)? == .Some(.Text(VOICE_HELLO))
+            assert c.gateway.gateway.conn is .Some(conn) && conn.phase() is .Closed
+            let timer = c.driver_timer()
+            c.generation += 1
+            assert (try timer.tick(mut c, b)) is .Err(err) && err.reason == "voice keepalive belongs to another connection"
+            c.generation -= 1
+            let wake = std.num.min(deadline, timer.tick(mut c, b)?)
+            let message = c.gateway.next_driven_event(mut c.speakers, wake, { mut _backend, _action => .Failed })?
+            let .Some((frame, _)) = message else { assert false; return }
+            assert frame == .Text(VOICE_ACK)
+            let until = std.num.min(deadline, timer.tick(mut c, b)?)
+            let result = try c.gateway.next_driven_event(mut c.speakers, until, { mut _backend, _action => .Failed })
+            assert result is .Err(err) && err.code == .Some(code.to_u32())
+            if code == 4014 { assert c.gateway.recovery() is .Some(.WaitForMove { .. }) }
+            else { assert c.gateway.recovery() == .Some(.Stop) }
+            assert timer.timer.sequence == 0
+            b.requests.with { mut q => assert q.pending.is_empty() }
+        }
+    }
+}
+
+test "voice driver retries a full rejoin queue after a UDP failure on an open gateway" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENTS_ALL, queue: 1 })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let c = udp_voice_connection(b)?
+        defer c.close()
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let (ws, peer) = fake_voice_gateway(deadline, [])?
+        defer peer.close_before(0)
+        replace_voice_socket(mut c.gateway.gateway, .Some(move ws))
+        defer replace_voice_socket(mut c.gateway.gateway, .None)
+        c.gateway.gateway.recovery.action = .None
+        c.gateway.gateway.recovery.code = .None
+        let timer = c.driver_timer()
+        b.request_members(MemberRequest { guild_id: guild, filter: .All })?
+        assert (try timer.tick(mut c, b)) is .Err(err) && err.reason == "voice join queue full"
+        assert c.gateway.recovery() == .Some(.Rejoin)
+        b.requests.with { mut q =>
+            let .Some(item) = next_query(q, Session.new(1, 2, 0), 0) else { assert false; return }
+            assert item.kind is .AllMembers
+            query_sent(mut q, item, 0)
+        }
+        assert (try timer.tick(mut c, b)) is .Err(err) && err.reason == "voice UDP keepalive failed"
+        assert c.gateway.recovery() == .Some(.Stop) && timer.timer.sequence == 1
+        send_voice_request(b, UDP_JOIN)
     }
 }
