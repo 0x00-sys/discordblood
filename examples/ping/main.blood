@@ -3,10 +3,12 @@ namespace ping
 pub fn main() -> u8 { provide { http.Client.Host } { run() } }
 
 fn run() -> u8 needs { discordblood.Io, std.sys.Env, std.sys.Stdio } {
+    let token = std.sys.Env.var("DISCORD_TOKEN") ?? ""
+    if token.is_empty() { std.sys.Stdio.eprintln("Set DISCORD_TOKEN."); return 1 }
     let options = discordblood.Options {
         intents: discordblood.INTENT_GUILD_MESSAGES | discordblood.INTENT_MESSAGE_CONTENT
     }
-    let bot = discordblood.Bot.new(std.sys.Env.var("DISCORD_TOKEN") ?? "", options)
+    let bot = discordblood.Bot.new(token, options)
     defer bot.close()
     try {
         bot.run { event => answer(bot, event) }?
