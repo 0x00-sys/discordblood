@@ -131,11 +131,7 @@ test "voice DAVE identifies with each fresh backend and closes it once even if I
                 if user.value != 456 || channel.value != 789 { return .None }
                 calls += 1
                 .Some(TestDave { version, closed: closed.share() })
-            }, VoiceSinks.new(), { url =>
-                if url != "wss://voice.discord.media/?v=8" { return .Err(Error { reason: "wrong address" }) }
-                let .Some(ws) = std.mem.replace(mut pending, .None) else { return .Err(Error { reason: "duplicate dial" }) }
-                .Ok(move ws)
-            })
+            }, VoiceSinks.new(), { url => resume_socket(mut pending, url) })
             match move result {
                 .Err(e) => assert reject_identify && e.reason == "could not send voice Identify",
                 .Ok(g) => {
@@ -161,9 +157,7 @@ test "voice DAVE identifies with each fresh backend and closes it once even if I
                             _ => { assert false; return },
                         }
                     }
-                    let goodbye = std.bytes.Bytes.new()
-                    http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
-                    peer.write_all(goodbye, deadline)?
+                    send_voice_close(mut peer, deadline)?
                 },
             }
         }

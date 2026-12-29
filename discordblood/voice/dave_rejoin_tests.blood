@@ -40,9 +40,7 @@ test "voice DAVE rejoins after an invalid commit and welcome across resume" {
             .Binary([26, 0, 255, 2]),
             .Text(r#"{"op":23,"d":{"transition_id":3}}"#),
         ])?
-        frames.clear()
-        http.ws_encode_frame_into(mut frames, true, 8, b"\x03\xe8", .None)
-        peer.write_all(frames, deadline)?
+        send_voice_close(mut peer, deadline)?
     }
 }
 

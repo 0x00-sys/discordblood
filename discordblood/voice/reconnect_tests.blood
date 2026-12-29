@@ -218,9 +218,7 @@ test "voice reconnect survives another guild leaving and a rejected leave but st
             } else {
                 assert result.is_ok() && g.recovery().is_none() && g.conn.is_some() && r.wait_until(0)
                 assert seen == [.Text(VOICE_HELLO), .Text(VOICE_RESUMED)]
-                frames.clear()
-                http.ws_encode_frame_into(mut frames, true, 8, b"\x03\xe8", .None)
-                peer.write_all(frames, deadline)?
+                send_voice_close(mut peer, deadline)?
             }
         }
     }
