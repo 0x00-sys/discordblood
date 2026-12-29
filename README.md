@@ -131,6 +131,8 @@ Use `reply.decode<T>()?` for a JSON response from `bot.request`. The type must i
 
 REST requests use `https://discord.com/api` with an optional version such as `/v10`. Start each path with `/`. Use `allow_any_server` only with a fake server and fake tokens.
 
+Keep one `provide { http.Client.Host }` scope around the bots that share a connection pool. Each request still uses its own bot's authorization. Blood 0.0.25 keeps up to eight idle HTTP/1.1 connections per origin by default. For a sustained burst of 32 concurrent requests, try `http.Client.Reactor(http.ClientReactorConfig.default().with_max_idle_per_host(32))` with the host, task and DNS layers. This setting limits idle connections. It does not cap active requests. `http.ClientFetch` opens a new connection for every request.
+
 For a custom request, pass a stable route such as `GET /channels/123/messages/:id`. An empty route skips bot authorization. Keep tokens out of route names. The [request options](discordblood/rest/request.blood) control retries, response size and audit reasons.
 
 When several bots share an IP address or token, create one `discordblood.IdentifyLimiter.new()` and use `limiter.bot(token, options)` for each bot. Close each bot and the limiter. This shares Identify timing per token and unauthenticated REST limits across those bots. Interaction followups separate limits by application and token digest. Message reads, edits and deletes share a separate route.
@@ -203,7 +205,7 @@ See the [roadmap](ROADMAP.md) for what is still missing.
 
 ## Test against fake Discord
 
-The [local scenario](stress/scenario.blood) uses a fake token. It registers a command and checks ordered gateway events, cached permissions, edits, deletion and an interaction reply. The [server](stress/fake/scenario.go) checks authorization and compares both copies of a binary upload across a rate limit.
+The [local scenario](stress/scenario.blood) uses a fake token. It registers a command and checks ordered gateway events, cached permissions, edits, deletion and an interaction reply. The [server](stress/fake/scenario.go) checks authorization, verifies that all six REST requests use one connection and compares both copies of a binary upload across a rate limit.
 
 With the Docker image above and Go installed, run these commands from the repository root.
 

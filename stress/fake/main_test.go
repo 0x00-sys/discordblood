@@ -9,6 +9,20 @@ import (
 	"testing"
 )
 
+func TestScenarioRequiresRESTReuse(t *testing.T) {
+	s := scenario{step: 7, restPeer: "127.0.0.1:1234"}
+	r := httptest.NewRequest(http.MethodDelete, "/api/channels/10/messages/11", nil)
+	r.Header.Set("Authorization", "Bot local-bot")
+	r.RemoteAddr = "127.0.0.1:1235"
+	if s.accept(httptest.NewRecorder(), r) {
+		t.Fatal("accepted a new connection for deletion")
+	}
+	r.RemoteAddr = s.restPeer
+	if !s.accept(httptest.NewRecorder(), r) {
+		t.Fatal("rejected the original connection")
+	}
+}
+
 func TestResumeShard(t *testing.T) {
 	s := &shard{}
 	shards.Store("0", s)

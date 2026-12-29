@@ -13,10 +13,11 @@ import (
 )
 
 type scenario struct {
-	mu      sync.Mutex
-	step    int
-	retry   time.Time
-	payload []byte
+	mu       sync.Mutex
+	step     int
+	restPeer string
+	retry    time.Time
+	payload  []byte
 }
 
 func (s *scenario) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -27,7 +28,7 @@ func (s *scenario) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "incomplete scenario", 500)
 			return
 		}
-		fmt.Fprintln(w, "fake: verified command, identify, callback, rate-limited upload and deletion")
+		fmt.Fprintln(w, "fake: verified command, identify, callback, rate-limited upload and deletion on one REST connection")
 		return
 	}
 	s.step++
@@ -44,6 +45,11 @@ func (s *scenario) accept(w http.ResponseWriter, r *http.Request) bool {
 		auth = ""
 	}
 	if r.Header.Get("Authorization") != auth {
+		return false
+	}
+	if s.step == 1 {
+		s.restPeer = r.RemoteAddr
+	} else if s.step != 3 && r.RemoteAddr != s.restPeer {
 		return false
 	}
 	route := r.Method + " " + r.URL.Path
