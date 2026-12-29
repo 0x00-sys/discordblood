@@ -1,7 +1,10 @@
 namespace discordblood
 
-@derive(Copy)
-priv struct ResponseHead { status: Option<u64> = .None, retry_after: Option<u64> = .None }
+priv struct ResponseHead {
+    status: Option<u64> = .None,
+    retry_after: Option<u64> = .None,
+    on_failure: Answer = Answer {},
+}
 
 priv fn open_request(req: http.ClientRequest, limits: std.sync.Mutex<Limits>, route: str, user: str,
     mut received: ResponseHead) -> http.OpenedResponse needs { http.Client, std.sys.Clock } fails { http.ClientError } {
@@ -28,7 +31,13 @@ priv fn read_response(req: http.ClientRequest, limits: std.sync.Mutex<Limits>, r
     loop {
         let left = req.max_response_bytes - body.len()
         let ask = std.num.min(http.CLIENT_READ_CHUNK_BYTES, left.saturating_add(1))
-        let http.ClientBodyChunk { data, done } = http.Client.read_body(mut handle, ask)?
+        let http.ClientBodyChunk { data, done } = http.Client.read_body(mut handle, ask) catch { err => {
+            let (answer, _) = answer_of(http.ClientResponse { status, headers }, .Some(std.sys.Clock.wall()))
+            // A positive Retry-After already started when the headers arrived.
+            if received.retry_after is .Some(delay) && delay > 0 { answer.retry_after = .None }
+            received.on_failure = answer
+            fail err
+        } }
         defer std.crypto.Wipe.wipe_in_place(mut data)
         if data.len() > left {
             fail http.ClientError.Response {
