@@ -8,7 +8,7 @@ priv fn thread_changes(b: Bot, move json: str) {
     cache_event(b, Event { shard: 0, name: "THREAD_MEMBERS_UPDATE", json: move json })
 }
 
-test "a surviving bot membership scopes thread writes after guild eviction" {
+test "surviving memberships scope thread writes after guild eviction" {
     let b = Bot.new("test", Options { intents: 0, cache_limit: 2, cache_types: .Some([.Guild, .ThreadMember]) })
     defer b.close()
     thread_ready(b)
@@ -26,6 +26,12 @@ test "a surviving bot membership scopes thread writes after guild eviction" {
     thread_sync(b, r#"{"guild_id":3,"threads":[{"id":4,"type":11}],"members":[]}"#)
     assert b.cached_thread_member(thread, bot).is_none()
     assert b.cached_thread_member(thread, Id { value: 6 }).is_some()
+    cache_event(b, Event { shard: 1, name: "THREAD_MEMBERS_UPDATE", json:
+        r#"{"guild_id":3,"id":4,"member_count":2,"added_members":[{"user_id":9,"join_timestamp":"d","flags":0}]}"# })
+    thread_changes(b, r#"{"guild_id":3,"id":4,"member_count":0,"removed_member_ids":[6]}"#)
+    assert b.cached_thread_member(thread, Id { value: 6 }).is_none()
+    assert b.cached_thread_member(thread, bot).is_none()
+    assert b.cache.with({ mut c => c.guild_sizes.is_empty() })
 }
 
 test "foreign thread members cannot block a guild sync without cached threads" {
