@@ -45,11 +45,7 @@ priv fn ThreadSearch.query(filters: ThreadSearch) -> str fails { Error } {
     if filters.limit > 25 { fail Error { reason: "thread search limit exceeds 25" } }
     if filters.offset > 9975 { fail Error { reason: "thread search offset exceeds 9975" } }
     let params: Vec<str> = []
-    if !filters.name.is_empty() {
-        let name = "name="
-        std.url.encode_component(mut name, filters.name)
-        params.push(move name)
-    }
+    if !filters.name.is_empty() { search_text(mut params, "name", filters.name) }
     if filters.slop is .Some(slop) {
         if slop > 100 { fail Error { reason: "thread search slop exceeds 100" } }
         params.push("slop=$slop")
