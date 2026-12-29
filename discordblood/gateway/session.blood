@@ -114,8 +114,9 @@ priv fn Session.hello(mut s: Session, json: str, now: u64, jitter: u64, token: s
 }
 
 priv fn Session.dispatch(mut s: Session, f: Frame) -> Step {
+    if s.interval == 0 { return .Reconnect { reason: "unexpected dispatch before Hello" } }
     let name = f.t.clone() ?? ""
-    if name != "READY" && (s.resume.is_none() || s.interval == 0) {
+    if name != "READY" && s.resume.is_none() {
         return .Reconnect { reason: "unexpected dispatch before READY" }
     }
     let seq = f.s ?? 0
