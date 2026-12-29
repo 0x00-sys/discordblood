@@ -24,6 +24,8 @@ pub fn Bot.search<T: std.Json>(b: Bot, target: SearchTarget, query: str = "") ->
     if !query.is_empty() { path.push("?$query") }
     let reply = b.request(.Get, path, route, "")?
     if reply.status == 202 { return .Indexing(reply.decode<SearchProgress>()?) }
-    if reply.status != 200 { fail Error { reason: "Discord returned HTTP ${reply.status}" } }
+    if reply.status != 200 {
+        fail Error { reason: "Discord returned HTTP ${reply.status}", status: .Some(reply.status) }
+    }
     .Ready(reply.decode<T>()?)
 }
