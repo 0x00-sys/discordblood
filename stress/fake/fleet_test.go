@@ -32,8 +32,13 @@ func TestFleet(t *testing.T) {
 		t.Fatal("expected 5 through 15000 bots")
 	}
 	peers := make([]fleetPeer, n)
-	var active, invalid, resumed, done atomic.Int64
+	var active, invalid, resumed, done, closed atomic.Int64
 	var measure, stop atomic.Bool
+	var first atomic.Value
+	reject := func(reason string) {
+		first.CompareAndSwap(nil, reason)
+		invalid.Add(1)
+	}
 	lookup := func(token string) *fleetPeer {
 		raw := strings.TrimPrefix(token, "local-bot-")
 		id, err := strconv.Atoi(raw)
@@ -47,7 +52,7 @@ func TestFleet(t *testing.T) {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bot ")
 		p := lookup(token)
 		if !ok || p == nil || p.discovered.Swap(true) {
-			invalid.Add(1)
+			reject("gateway discovery")
 			http.Error(w, "invalid discovery", 400)
 			return
 		}
@@ -73,12 +78,12 @@ func TestFleet(t *testing.T) {
 			}
 		}
 		if c.ReadJSON(&login) != nil {
-			invalid.Add(1)
+			reject("missing login")
 			return
 		}
 		p := lookup(login.D.Token)
 		if p == nil || !p.discovered.Load() || !p.conn.CompareAndSwap(nil, c) {
-			invalid.Add(1)
+			reject("unexpected or duplicate identity")
 			return
 		}
 		defer p.conn.CompareAndSwap(c, nil)
@@ -100,7 +105,7 @@ func TestFleet(t *testing.T) {
 			}
 			resumed.Add(1)
 		} else {
-			invalid.Add(1)
+			reject("invalid login or resume")
 			return
 		}
 		pong := false
@@ -115,22 +120,39 @@ func TestFleet(t *testing.T) {
 				Op int
 				D  json.RawMessage
 			}
-			if c.ReadJSON(&hb) != nil {
-				if !p.finished.Load() && (seq == 6 || !p.dropped.Load()) {
-					invalid.Add(1)
+			if err := c.ReadJSON(&hb); err != nil {
+				if p.finished.Load() {
+					if websocket.IsCloseError(err, websocket.CloseNormalClosure) || n == 48 && id == "48" && websocket.IsCloseError(err, 4014) {
+						closed.Add(1)
+					} else {
+						reject("missing WebSocket close")
+					}
+				} else if seq == 6 || !p.dropped.Load() {
+					reason := "unexpected disconnect"
+					if ce, ok := err.(*websocket.CloseError); ok {
+						reason = fmt.Sprintf("unexpected close %d", ce.Code)
+					}
+					reject(reason)
 				}
 				return
 			}
 			if hb.Op != 1 {
-				invalid.Add(1)
+				reject("unexpected opcode")
 				return
 			}
 			if c.WriteMessage(1, []byte(`{"op":11}`)) != nil {
+				if !p.dropped.Load() || seq == 6 {
+					reject("heartbeat ACK write")
+				}
 				return
 			}
 			if measure.Load() {
-				if !pong || string(hb.D) != strconv.Itoa(seq) {
-					invalid.Add(1)
+				if !pong {
+					reject("missing pong")
+					return
+				}
+				if string(hb.D) != strconv.Itoa(seq) && !(p.finished.Load() && string(hb.D) == strconv.Itoa(seq+1)) {
+					reject(fmt.Sprintf("heartbeat expected sequence %d, received %s, stopping=%v", seq, hb.D, p.finished.Load()))
 					return
 				}
 				p.beats.Add(1)
@@ -171,14 +193,14 @@ func TestFleet(t *testing.T) {
 	for {
 		select {
 		case err := <-exited:
-			if err != nil || invalid.Load() != 0 || done.Load() != int64(n) || resumed.Load() != 5 {
-				t.Fatalf("exit=%v active=%d invalid=%d resumed=%d done=%d", err, active.Load(), invalid.Load(), resumed.Load(), done.Load())
+			if err != nil || invalid.Load() != 0 || done.Load() != int64(n) || resumed.Load() != 5 || closed.Load() != int64(n) {
+				t.Fatalf("exit=%v active=%d invalid=%d resumed=%d done=%d closed=%d first=%v", err, active.Load(), invalid.Load(), resumed.Load(), done.Load(), closed.Load(), first.Load())
 			}
 			t.Logf("clean shutdown of %d bots", done.Load())
 			return
 		case <-ticker.C:
 			if invalid.Load() != 0 {
-				t.Fatalf("invalid=%d active=%d", invalid.Load(), active.Load())
+				t.Fatalf("invalid=%d active=%d done=%d first=%v", invalid.Load(), active.Load(), done.Load(), first.Load())
 			}
 			if full.IsZero() && active.Load() == int64(n) {
 				full = time.Now()
@@ -211,7 +233,7 @@ func TestFleet(t *testing.T) {
 						t.Fatalf("bot %d got only %d heartbeats", i+1, peers[i].beats.Load())
 					}
 				}
-				t.Logf("five sessions resumed, all %d sent at least five heartbeats", n)
+				t.Logf("five sessions resumed, all %d sent at least five heartbeats after %s", n, time.Since(start))
 				stop.Store(true)
 			}
 		}

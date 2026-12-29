@@ -76,16 +76,47 @@ priv fn fleet_flush(move stream: tls.io.Stream, mut f: FleetSession) -> FleetSoc
     .Live { stream: next }
 }
 
-priv fn fleet_finish(move stream: tls.io.Stream, mut f: FleetSession, stopping: bool) needs { std.sys.Net, std.sys.Random } {
+priv fn fleet_finish(move stream: tls.io.Stream, mut f: FleetSession) needs { std.sys.Net, std.sys.Random } {
     if fleet_mask() is .Some(mask) {
         if f.ws.has_pending_reply() {
             let _ = f.ws.encode_next_reply(mask)
         } else {
-            let code: u16 = if stopping { 1000 } else { 4000 }
-            f.ws.close(.Status { code, reason: "" }, mask) ?? ()
+            f.ws.close(.Status { code: 4000, reason: "" }, mask) ?? ()
         }
     }
-    fleet_dispose(fleet_flush(move stream, mut f))
+    let flushed = fleet_flush(move stream, mut f)
+    match move flushed {
+        .Live { stream: last } => { let _ = last.shutdown_write().close() },
+        other => fleet_dispose(move other),
+    }
+}
+
+priv fn fleet_shutdown(move stream: tls.io.Stream, mut f: FleetSession, now: u64) -> FleetSocket needs { std.sys.Net, std.sys.Random } {
+    if !f.closing {
+        let .Some(mask) = fleet_mask() else { stream.close(); return .Idle }
+        if (try f.ws.close(.Status { code: 1000, reason: "" }, mask)).is_err() { stream.close(); return .Idle }
+        f.closing = true
+        f.due = now + SECOND
+    }
+    if now >= f.due { stream.close(); return .Idle }
+    if stream.wants_write() || f.ws.has_tx() { return fleet_flush(move stream, mut f) }
+    loop (cur: tls.io.Stream = stream, n: u64 = 0) {
+        let plain = std.bytes.Bytes.new()
+        let (next, flow) = cur.read(mut plain)
+        match flow {
+            .Moved { .. } => {
+                let frames: Vec<http.WsEvent> = []
+                if (try f.ws.receive(plain.view_of(), mut frames)).is_err() || f.ws.phase() is .Closed {
+                    let _ = next.shutdown_write().close()
+                    return .Idle
+                }
+                if n == 7 { return .Live { stream: next } }
+                continue(next, n + 1)
+            },
+            .Blocked => return .Live { stream: next },
+            _ => { next.close(); return .Idle },
+        }
+    }
 }
 
 priv fn fleet_pump(move initial: tls.io.Stream, mut f: FleetSession, b: Bot, now: u64) -> FleetSocket needs { Io } {
@@ -99,7 +130,7 @@ priv fn fleet_pump(move initial: tls.io.Stream, mut f: FleetSession, b: Bot, now
         match flow {
             .Moved { .. } => {
                 if !fleet_input(mut f, b, plain.view_of(), now) {
-                    fleet_finish(move next, mut f, false)
+                    fleet_finish(move next, mut f)
                     return .Idle
                 }
                 continue(next, n + 1)
@@ -109,7 +140,7 @@ priv fn fleet_pump(move initial: tls.io.Stream, mut f: FleetSession, b: Bot, now
         }
     }
     if !current.wants_write() && !f.ws.has_tx() && !fleet_outgoing(mut f, b, now) {
-        fleet_finish(move current, mut f, false)
+        fleet_finish(move current, mut f)
         return .Idle
     }
     let flushed = fleet_flush(move current, mut f)

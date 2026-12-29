@@ -16,6 +16,7 @@ priv struct FleetSession {
     delay: u64 = 0,
     due: u64 = 0,
     closed: Option<u64> = .None,
+    closing: bool = false,
 }
 
 priv fn fleet_mask() -> Option<[u8; 4]> needs { std.sys.Random } {

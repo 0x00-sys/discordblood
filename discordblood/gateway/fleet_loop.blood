@@ -28,7 +28,7 @@ priv fn fleet_save(move socket: FleetSocket, mut slot: FleetSlot, mut poll: std.
         },
         .Live { stream } => {
             let write = stream.wants_write() || slot.state.ws.has_tx()
-            if !write && !slot.state.pending.is_empty() {
+            if !write && !slot.state.closing && !slot.state.pending.is_empty() {
                 slot.watched = false
             } else if !fleet_watch(mut poll, stream.borrow_fd(), i, write) {
                 stream.close()
@@ -80,7 +80,7 @@ priv fn fleet_advance(move socket: FleetSocket, mut f: FleetSession, b: Bot, mut
         },
         .Live { stream } => {
             if watched { std.sys.Poll.deregister_fd(mut poll, stream.borrow_fd()) ?? () }
-            if b.quit.is_set() { fleet_finish(move stream, mut f, true); return .Idle }
+            if b.quit.is_set() { return fleet_shutdown(move stream, mut f, now) }
             fleet_pump(move stream, mut f, b, now)
         },
     }
@@ -98,7 +98,7 @@ priv fn fleet_scan(mut slot: FleetSlot, b: Bot, cell: FleetCell, ready: std.sync
     if slot.active && !paused && !slot.handling && now < slot.state.due && !b.quit.is_set() { return true }
     if paused { fleet_drain(mut slot.state, b) }
     if slot.active {
-        if b.quit.is_set() || slot.state.due <= now || paused && slot.state.pending.is_empty() {
+        if slot.state.due <= now || b.quit.is_set() && !slot.state.closing || paused && slot.state.pending.is_empty() {
             fleet_drive(mut slot, b, mut poll, roots, i, now)
         }
     } else if b.quit.is_set() {
