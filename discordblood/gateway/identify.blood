@@ -46,12 +46,24 @@ priv fn begin_identify(mut buckets: Vec<IdentifyBucket>, key: IdentifyKey, now: 
 }
 
 priv fn try_identify(b: Bot, shard: u64, pace: u64, write: () -> bool) -> IdentifyResult needs { std.sys.Clock } {
-    let token = b.token.expose()
-    let key = IdentifyKey { token_hash: std.hash.blake3(token), pace, bucket: shard % pace }
-    let wait = b.logins.buckets.with_mutex { mut buckets => begin_identify(mut buckets, key, std.sys.Clock.now()) }
-    if wait is .Some(at) { return .Wait(at) }
+    let key = identify_key(b, shard, pace)
+    if reserve_identify(b, key) is .Some(at) { return .Wait(at) }
     let ok = write()
     let sent = std.sys.Clock.now()
+    finish_identify(b, key, sent)
+    if ok { .Sent(sent) } else { .Failed }
+}
+
+priv fn identify_key(b: Bot, shard: u64, pace: u64) -> IdentifyKey {
+    let token = b.token.expose()
+    IdentifyKey { token_hash: std.hash.blake3(token), pace, bucket: shard % pace }
+}
+
+priv fn reserve_identify(b: Bot, key: IdentifyKey) -> Option<u64> needs { std.sys.Clock } {
+    b.logins.buckets.with_mutex { mut buckets => begin_identify(mut buckets, key, std.sys.Clock.now()) }
+}
+
+priv fn finish_identify(b: Bot, key: IdentifyKey, sent: u64) {
     // Discord may receive even a failed write. Allow 250 ms for delivery beyond the five seconds.
     b.logins.buckets.with_mutex { mut buckets =>
         for item in mut buckets {
@@ -61,5 +73,4 @@ priv fn try_identify(b: Bot, shard: u64, pace: u64, write: () -> bool) -> Identi
             }
         }
     }
-    if ok { .Sent(sent) } else { .Failed }
 }

@@ -125,8 +125,8 @@ pub fn Bot.run_batches(b: Bot, on: ([Event]) -> ()) needs { Io, std.sys.Stdio } 
     b.run_workers() { i => handle_batches(b.events.view_linear()[i], on) }?
 }
 
-priv fn queued_event(events: std.sync.Channel<Event>) -> Option<Event> {
-    let next: Option<Event> = try events.recv()
+priv fn queued_event<T: std.Portable>(events: std.sync.Channel<T>) -> Option<T> {
+    let next: Option<T> = try events.recv()
     // Caller cancellation can look like a closed queue before shards finish sending.
     if next.is_none() && std.tasks.scope_cancelled() {
         defer { next = try events.recv() }

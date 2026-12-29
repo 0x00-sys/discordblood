@@ -1,0 +1,59 @@
+namespace stress
+
+@derive(Copy)
+priv struct Progress {
+    probes: u64 = 0,
+    connections: u64 = 0,
+    disconnects: u64 = 0,
+    ended: bool = false,
+    wrong: bool = false,
+}
+
+priv fn fleet(n: u64) -> u8 needs { discordblood.Io, std.sys.Stdio } {
+    if n < 5 || n > 15000 { return 1 }
+    let bots: Vec<discordblood.Bot> = Vec.new_linear()
+    let progress: Vec<std.sync.Mutex<Progress>> = Vec.new_linear()
+    for i in 1..=n {
+        bots.push_linear(discordblood.Bot.new("local-bot-$i", discordblood.Options {
+            intents: 1, queue: 1, workers: 1, api: "https://127.0.0.1:18443/api", allow_any_server: true,
+        }))
+        progress.push_linear(std.sync.Mutex.new(Progress {}))
+    }
+    let all = bots.view_linear()
+    let states = progress.view_linear()
+    let result = try discordblood.run_fleet(all, 8) { i, event =>
+        if i == 0 && event.name == "READY" { std.sys.Clock.sleep(std.time.nanos(200_000_000)) }
+        states[i].with { mut p =>
+            if event.name == "PROBE" {
+                p.probes += 1
+                if event.json != "\"${i + 1}\"" || event.sequence != .Some(p.probes + 1) { p.wrong = true }
+            } else if event.name == discordblood.EVENT_CONNECT {
+                p.connections += 1
+            } else if event.name == discordblood.EVENT_DISCONNECT {
+                p.disconnects += 1
+            } else if event.name == discordblood.EVENT_TERMINAL_DISCONNECT {
+                p.ended = n == 48 && i == 47 && p.disconnects == 1
+            } else if event.name == "STOP" {
+                p.ended = true
+                all[i].stop()
+            }
+        }
+    }
+    let ok = result.is_err() == (n == 48)
+    let resumed: u64 = 0
+    for i in 0..n {
+        let p = states[i].with { mut value => value }
+        if p.connections == 2 { resumed += 1 }
+        if p.probes != 4 || p.wrong || !p.ended || p.connections != p.disconnects || p.connections == 0 || p.connections > 2 {
+            ok = false
+        }
+        let error = all[i].gateway_error()
+        if n == 48 && i == 47 {
+            if !(error is .Some(reason) && reason.contains("4014")) { ok = false }
+        } else if error.is_some() { ok = false }
+    }
+    std.Vec.drain_with(move progress) { move m => let _ = m.into_inner() }
+    std.Vec.drain_with(move bots) { move b => b.close() }
+    std.sys.Stdio.eprintln("handlers drained=$ok resumed=$resumed")
+    if ok && resumed == 5 { 0 } else { 1 }
+}

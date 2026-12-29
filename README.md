@@ -81,6 +81,32 @@ Combine [gateway intents](discordblood/gateway/intents.blood) with `|` in `Optio
 
 Call `bot.set_presence(discordblood.Presence { status: "idle" })?` before or during a run. To show a game, set `activities: [discordblood.Activity { name: "Chess" }]`. Each connected shard sends the latest update when Discord's rate limit allows. An empty list clears activities.
 
+## Run independent bots together
+
+Use `discordblood.run_fleet` for many bot identities in one process. It keeps a separate TLS connection, session, cache and event queue for each bot. Up to four I/O loops drive the sockets. Up to 16 setup tasks handle gateway discovery and DNS. The second argument sets the number of shared handler workers. Keep one HTTP client scope around the call.
+
+```rust
+fn run_bots(tokens: [str]) needs { discordblood.Io, std.sys.Stdio } fails { discordblood.Error } {
+    let bots: Vec<discordblood.Bot> = Vec.new_linear()
+    defer std.Vec.drain_with(move bots) { move bot => bot.close() }
+    for token in tokens {
+        bots.push_linear(discordblood.Bot.new(token, discordblood.Options {
+            intents: discordblood.INTENT_GUILDS, workers: 1, queue: 16,
+        }))
+    }
+    let all = bots.view_linear()
+    discordblood.run_fleet(all, 8) { i, event =>
+        if event.name == "READY" { std.sys.Stdio.eprintln("bot $i ready") }
+    }?
+}
+```
+
+The callback gets the zero-based bot index. Events run in order for each bot. Different bots can run concurrently. A full queue pauses reads for that bot. Keep handlers short. Waiting for an event from the same bot inside its handler will block delivery.
+
+Each bot needs one local shard, one event queue and a WSS gateway. For a sharded bot, select one shard with `shard_ids` and set the full shard count. Share an `IdentifyLimiter` across bots using the same token. Use `Bot.run` or `Bot.run_batches` to run multiple shards on a single bot. Each queue reserves capacity up front, so size `queue` for the expected backlog per bot.
+
+Call `all[i].stop()` to stop one bot. A permanent failure also stops only that bot. Inspect `all[i].gateway_error()` for the reason. The fleet returns after every bot stops and its queue drains. It returns an error if any bot failed. Use fresh bots for another run.
+
 ## Install in another Blood project
 
 With Blood 0.0.25, add these entries to `deps` in your `package.blood`. The ping bot uses `http.Client.Host` directly. Discordblood needs `.Stdio` for gateway retry messages.
@@ -94,7 +120,7 @@ Dep {
 Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
 ```
 
-Include these entries in `grants` in your [workspace.blood](workspace.blood), or in `package.blood` for a standalone package.
+Include these entries in `grants` in your workspace, or in `package.blood` for a standalone package.
 
 ```rust
 Grant { via: ["http", "schedule"], caps: [.Clock] }
@@ -217,6 +243,10 @@ docker run --rm --platform linux/amd64 -v "$PWD:/work" \
 ```
 
 For the fault test, replace `-e SCENARIO=1` with `-e SHARDS=2 -e EVENTS=8000 -e WORKERS=4 -e WORK_US=2000`. Expect 16,000 events and 20 successful sends. The fake counts retries separately. The test fails on lost, duplicate or unreadable events, missed sends, early logins, invalid resumes and broken rate limits. It also fails if it cannot write the summary.
+
+Run `bash stress/fleet.sh` with Docker, Go and OpenSSL to exercise 48 independent bots. The script creates a temporary local CA and runs the peer and client together with external networking disabled. Each bot discovers the gateway, handles four numbered events with a one-slot queue, responds to a WebSocket ping and sends heartbeats. The peer drops five connections and checks the session and sequence on resume. It sends a terminal close to the last of the 48 bots.
+
+Use `FLEET=15000 bash stress/fleet.sh` for the larger test. It stops every bot normally after at least five heartbeats per identity in the 12 seconds following recovery. This checks short runs against a local peer. It does not measure live Discord capacity.
 
 ## Benchmarks
 
