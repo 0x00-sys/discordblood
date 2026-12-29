@@ -35,6 +35,14 @@ priv fn forget_channels(mut c: Cache, channels: Set<Id>, guild: Option<Id>, shar
     }
 }
 
+priv fn thread_matches_shard(c: Cache, thread: Id, guild: Id, shard: u64) -> bool {
+    if guild_cache_shard(c, guild) is .Some(owner) && owner != shard { return false }
+    if c.bot_id is .Some(user) && c.entries.get_view(.ThreadMember { thread, user }) is .Some(member) {
+        return member.shard == shard && member.guild == .Some(guild)
+    }
+    true
+}
+
 priv fn cache_thread_event(mut c: Cache, mut e: Event) fails { std.json.Bad } {
     let change = std.json.decode<ChannelChange>(e.json)?
     let deleting_parent = e.name == "CHANNEL_DELETE"
@@ -46,7 +54,7 @@ priv fn cache_thread_event(mut c: Cache, mut e: Event) fails { std.json.Bad } {
     if !deleting_parent && change.parent_id is .Clear { return }
     let id = change.id
     let guild = change.guild_id
-    if guild is .Some(server) && guild_cache_shard(c, server) is .Some(owner) && owner != e.shard { return }
+    if !deleting_parent && guild is .Some(server) && !thread_matches_shard(c, id, server, e.shard) { return }
     let archived = change.thread_metadata is .Some(meta) && meta.archived
     let deleting = deleting_parent || e.name == "THREAD_DELETE" || archived
     if c.entries.get_view(.Channel(id)) is .Some(old) {
@@ -108,7 +116,7 @@ priv fn sync_threads(mut c: Cache, e: Event) fails { std.json.Bad } {
     if !all && parents.len() == 0 { return }
     let incoming = Set.new<Id>()
     for thread in sync.threads {
-        if !incoming.insert(thread.id) { return }
+        if !incoming.insert(thread.id) || !thread_matches_shard(c, thread.id, guild, e.shard) { return }
         if (thread.guild_id ?? guild) != guild || cached_thread_parent(thread) is .NotThread { return }
         if !all && !(thread.parent_id is .Some(id) && parents.contains(id)) { return }
         if c.entries.get_view(.Channel(thread.id)) is .Some(old) {
@@ -123,32 +131,28 @@ priv fn sync_threads(mut c: Cache, e: Event) fails { std.json.Bad } {
             let id = entry.id ?? return
             if !incoming.contains(id) || members.contains(id) { return }
             let .Some(m) = thread_membership(entry, id, guild, c.bot_id) else { return }
+            if c.bot_id.is_none() && c.entries.get_view(.ThreadMember { thread: id, user: m.user_id }) is .Some(old) {
+                if old.shard != e.shard || old.guild != .Some(guild) { return }
+            }
             members.insert(id, move m)
         }
     }
     let stale = Set.new<Id>()
     let bot = c.bot_id
     let replace_members = sync.members is .Set(_)
-    let replaced: Vec<CacheKey> = []
-    let conflict = false
-    c.entries.for_each { key, item =>
-        if item.shard != e.shard || item.guild != .Some(guild) {
-            if key is .ThreadMember { thread, .. } && incoming.contains(thread) { conflict = true }
-            return
-        }
-        let scoped = match item.thread_parent {
+    forget(mut c) { key, item =>
+        let scoped = item.shard == e.shard && item.guild == .Some(guild) && match item.thread_parent {
             .NotThread => false,
             .Unknown => all,
             .Known(id) => all || parents.contains(id),
         }
-        if !scoped { return }
-        if item.channel is .Some(id) { let _ = stale.insert(id) }
-        if key is .Channel(_) || (key is .ThreadMember { user, .. } && replace_members && bot == .Some(user)) {
-            replaced.push(key)
+        if scoped && item.channel is .Some(id) { let _ = stale.insert(id) }
+        scoped && match key {
+            .Channel(_) => true,
+            .ThreadMember { user, .. } => replace_members && bot == .Some(user),
+            _ => false,
         }
     }
-    if conflict { return }
-    for key in replaced { cache_remove(mut c, key) }
     for thread in sync.threads {
         if thread.thread_metadata is .Some(meta) && meta.archived { let _ = stale.insert(thread.id) }
         else { let _ = stale.remove(thread.id) }

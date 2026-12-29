@@ -4,6 +4,19 @@ priv fn thread_sync(b: Bot, move json: str) {
     cache_event(b, Event { shard: 0, name: "THREAD_LIST_SYNC", json: move json })
 }
 
+test "thread sync respects an explicit user before the bot identity is known" {
+    let b = Bot.new("test", Options { intents: 0, cache_limit: 2, cache_types: .Some([.ThreadMember]) })
+    defer b.close()
+    let thread = Id { value: 4 }
+    let user = Id { value: 9 }
+    thread_changes(b, r#"{"guild_id":3,"id":4,"member_count":1,"added_members":[{"user_id":9,"join_timestamp":"a","flags":1}]}"#)
+    let json = r#"{"guild_id":3,"threads":[{"id":4,"type":11}],"members":[{"id":4,"user_id":9,"join_timestamp":"b","flags":2}]}"#
+    cache_event(b, Event { shard: 1, name: "THREAD_LIST_SYNC", json: json.clone() })
+    assert b.cached_thread_member(thread, user).get()?.flags == 1
+    thread_sync(b, move json)
+    assert b.cached_thread_member(thread, user).get()?.flags == 2
+}
+
 test "another shard cannot sync threads or surviving memberships in the same guild" {
     for limit in 1..=2 {
         let b = Bot.new("test", Options { intents: 0, cache_limit: limit, cache_types: .Some([.Thread, .ThreadMember]) })
