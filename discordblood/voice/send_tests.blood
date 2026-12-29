@@ -148,9 +148,7 @@ test "voice send gates both backends and paces encrypted UDP audio and silence b
                 }
             }
         }
-        let goodbye = std.bytes.Bytes.new()
-        http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
-        peer.write_all(goodbye, deadline)?
+        send_voice_close(mut peer, deadline)?
     }
 }
 
@@ -205,9 +203,7 @@ test "voice send holds the current frame when DAVE pauses during encryption" {
         g.gateway.recovery.action = .Some(.Resume)
         assert !g.dave_ready()
         assert (try s.send(mut g, mut t, q, client)) is .Err(Error { reason: "voice gateway closed", .. })
-        let goodbye = std.bytes.Bytes.new()
-        http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
-        peer.write_all(goodbye, deadline)?
+        send_voice_close(mut peer, deadline)?
     }
 }
 
@@ -264,8 +260,6 @@ test "voice send retains the frame on encryption and UDP errors without committi
             let empty = std.bytes.Bytes.new()
             assert (try std.sys.Net.recv_from(server, mut empty, 128)) is .Err(std.sys.IoError { kind: .WouldBlock, .. })
         }
-        let goodbye = std.bytes.Bytes.new()
-        http.ws_encode_frame_into(mut goodbye, true, 8, b"\x03\xe8", .None)
-        peer.write_all(goodbye, deadline)?
+        send_voice_close(mut peer, deadline)?
     }
 }
