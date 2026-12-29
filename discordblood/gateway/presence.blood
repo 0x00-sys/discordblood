@@ -73,14 +73,10 @@ priv fn Bot.current_presence(b: Bot) -> (u64, str) {
     b.presence.with { mut current => (b.presence_version.load(.Relaxed), current.json.clone()) }
 }
 
-priv fn Bot.presence_snapshot(b: Bot, mut w: PresenceWindow) -> str {
+priv fn shard_identify(b: Bot, s: Session, mut w: PresenceWindow) -> str {
     let (version, json) = b.current_presence()
     w.version = version
-    json
-}
-
-priv fn shard_identify(b: Bot, s: Session, mut w: PresenceWindow) -> str {
-    identify_frame(s, b.token, b.options.compress, b.options.large_threshold, b.presence_snapshot(mut w))
+    identify_frame(s, b.token, b.options.compress, b.options.large_threshold, json)
 }
 
 priv fn next_presence(b: Bot, w: PresenceWindow, now: u64) -> Option<PresenceFrame> {
