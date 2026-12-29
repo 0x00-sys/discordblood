@@ -4,13 +4,15 @@ test "a file alone makes a webhook message and Discord waits without a wait quer
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("test", Options { intents: 0 })
         defer b.close()
-        http.ClientStubCtrl.on_post("/api/v10/webhooks/20/fake.token", 200,
+        let path = "/api/v10/webhooks/20/fake.token"
+        http.ClientStubCtrl.on(.Post, .Target { target: path.clone() }, 200,
             r#"{"id":"40","channel_id":"30","attachments":[{"id":"50","filename":"a.bin","size":2}]}"#)
         let files: Vec<Upload> = [Upload { filename: "a.bin", data: [0, 255], description: "binary", is_spoiler: true }]
         let message = b.execute_webhook_with_files(Id { value: 20 }, std.Redacted.new("fake.token"), MessageSend {}, files)?
         assert message.id.value == 40 && message.attachments[0].id.value == 50
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 1 && sent[0].headers.get("authorization").is_none()
+        assert sent[0].url == "https://discord.com$path"
         let mime = sent[0].headers.get("content-type") ?? ""
         let boundary = mime.strip_prefix("multipart/form-data; boundary=")?
         assert !boundary.is_empty()
@@ -48,16 +50,19 @@ test "webhook upload edits list retained IDs before new files and allow replacin
         let id = Id { value: 20 }
         let token = std.Redacted.new("fake.token")
         let path = "/api/v10/webhooks/20/fake.token/messages/40"
-        let reply = r#"{"id":"40","channel_id":"30","content":"edited"}"#
-        http.ClientStubCtrl.on(.Patch, .Target { target: "$path?thread_id=30&with_components=true" }, 200, reply)
-        http.ClientStubCtrl.on_patch(path, 200, reply)
+        let threaded = "$path?thread_id=30&with_components=true"
+        http.ClientStubCtrl.on(.Patch, .Target { target: threaded.clone() }, 200, r#"{"id":"40","channel_id":"30","content":"edited"}"#)
+        http.ClientStubCtrl.on(.Patch, .Target { target: path.clone() }, 200, r#"{"id":"40","channel_id":"30","content":"replaced"}"#)
         let files: Vec<Upload> = [Upload { filename: "a.txt", data: [97] }, Upload { filename: "b.txt", data: [98] }]
         let edit = MessageEdit { content: .Some("edited"), components: .Some([]), flags: .Some(0) }
         let message = b.edit_webhook_message_with_files(id, token, Id { value: 40 }, edit, [Id { value: 55 }], files, .Some(Id { value: 30 }))?
         assert message.content == "edited"
-        let _ = b.edit_webhook_message_with_files(id, token, message.id, MessageEdit {}, [], files)?
+        let replacement = b.edit_webhook_message_with_files(id, token, message.id, MessageEdit {}, [], files)?
+        assert replacement.content == "replaced"
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 2
+        assert sent[0].url == "https://discord.com$threaded"
+        assert sent[1].url == "https://discord.com$path"
         for request in sent { assert request.headers.get("authorization").is_none() }
         let json = r#"{"content":"edited","components":[],"flags":0,"allowed_mentions":{"parse":[],"replied_user":false},"attachments":[{"id":"55"},{"id":"0","filename":"a.txt"},{"id":"1","filename":"b.txt"}]}"#
         let mime = sent[0].headers.get("content-type") ?? ""
