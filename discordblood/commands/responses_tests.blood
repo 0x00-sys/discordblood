@@ -143,6 +143,52 @@ test "original and followup messages use the application webhook without bot cre
     }
 }
 
+test "interaction webhook edits reject unsupported flags before JSON or file requests" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        let files: Vec<Upload> = [Upload { filename: "note.txt", data: [97] }]
+        let invalid: Vec<u64> = [4096, 8192, MESSAGE_EPHEMERAL]
+        for flags in invalid {
+            let edit = MessageEdit { flags: .Some(flags) }
+            assert (try b.edit_original_response(i, edit)).is_err()
+            assert (try b.edit_followup(i, i.id, edit)).is_err()
+            assert (try b.edit_original_response_with_files(i, edit, [], files)).is_err()
+            assert (try b.edit_followup_with_files(i, i.id, edit, [], files)).is_err()
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        i.kind = 3
+        http.ClientStubCtrl.on_post("/api/v10/interactions/11/fake.token/callback", 204, "")
+        b.update_component_message(i, MessageEdit { flags: .Some(4096) })?
+        assert http.ClientStubCtrl.requests()[0].body is .Json { data } && data.contains(r#""flags":4096,"#)
+    }
+}
+
+test "interaction webhook edits preserve explicit flags with and without files" {
+    provide { RestTestHost, http.Client.Stub(.empty()) } {
+        let b = Bot.new("fake-bot", Options { intents: 0 })
+        defer b.close()
+        let i = reply_interaction()?
+        let files: Vec<Upload> = [Upload { filename: "note.txt", data: [97] }]
+        http.ClientStubCtrl.on_patch("$FOLLOWUP_TARGET/messages/@original", 200, r#"{"id":"33","channel_id":"9"}"#)
+        http.ClientStubCtrl.on_patch("$FOLLOWUP_TARGET/messages/11", 200, r#"{"id":"11","channel_id":"9"}"#)
+        let valid: Vec<u64> = [0, 4, MESSAGE_IS_COMPONENTS_V2, MESSAGE_IS_COMPONENTS_V2 | 4]
+        for flags in valid {
+            let edit = MessageEdit { flags: .Some(flags) }
+            let _ = b.edit_original_response(i, edit)?
+            let _ = b.edit_followup_with_files(i, i.id, edit, [], files)?
+        }
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == valid.len() * 2
+        for n in 0..valid.len() {
+            let field = "\"flags\":${valid[n]},"
+            assert seen[n * 2].body is .Json { data } && data.contains(field)
+            assert seen[n * 2 + 1].body is .Bytes { data } && std.text.from_utf8(data)?.contains(field)
+        }
+    }
+}
+
 test "invalid updates, channel fields and excess embeds fail before sending" {
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("fake-bot", Options { intents: 0 })
