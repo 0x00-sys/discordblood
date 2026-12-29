@@ -6,17 +6,18 @@ test "join request filters and cursors share a guild route with the default page
         defer b.close()
         let guild = Id { value: 10 }
         let path = "/api/v10/guilds/10/requests"
-        let empty = r#"{"total":0,"guild_join_requests":[]}"#
+        let targets = [
+            path.clone(), "$path?status=SUBMITTED&limit=100&before=30&after=5",
+            "$path?status=STARTED", "$path?status=APPROVED", "$path?status=REJECTED&limit=1", "$path?after=30",
+        ]
         http.ClientStubCtrl.on(.Get, .Target { target: path.clone() }, 200, r#"{"total":2,"guild_join_requests":[{
             "id":"30","guild_id":"10","user_id":"20","created_at":"2026-07-12T10:00:00Z",
             "reviewed_at":null,"application_status":"SUBMITTED","rejection_reason":null,
             "user":{"id":"20","username":"Sam"},"actioned_by_user":null,"form_responses":null
         }]}"#)
-        http.ClientStubCtrl.on(.Get, .Target { target: "$path?status=SUBMITTED&limit=100&before=30&after=5" }, 200, empty)
-        http.ClientStubCtrl.on(.Get, .Target { target: "$path?status=STARTED" }, 200, empty)
-        http.ClientStubCtrl.on(.Get, .Target { target: "$path?status=APPROVED" }, 200, empty)
-        http.ClientStubCtrl.on(.Get, .Target { target: "$path?status=REJECTED&limit=1" }, 200, empty)
-        http.ClientStubCtrl.on(.Get, .Target { target: "$path?after=30" }, 200, empty)
+        for i in 1..targets.len() {
+            http.ClientStubCtrl.on(.Get, .Target { target: targets[i].clone() }, 200, r#"{"total":0,"guild_join_requests":[]}"#)
+        }
 
         let page = b.join_requests(guild)?
         assert page.total == 2 && page.requests.len() == 1
@@ -35,7 +36,11 @@ test "join request filters and cursors share a guild route with the default page
         assert b.join_requests(guild, JoinRequestPage { status: .Some(.Approved) })?.requests.is_empty()
         assert b.join_requests(guild, JoinRequestPage { status: .Some(.Rejected), limit: .Some(1) })?.requests.is_empty()
         assert b.join_requests(guild, JoinRequestPage { after: .Some(r.id) })?.requests.is_empty()
-        for request in http.ClientStubCtrl.requests() {
+        let seen = http.ClientStubCtrl.requests()
+        assert seen.len() == targets.len()
+        for i in 0..targets.len() {
+            let request = seen[i]
+            assert request.url == "https://discord.com${targets[i]}"
             assert request.body == .Empty && request.headers.get("authorization") == .Some("Bot test")
         }
         let routes = b.limits.with { mut limits => limits.buckets.keys() }
@@ -86,20 +91,25 @@ test "join request decisions send only the chosen action and rejection reason" {
             "created_at":"2026-07-12T10:00:00Z","application_status":"APPROVED"}"#)
         http.ClientStubCtrl.on_patch("$path/31", 200, r#"{"id":"31","guild_id":"10","user_id":"21",
             "created_at":"2026-07-12T10:00:00Z","application_status":"REJECTED","rejection_reason":"Missing \"name\""}"#)
-        for id in 32..=33 {
-            http.ClientStubCtrl.on_patch("$path/$id", 200, r#"{"id":"32","guild_id":"10","user_id":"22",
-                "created_at":"2026-07-12T10:00:00Z","reviewed_at":null,"application_status":null,
-                "rejection_reason":null,"user":null,"actioned_by_user":null,"form_responses":null}"#)
-        }
+        http.ClientStubCtrl.on_patch("$path/32", 200, r#"{"id":"32","guild_id":"10","user_id":"22",
+            "created_at":"2026-07-12T10:00:00Z","reviewed_at":null,"application_status":null,
+            "rejection_reason":null,"user":null,"actioned_by_user":null,"form_responses":null}"#)
+        http.ClientStubCtrl.on_patch("$path/33", 200, r#"{"id":"33","guild_id":"10","user_id":"23",
+            "created_at":"2026-07-12T10:00:00Z","application_status":"REJECTED"}"#)
         let approved = b.approve_join_request(guild, Id { value: 30 })?
         assert approved.application_status == .Some("APPROVED")
         let rejected = b.reject_join_request(guild, Id { value: 31 }, .Set("Missing \"name\""))?
         assert rejected.application_status == .Some("REJECTED") && rejected.rejection_reason == .Some("Missing \"name\"")
         let cleared = b.reject_join_request(guild, Id { value: 32 }, .Clear)?
         assert cleared.application_status.is_none() && cleared.rejection_reason.is_none() && cleared.user.is_none()
-        let _ = b.reject_join_request(guild, Id { value: 33 })?
+        let omitted = b.reject_join_request(guild, Id { value: 33 })?
+        assert approved.id.value == 30 && rejected.id.value == 31
+        assert cleared.id.value == 32 && omitted.id.value == 33
         let seen = http.ClientStubCtrl.requests()
         assert seen.len() == 4
+        for i in 0..seen.len() {
+            assert seen[i].url == "https://discord.com$path/${30 + i}"
+        }
         assert seen[0].body == .Json { data: r#"{"action":"APPROVED"}"# }
         assert seen[1].body == .Json { data: r#"{"action":"REJECTED","rejection_reason":"Missing \"name\""}"# }
         assert seen[2].body == .Json { data: r#"{"action":"REJECTED","rejection_reason":null}"# }
