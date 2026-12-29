@@ -99,26 +99,31 @@ impl std.Json for Message {
             application_id, message_reference, referenced_message, message_snapshots, components, embeds, poll,
             shared_client_theme,
         } = data
-        link_message_member(mut member, author, guild_id)
-        if interaction.take() is .Some(i) {
-            link_message_member(mut i.member, i.user, guild_id)
-            interaction = .Some(move i)
-        }
-        if resolved.take() is .Some(r) {
-            link_message_targets(mut r.members, r.users, guild_id)
-            resolved = .Some(move r)
-        }
-        Message {
+        let message = Message {
             interaction_metadata, interaction, resolved,
             id, channel_id, guild_id, kind, author, member, content, timestamp, edited_timestamp, tts,
             mention_everyone, mentions, mention_roles, attachments, nonce, pinned, flags, webhook_id,
             application_id, message_reference, referenced_message, message_snapshots, components, embeds, poll,
             shared_client_theme,
         }
+        link_message_members(mut message)
+        move message
     }
 
     fn absent() -> Self fails { std.json.Bad } {
         fail std.json.Bad { at: 0, expected: "message", found: .Missing }
+    }
+}
+
+priv fn link_message_members(mut m: Message) {
+    link_message_member(mut m.member, m.author, m.guild_id)
+    if m.interaction.take() is .Some(i) {
+        link_message_member(mut i.member, i.user, m.guild_id)
+        m.interaction = .Some(move i)
+    }
+    if m.resolved.take() is .Some(r) {
+        link_message_targets(mut r.members, r.users, m.guild_id)
+        m.resolved = .Some(move r)
     }
 }
 

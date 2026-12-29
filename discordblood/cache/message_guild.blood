@@ -3,15 +3,7 @@ namespace discordblood
 priv fn fill_message_guild(mut m: Message, guild: Option<Id>) {
     if m.guild_id.is_some() || guild.is_none() { return }
     m.guild_id = guild
-    link_message_member(mut m.member, m.author, guild)
-    if m.interaction.take() is .Some(i) {
-        link_message_member(mut i.member, i.user, guild)
-        m.interaction = .Some(move i)
-    }
-    if m.resolved.take() is .Some(r) {
-        link_message_targets(mut r.members, r.users, guild)
-        m.resolved = .Some(move r)
-    }
+    link_message_members(mut m)
 }
 
 priv fn Bot.message_guild(b: Bot, shard: u64, channel: Id) -> Option<Id> {
