@@ -307,8 +307,7 @@ priv fn ComponentCheck.text(mut check: ComponentCheck, text: TextDisplay) fails 
 
 priv fn ComponentCheck.media(check: ComponentCheck, media: UnfurledMediaItem, description: Option<str>, file: bool) fails { Error } {
     if description is .Some(alt) && alt.char_count() > 1024 { fail Error { reason: "media description exceeds 1024 characters" } }
-    if media.url.starts_with("attachment://") {
-        let name = media.url.strip_prefix("attachment://") ?? ""
+    if (try media.url.strip_prefix("attachment://")) is .Ok(name) {
         if name.trim().is_empty() || (!check.retained && !check.uploads.contains(name)) {
             fail Error { reason: "component attachment must match an uploaded file" }
         }

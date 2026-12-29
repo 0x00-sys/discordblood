@@ -151,6 +151,8 @@ test "v2 thumbnail media keeps future values and accepts null dimensions" {
 }
 
 test "v2 uploads bind file and media references to new or retained attachments" {
+    let unnamed = MediaGalleryItem { media: UnfurledMediaItem { url: "attachment://" } }
+    assert (try check_layout([.Gallery(MediaGallery { items: [unnamed] })], [], true)).is_err()
     provide { RestTestHost, http.Client.Stub(.empty()) } {
         let b = Bot.new("test", Options { intents: 0 })
         defer b.close()
