@@ -14,7 +14,7 @@ test "a fresh retry cannot resume or rejoin an old DAVE gateway with identical s
         let g = open_dave_gateway<ParticipantSpy>(old.credentials, { _, _ => .Some(ParticipantSpy {}) },
             VoiceSinks.new(), { url => reconnect_socket(mut pending, url) })?
         defer g.close()
-        assert old.wait_until(0) && reconnect_matches(old, g.gateway)
+        assert old.wait_until(0) && voice_gateway_matches(g.gateway, old.credentials)
         b.request_voice_leave(guild)?
         b.requests.with { mut q =>
             let .Some(leave) = next_query(q, Session.new(1, 2, 0), 0) else { assert false; return }

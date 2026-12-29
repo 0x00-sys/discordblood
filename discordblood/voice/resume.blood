@@ -90,7 +90,7 @@ priv fn begin_voice_resume(mut g: VoiceGateway, endpoint: str, dial: str -> Resu
     reconnect: Option<view VoiceReconnect>) -> u64
     needs { Io } fails { Error } {
     if g.recovery() != .Some(.Resume) { fail Error { reason: "voice gateway cannot resume" } }
-    if reconnect is .Some(r) && !reconnect_matches(r, g) { fail Error { reason: "voice gateway changed" } }
+    if reconnect is .Some(r) && !voice_gateway_matches(g, r.credentials) { fail Error { reason: "voice gateway changed" } }
     check_reconnect(reconnect)?
     replace_voice_socket(mut g, .None)
     g.recovery.code = .None
