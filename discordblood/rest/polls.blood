@@ -82,7 +82,7 @@ pub fn Bot.poll_answer_voters(b: Bot, channel: Id, message: Id, answer: u64, aft
     if limit > 100 { fail Error { reason: "a page holds at most 100 voters" } }
     let path = "/channels/$channel/polls"
     let query = if after is .Some(user) { "?after=$user" } else { "" }
-    add_history_limit(mut query, limit)
+    add_page_limit(mut query, limit)
     let reply = b.request(.Get, "$path/$message/answers/$answer$query", "GET $path/:id/answers/:answer", "")?.decode<PollVoters>()?
     reply.users
 }
