@@ -57,7 +57,8 @@ test "malformed search replies and HTTP errors keep the response body private" {
         }
         assert (try b.search<SearchCount>(target, "offset=3")) is .Err(Error { reason: "unreadable Discord response (HTTP 200)" })
         assert (try b.search<SearchCount>(target, "offset=4")) is .Err(Error { reason: "Discord returned HTTP 400 (code 50035)" })
-        assert (try b.search<SearchCount>(target, "offset=5")) is .Err(Error { reason: "Discord returned HTTP 201" })
+        let unexpected = try b.search<SearchCount>(target, "offset=5")
+        assert unexpected is .Err(Error { reason: "Discord returned HTTP 201", status: .Some(201) })
         assert http.ClientStubCtrl.request_count() == 5
     }
 }
