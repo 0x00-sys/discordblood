@@ -197,3 +197,81 @@ test "a fresh self disconnect cancels a waiting or queued restore but an old dis
         }
     }
 }
+
+test "voice session restores once in either update order and rejects stale handlers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for server_first in [false, true] {
+            let b = Bot.new("test", Options { intents: INTENT_GUILD_VOICE_STATES })
+            defer b.close()
+            let guild = joined_voice(b)?
+            let live = udp_voice_connection(b)?
+            let session = live.session()
+            let stale = session
+            let current = Option.Some(move live)
+            defer { if move current is .Some(rest) { rest.close() } }
+            let ready = voice_login(b, "fresh")
+            assert session.request_restore(b, ready)?
+            assert !session.request_restore(b, ready)?
+            send_voice_request(b, UDP_JOIN)
+            if server_first { move_server(b, 2) } else { move_state(b, 2, 7) }
+            assert session.apply_update(b, mut current, true).is_none()
+            assert current.is_some() == server_first
+            if server_first { move_state(b, 3, 7) } else { move_server(b, 3) }
+            assert stale.apply_update(b, mut current, true).is_none()
+            assert current.is_some() == server_first
+            let .Some(c) = session.apply_update(b, mut current, true) else { assert false; return }
+            assert current.is_none() && c.guild_id == guild && c.session_id == "moved" && c.token.expose() == "second"
+            assert session.apply_update(b, mut current, true).is_none()
+            assert joined_voice(b)? == guild
+            let next = voice_login(b, "next")
+            assert !stale.request_restore(b, next)? && !session.request_restore(b, next)?
+            assert b.restore_voice_connection(guild, next)?
+        }
+    }
+}
+
+test "voice session retries a full restore queue and follows successive READY events through a null endpoint" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let b = Bot.new("test", Options { intents: INTENTS_ALL, queue: 1 })
+        defer b.close()
+        let guild = joined_voice(b)?
+        let live = udp_voice_connection(b)?
+        let session = live.session()
+        let original = session
+        let current = Option.Some(move live)
+        defer { if move current is .Some(rest) { rest.close() } }
+        b.request_members(MemberRequest { guild_id: guild, filter: .All })?
+        let first = voice_login(b, "first")
+        assert (try session.request_restore(b, first)) is .Err(e) && e.reason == "voice join queue full"
+        assert session == original
+        b.requests.with { mut q =>
+            let .Some(item) = next_query(q, Session.new(1, 2, 0), 0) else { assert false; return }
+            assert item.kind is .AllMembers
+            query_sent(mut q, item, 0)
+        }
+        assert session.request_restore(b, first)?
+        send_voice_request(b, UDP_JOIN)
+        let second = voice_login(b, "second")
+        assert !original.request_restore(b, second)? && !session.request_restore(b, first)?
+        assert session.request_restore(b, second)?
+        send_voice_request(b, UDP_JOIN)
+        server_dispatch(b, 2, r#"{"guild_id":"4194304","endpoint":null}"#)
+        assert session.apply_update(b, mut current, true).is_none() && current.is_none()
+        let third = voice_login(b, "third")
+        assert session.request_restore(b, third)?
+        send_voice_request(b, UDP_JOIN)
+        move_state(b, 2, 7)
+        assert session.apply_update(b, mut current, true).is_none()
+        move_server(b, 3)
+        let created = false
+        let result = try session.replace_with_driver(b, mut current, true, 0,
+            { _, _ => created = true; .None }, { => TransportSpy {} }, { _ => () },
+            VoiceSinks.new(), { mut _backend, _action => .Failed })
+        assert !created
+        match move result {
+            .Ok(.Some(unexpected)) => { unexpected.close(); assert false },
+            .Ok(.None) => assert false,
+            .Err(e) => assert e.reason == "voice join timed out",
+        }
+    }
+}
