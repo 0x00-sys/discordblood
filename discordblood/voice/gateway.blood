@@ -89,10 +89,7 @@ pub fn VoiceGateway.media_sinks(g: VoiceGateway) -> VoiceSinks { g.sinks.clone()
 /// Before Voice Ready, only the last update is sent when Ready arrives.
 pub fn VoiceGateway.media_sink_wants(mut g: VoiceGateway, wants: VoiceMediaSinkWants) needs { Io } fails { Error } {
     g.sinks.set(wants)?
-    if !g.sinks_ready { return }
-    let .Some(conn) = g.conn.take() else { return }
-    defer replace_voice_socket(mut g, .Some(move conn))
-    send_voice_sinks(mut conn, g.sinks)?
+    if g.sinks_ready { send_voice_sinks(mut g, .Resume)? }
 }
 
 priv fn replace_voice_socket(mut g: VoiceGateway, move socket: Option<http.WsConn>) needs { Io } {
@@ -103,9 +100,12 @@ priv fn abort_voice_socket(move socket: Option<http.WsConn>) needs { Io } {
     if move socket is .Some(conn) { conn.abort() }
 }
 
-priv fn send_voice_sinks(mut conn: http.WsConn, sinks: VoiceSinks) needs { Io } fails { Error } {
+priv fn send_voice_sinks(mut g: VoiceGateway, on_failure: VoiceRecovery) needs { Io } fails { Error } {
+    let .Some(conn) = g.conn else { return }
     if conn.phase() is .Closed { return }
-    if sinks.frame is .Some(frame) && !say(mut conn, frame) {
+    let .Some(frame) = g.sinks.frame.take() else { return }
+    defer { g.sinks.frame = .Some(move frame) }
+    if !say_voice(mut g, frame, on_failure) {
         fail Error { reason: "could not send voice media sink wants" }
     }
 }
@@ -128,6 +128,20 @@ priv fn voice_heartbeat_step(mut conn: http.WsConn, mut recovery: VoiceRecoveryS
 
 /// Returns every message, including Hello and ACK. Check recovery after a close. The deadline is in monotonic nanoseconds.
 pub fn VoiceGateway.next_message(mut g: VoiceGateway, deadline: u64) -> Option<http.WsMessage> needs { Io } fails { Error } {
+    let .Some(message) = read_voice_message(mut g, deadline)? else { return .None }
+    if !g.sinks_ready && message is .Text(text) {
+        let op = try { std.json.Cursor.new(text).field("op")?.as_u64()? } catch {
+            std.json.Bad { .. } => fail Error { reason: "unreadable voice frame" }
+        }
+        if op == 2 {
+            g.sinks_ready = true
+            send_voice_sinks(mut g, .Rejoin)?
+        }
+    }
+    .Some(move message)
+}
+
+priv fn read_voice_message(mut g: VoiceGateway, deadline: u64) -> Option<http.WsMessage> needs { Io } fails { Error } {
     if g.recovery.action.is_some() { fail voice_close_error(g.recovery) }
     let .Some(conn) = g.conn.take() else { fail voice_close_error(g.recovery) }
     defer {
@@ -164,15 +178,6 @@ pub fn VoiceGateway.next_message(mut g: VoiceGateway, deadline: u64) -> Option<h
             .Binary(bytes) => g.heartbeat.receive_binary(bytes),
         }
         voice_heartbeat_step(mut conn, mut g.recovery, move reply, voice_write_deadline(g.heartbeat, received))?
-        if !g.sinks_ready && message is .Text(text) {
-            let op = try { std.json.Cursor.new(text).field("op")?.as_u64()? } catch {
-                std.json.Bad { .. } => fail Error { reason: "unreadable voice frame" }
-            }
-            if op == 2 {
-                g.sinks_ready = true
-                send_voice_sinks(mut conn, g.sinks)?
-            }
-        }
         return .Some(move message)
     }
 }
