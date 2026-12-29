@@ -90,7 +90,7 @@ pub fn IdentifyLimiter.bot(limiter: IdentifyLimiter, token: str, options: Option
         options: options.clone(), selected: try selected_shards(options), token: std.Redacted.new(token.clone()), events,
         limits: std.sync.Mutex.new(Limits.new()),
         logins: IdentifyLimiter { buckets: limiter.buckets.share(), anonymous: limiter.anonymous.share() },
-        presence: std.sync.Mutex.new(GatewayPresence { shards: std.num.max(options.shards, 1) }),
+        presence: std.sync.Mutex.new(GatewayPresence { shards: options.shards }),
         presence_version: std.sync.Atomic.new(0),
         requests: std.sync.Mutex.new(GatewayRequests {}),
         cache: std.sync.Mutex.new(Cache { limit: options.cache_limit, types: options.cache_types.clone() }),
